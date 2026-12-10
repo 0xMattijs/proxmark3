@@ -5,6 +5,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 ## [unreleased][unreleased]
 - Removed DESFire device handlers no client sends - `CMD_HF_DESFIRE_AUTH1` / `COMMAND` (unused since 2020) and the empty `READBL` / `WRITEBL` / `AUTH2` / `READER` stubs (@antiklesys)
 - Fixed `make commands` / `make style` - docs no longer depend on the client build: PM5 only commands offline flag (@iceman1001)
+- Fixed `experimental_lib` Android builds with the embedded deps - libgd gets the toolchain, readline/ncurses get `-fPIC`, AVX flags as in the client, Ninja works (@0xMattijs)
 - Removed `lf em 410x clone --electra` - use `lf electra clone` (@iceman1001)
 - Changed `lf em 410x clone --electra` - blocks 3/4 are the original fob's zero rows `7E1E0000 00000000`, not `7E1EAAAA AAAAAAAA` (@iceman1001)
 - Fixed `lf em 410x demod --bin` - a bit string over 258 chars overflowed a stack buffer (@iceman1001)
