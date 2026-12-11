@@ -1703,7 +1703,8 @@ static int trace_to_pcapng(const uint8_t *trace, uint32_t trace_len, pcapng_buf_
         return PM3_EMALLOC;
     }
 
-    uint64_t wrap = 0;
+    uint64_t offset = 0;
+    uint64_t prev_end = 0;
     uint32_t prev = 0;
     uint32_t tracepos = 0;
     while (is_last_record(tracepos, trace_len) == false) {
@@ -1717,14 +1718,22 @@ static int trace_to_pcapng(const uint8_t *trace, uint32_t trace_len, pcapng_buf_
             break;
         }
 
-        // 32 bit carrier tick counter wraps after ~316 s
         if (hdr->timestamp < prev) {
-            wrap += (1ULL << 32);
+            if ((prev - hdr->timestamp) > 0x80000000) {
+                // 32 bit carrier tick counter wrapped, ~316 s
+                offset += (1ULL << 32);
+            } else {
+                // counter restarted (new connect), real gap unknown
+                offset = prev_end - hdr->timestamp;
+            }
         }
         prev = hdr->timestamp;
 
+        uint64_t ticks = offset + hdr->timestamp;
+        prev_end = ticks + hdr->duration;
+
         // 1/13.56 MHz ticks to ns
-        uint64_t ns = ((wrap + hdr->timestamp) * 100000) / 1356;
+        uint64_t ns = (ticks * 100000) / 1356;
         if (pcapng_write_frame(b, ns, hdr->isResponse, hdr->frame, hdr->data_len) == false) {
             return PM3_EMALLOC;
         }
@@ -1803,6 +1812,12 @@ static int CmdTraceSave(const char *Cmd) {
             PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("trace load") "` to load a trace from file");
         }
     } else if (use_pcapng) {
+        // saveFile keeps any binary extension like .trace, force .pcapng
+        char *dot = strrchr(filename, '.');
+        if ((dot != NULL) && (dot != filename) && (strpbrk(dot, "/\\") == NULL)) {
+            *dot = '\0';
+        }
+
         pcapng_buf_t pcap = {0};
         res = trace_to_pcapng(trace, trace_len, &pcap);
         if (res == PM3_SUCCESS) {
