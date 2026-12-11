@@ -41,8 +41,10 @@ local NG_HDR = 'SSIccS'
 --   ulauth_1a1_len[1], ulauth_1a2_len[1], ulauth_1a1[16], ulauth_1a2[16], ulauth_1a2_mirror[1]
 -- @return hex string, or nil + error message
 local function build_payload(tagtype, uid)
+    -- reject a float like 4.5; string.format('%02X') would throw on Lua 5.3+
+    tagtype = (type(tagtype) == 'number') and math.tointeger(tagtype) or nil
     if tagtype == nil or tagtype < 1 or tagtype > 15 then
-        return nil, 'tag type must be 1..15'
+        return nil, 'tag type must be an integer 1..15'
     end
 
     local uidflag = FLAG_UID_IN_DATA[#uid // 2]
@@ -57,12 +59,28 @@ local function build_payload(tagtype, uid)
     return payload
 end
 
+-- even-length hex of at least one SW byte pair; an ISO 14443-4 answer is
+-- SW1SW2 at minimum, so '' and odd/non-hex are not valid
+local function valid_answer(ans)
+    return type(ans) == 'string' and #ans >= 4 and #ans % 2 == 0 and ans:match('^%x+$') ~= nil
+end
+
+-- the sim status from a CMD_HF_MIFARE_SIMULATE reply, or 0 if absent
+local function end_status(resp)
+    if resp == nil then
+        return 0
+    end
+    local _, _, _, _, status = bin.unpack(NG_HDR, resp)
+    return status
+end
+
 -- @param opts  table:
 --   answer    function(apdu_hex) -> answer_hex   required
 --   uid       4, 7 or 10 byte UID hex string      default '11223344'
 --   tagtype   sim tag type that answers RATS      default 4 (ISO/IEC 14443-4)
 --   trace     print each ">> apdu   << answer"    default false
--- @return sim status on a clean end, or nil + error message
+-- @return sim status (a number) on any normal end, or nil + error message
+--         on a setup error (bad args, missing callback)
 local function run(opts)
     opts = opts or {}
     if type(opts.answer) ~= 'function' then
@@ -78,13 +96,13 @@ local function run(opts)
     end
 
     core.SendCommandNG(cmds.CMD_HF_ISO14443A_SIMULATE, payload)
+    print('Press <Enter> or the pm3 button to stop')
 
     while true do
 
         if core.kbd_enter_pressed() then
             core.SendCommandNG(cmds.CMD_BREAK_LOOP, '')
-            core.WaitForResponseTimeout(cmds.CMD_HF_MIFARE_SIMULATE, 1000)
-            return nil, 'stopped'
+            return end_status(core.WaitForResponseTimeout(cmds.CMD_HF_MIFARE_SIMULATE, 1000))
         end
 
         local resp = core.WaitForResponseTimeout(cmds.CMD_UNKNOWN, POLL_MS)
@@ -92,15 +110,14 @@ local function run(opts)
             local count, cmd, length = bin.unpack(NG_HDR, resp)
 
             if cmd == cmds.CMD_HF_MIFARE_SIMULATE then
-                local _, _, _, _, status = bin.unpack(NG_HDR, resp)
-                return status
+                return end_status(resp)
             end
 
             if cmd == cmds.CMD_HF_ISO14443A_SIM_APDU then
                 local _, apdu = bin.unpack('H'..length, resp, count)
                 apdu = apdu:upper()
                 local ans = opts.answer(apdu)
-                if type(ans) ~= 'string' or #ans % 2 ~= 0 or ans:match('^%x*$') == nil then
+                if valid_answer(ans) == false then
                     ans = SW_UNKNOWN
                 end
                 if opts.trace then
@@ -115,6 +132,7 @@ end
 local library = {
     run = run,
     build_payload = build_payload,
+    valid_answer = valid_answer,
     FLAG_SIM_APDU = FLAG_SIM_APDU,
     FLAG_UID_IN_DATA = FLAG_UID_IN_DATA,
 }

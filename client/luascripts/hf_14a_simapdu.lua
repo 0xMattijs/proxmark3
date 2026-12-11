@@ -58,7 +58,6 @@ local function main(args)
         if o == 'u' then uid = a end
     end
 
-    print('Press <Enter> or the pm3 button to stop')
     local status, err = sim.run{ uid = uid, tagtype = tagtype, answer = answer, trace = true }
     if err then
         print(err)
