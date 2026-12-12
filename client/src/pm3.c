@@ -100,7 +100,8 @@ int pm3_console(pm3_device_t *dev, const char *cmd, bool capture, bool quiet) {
 
 bool pm3_send_command_ng(pm3_device_t *dev, unsigned int cmd, const unsigned char *data, size_t len) {
     (void) dev;
-    // mirror what SendCommandNG() would silently drop, so true means it went out
+    // return false in the main cases SendCommandNG() silently drops: offline or
+    // over the negotiated max (a dead comm thread with pending TX is not caught)
     if (g_session.pm3_present == false) {
         return false;
     }
@@ -129,6 +130,8 @@ void pm3_wait_for_response_timeout(pm3_device_t *dev, unsigned int cmd, size_t m
     size_t n = 2 + 1 + resp.length;
     unsigned char *buf = calloc(1, n);
     if (buf == NULL) {
+        // don't mask OOM as a plain timeout
+        PrintAndLogEx(ERR, "pm3_wait_for_response_timeout: out of memory for %zu bytes", n);
         *resp_out = calloc(1, 1);
         return;
     }

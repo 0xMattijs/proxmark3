@@ -103,7 +103,10 @@ def run(p, answer, uid='11223344', tagtype=4, trace=False):
                     ans = SW_UNKNOWN
                 if trace:
                     print('>> %s   << %s' % (data.hex().upper(), bytes(ans).hex().upper()))
-                p.send_command_ng(CMD_HF_ISO14443A_SIM_APDU, bytes(ans))
+                if p.send_command_ng(CMD_HF_ISO14443A_SIM_APDU, bytes(ans)) is False:
+                    # too large for the frame, or device gone: the reader would
+                    # just time out, so stop with a clear error instead
+                    raise RuntimeError('could not send the %d-byte answer' % len(ans))
     except KeyboardInterrupt:
         return _stop(p)
     except Exception:
