@@ -76,6 +76,49 @@ local function cbc_dec(keyhex, data)
 end
 M.cbc_dec = cbc_dec
 
+-- left-shift a 16-byte raw string by one bit, GF(2^128) reduction (RFC 4493)
+local function dbl(b)
+    local out, carry = {}, 0
+    for i = 16, 1, -1 do
+        local v = b:byte(i) * 2 + carry
+        carry = v >= 256 and 1 or 0
+        out[i] = string.char(v % 256)
+    end
+    local res = table.concat(out)
+    if b:byte(1) >= 0x80 then
+        res = res:sub(1, 15) .. string.char(res:byte(16) ~ 0x87)
+    end
+    return res
+end
+
+-- AES-CMAC (RFC 4493), key hex, msg raw bytes -> raw 16-byte tag
+local function cmac(keyhex, msg)
+    local k1 = dbl(ecb_enc(keyhex, string.rep('\0', 16)))
+    local k2 = dbl(k1)
+    local padded, subkey
+    if #msg > 0 and #msg % 16 == 0 then
+        padded, subkey = msg, k1
+    else
+        padded = msg .. '\x80'
+        while #padded % 16 ~= 0 do padded = padded .. '\0' end
+        subkey = k2
+    end
+    local last = xor_raw(padded:sub(-16), subkey)
+    return cbc_enc(keyhex, padded:sub(1, #padded - 16) .. last):sub(-16)
+end
+M.cmac = cmac
+
+-- MIFARE Plus truncated MAC: the 8 odd-indexed bytes of the CMAC (aes_cmac8)
+local function cmac8(keyhex, msg)
+    local full = cmac(keyhex, msg)
+    local t = {}
+    for i = 1, 8 do
+        t[i] = full:sub(i * 2, i * 2)
+    end
+    return table.concat(t)
+end
+M.cmac8 = cmac8
+
 -- session keys, identical derivation to MifareAuth4(). rnda/rndb raw 16 bytes.
 -- returns kenc, kmac as raw 16-byte strings.
 local function session_keys(rnda, rndb, keyhex)

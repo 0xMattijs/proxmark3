@@ -1,5 +1,6 @@
 local getopt = require('getopt')
 local ansicolors = require('ansicolors')
+local utils = require('utils')
 local sim = require('sim14a_apdu')
 local sl3 = require('mfp_sl3')
 local mfp = require('mfp_crypto')
@@ -12,11 +13,12 @@ Simulates a MIFARE Plus card at security level 3 (SL3), host-driven.
 The device forwards each ISO/IEC 14443-4 command, this script answers it.
 
 Scope: the AES first-authentication three-pass (AuthFirst 0x70/0x73,
-AuthContinue 0x72). A reader that authenticates with the configured key
-completes the handshake; a reader with the wrong key is rejected. Session
-keys are derived but secure-messaging reads and writes are not answered yet
-(they get MFP status 0x0B, "command not available"). Non-first auth (0x76)
-is not supported.
+AuthContinue 0x72), then plain MAC'd reads (0x32/0x33/0x36/0x37: data in the
+clear, command and/or response CMAC'd). A reader that authenticates with the
+configured key can read blocks and the response MAC verifies; a reader with
+the wrong key is rejected. Encrypted reads and all writes are not answered yet
+(MFP status 0x0B). Non-first auth (0x76) is not supported.
+Blocks read back as filler (byte = block number); -f loads a dump instead.
 
 The card model lives in the mfp_sl3 library, the crypto in mfp_crypto, the
 receive loop in sim14a_apdu. The crypto mirrors client/src/mifare/mifare4.c.
@@ -30,13 +32,14 @@ example = [[
     script run hf_mfp_sim -k 000102030405060708090a0b0c0d0e0f -n 4000 -u 11223344
 ]]
 usage = [[
-script run hf_mfp_sim [-h] [-k <hex>] [-n <hex>] [-u <hex>] [-v] [-t]
+script run hf_mfp_sim [-h] [-k <hex>] [-n <hex>] [-u <hex>] [-f <file>] [-v] [-t]
 ]]
 arguments = [[
     -h             this help
     -k <hex>       16 byte AES key (default all zero)
     -n <hex>       2 byte key number the reader must request, e.g. 4000 (default: accept any)
     -u <hex>       4, 7 or 10 byte UID (default 11223344)
+    -f <file>      binary dump to serve as block data (16 bytes per block; default: filler)
     -v             verbose, print each auth step
     -t             offline self-test of the crypto and the auth state machine, then exit
 ]]
@@ -54,8 +57,9 @@ local function help()
     print(example)
 end
 
--- offline self-test: pins the crypto to known vectors and runs a full first-auth
--- against the card model with a correct and a wrong key. Prints one result line.
+-- offline self-test: pins the crypto to known vectors, runs a full first-auth
+-- against the card model (correct and wrong key), then a MAC'd read round trip
+-- with the reader verifying the card's response MAC. Prints one result line.
 local function selftest()
     local key = '000102030405060708090a0b0c0d0e0f'
     local rnda = mfp.unhex('000102030405060708090a0b0c0d0e0f')
@@ -64,21 +68,58 @@ local function selftest()
     local ok = mfp.tohex(mfp.cbc_enc(key, rndb)) == '07feef74e1d5036e900eee118e949293'
              and mfp.tohex(kenc) == 'c4a061ad1ed49c60e41f1ed9709d9f8d'
              and mfp.tohex(kmac) == '1ecb47fbecc6bf77d6b0fb7e8dafaded'
+    -- RFC 4493 CMAC known-answer vectors (standard test key)
+    local rfck = '2b7e151628aed2a6abf7158809cf4f3c'
+    ok = ok and mfp.tohex(mfp.cmac(rfck, '')) == 'bb1d6929e95937287fa37d129b756746'
+       and mfp.tohex(mfp.cmac(rfck, mfp.unhex('6bc1bee22e409f96e93d7e117393172a')))
+           == '070a16b46b4d4144f79bdd9dd04a287c'
 
-    -- reader mirror of MifareAuth4, deterministic RNG injected into the card
-    local function auth(readerkey)
+    -- le16 helper, reader side
+    local function le16(n) return string.char(n & 0xff, (n >> 8) & 0xff) end
+
+    -- reader mirror of MifareAuth4; returns the session on success, nil otherwise
+    local function auth(readerkey, card)
         local RndA = mfp.unhex('504d3320525247203230323600000000')
-        local fixed = { mfp.unhex('aabbccddeeff00112233445566778899'), mfp.unhex('0a0b0c0d') }
-        local i = 0
-        local card = sl3.new_card{ key = key, rng = function() i = i + 1; return fixed[i] end }
-        local r1 = mfp.unhex(card('700040' .. '00'))
-        if r1:byte(1) ~= 0x90 then return false end
+        local r1 = mfp.unhex(card('70004000'))
+        if r1:byte(1) ~= 0x90 then return nil end
         local RndB = mfp.cbc_dec(readerkey, r1:sub(2, 17))
         local r2 = mfp.unhex(card('72' .. mfp.tohex(mfp.cbc_enc(readerkey, RndA .. mfp.rotl1(RndB)))))
-        return r2:byte(1) == 0x90 and mfp.cbc_dec(readerkey, r2:sub(2, 33)):sub(5, 20) == mfp.rotl1(RndA)
+        if r2:byte(1) ~= 0x90 then return nil end
+        local dec = mfp.cbc_dec(readerkey, r2:sub(2, 33))
+        if dec:sub(5, 20) ~= mfp.rotl1(RndA) then return nil end
+        local ke, km = mfp.session_keys(RndA, RndB, readerkey)
+        return { ti = dec:sub(1, 4), kmac = mfp.tohex(km), rctr = 0 }
     end
 
-    ok = ok and auth(key) and not auth('0f0e0d0c0b0a09080706050403020100')
+    local function new_fixed_card(rblock)
+        local fixed = { mfp.unhex('aabbccddeeff00112233445566778899'), mfp.unhex('0a0b0c0d') }
+        local i = 0
+        return sl3.new_card{ key = key, read_block = rblock,
+                             rng = function() i = i + 1; return fixed[i] end }
+    end
+
+    -- correct key authenticates; session keys derived
+    local function block4() return string.rep('\x04', 16) end
+    local card = new_fixed_card(block4)
+    local s = auth(key, card)
+    ok = ok and s ~= nil and #s.kmac == 32  -- hex session MAC key
+
+    -- MAC'd plain read (0x33) of block 4: reader MACs the command, card answers,
+    -- reader verifies the response MAC with the stepped read counter
+    if s then
+        local macin = '\x33' .. le16(s.rctr) .. s.ti .. '\x04\x00\x01'
+        local cmd = '33040001' .. mfp.tohex(mfp.cmac8(s.kmac, macin))
+        local r = mfp.unhex(card(cmd))
+        s.rctr = s.rctr + 1
+        local data = r:sub(2, 17)
+        local resp_mac = r:sub(18, 25)
+        local want = mfp.cmac8(s.kmac, '\x90' .. le16(s.rctr) .. s.ti .. '\x04\x00\x01' .. data)
+        ok = ok and r:byte(1) == 0x90 and data == block4() and resp_mac == want
+    end
+
+    -- wrong key is rejected at phase 2
+    ok = ok and auth('0f0e0d0c0b0a09080706050403020100', new_fixed_card(block4)) == nil
+
     print(ok and 'self-test OK' or 'self-test FAIL')
 end
 
@@ -86,12 +127,14 @@ local function main(args)
     local keyhex = '00000000000000000000000000000000'
     local keynum = nil
     local uid = '11223344'
+    local dumpfile = nil
     local verbose = false
-    for o, a in getopt.getopt(args, 'hk:n:u:vt') do
+    for o, a in getopt.getopt(args, 'hk:n:u:f:vt') do
         if o == 'h' then return help() end
         if o == 'k' then keyhex = a end
         if o == 'n' then keynum = tonumber(a, 16) end
         if o == 'u' then uid = a end
+        if o == 'f' then dumpfile = a end
         if o == 'v' then verbose = true end
         if o == 't' then return selftest() end
     end
@@ -100,13 +143,27 @@ local function main(args)
         return print('key must be 16 hex bytes')
     end
 
+    -- backing store: a loaded dump, else per-block filler
+    local read_block = nil
+    if dumpfile then
+        local hexdata, err = utils.ReadDumpFile(dumpfile)
+        if hexdata == nil then
+            return print(err)
+        end
+        local raw = mfp.unhex(hexdata)
+        read_block = function(bn)
+            local blk = raw:sub(bn * 16 + 1, bn * 16 + 16)
+            return blk .. string.rep('\0', 16 - #blk)  -- pad past end of dump
+        end
+    end
+
     math.randomseed(os.time())
 
     -- tag type 15 = MIFARE Plus (ATQA 0044, SAK 20, ISO/IEC 14443-4)
     local status, err = sim.run{
         uid = uid,
         tagtype = 15,
-        answer = sl3.new_card{ key = keyhex, keynum = keynum, verbose = verbose },
+        answer = sl3.new_card{ key = keyhex, keynum = keynum, verbose = verbose, read_block = read_block },
         trace = verbose,
     }
     if err then
