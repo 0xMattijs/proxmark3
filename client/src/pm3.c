@@ -100,7 +100,11 @@ int pm3_console(pm3_device_t *dev, const char *cmd, bool capture, bool quiet) {
 
 bool pm3_send_command_ng(pm3_device_t *dev, unsigned int cmd, const unsigned char *data, size_t len) {
     (void) dev;
-    if (len > PM3_CMD_DATA_SIZE) {
+    // mirror what SendCommandNG() would silently drop, so true means it went out
+    if (g_session.pm3_present == false) {
+        return false;
+    }
+    if (len > g_conn.max_cmd_data_size) {
         return false;
     }
     clearCommandBuffer();

@@ -26,7 +26,8 @@ typedef struct pm3_device pm3;
 // With port NULL, starts offline and never fails; `hw connect -p <port>` connects later.
 pm3 *pm3_open(const char *port);
 int pm3_console(pm3 *dev, const char *cmd, bool capture, bool quiet);
-// Send a raw NG command. Returns false if len exceeds the frame payload.
+// Send a raw NG command. Returns false, without sending, if the device is
+// offline or len exceeds the negotiated frame payload.
 bool pm3_send_command_ng(pm3 *dev, unsigned int cmd, const unsigned char *data, size_t len);
 // Wait up to ms_timeout for a reply to `cmd` (or any, with CMD_UNKNOWN). Mallocs
 // *resp_out and sets *resp_len to cmd[2, LE] + status[1] + data[length]; an empty

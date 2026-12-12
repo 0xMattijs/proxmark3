@@ -1,6 +1,6 @@
 """
-Host-driven ISO/IEC 14443-4 card emulation, Python counterpart of
-lualibs/sim14a_apdu.lua.
+Host-driven ISO/IEC 14443-4 card emulation, Python counterpart of the Lua
+script luascripts/hf_14a_simapdu.lua.
 
 The device (`hf 14a sim` with FLAG_SIM_APDU) runs the anticollision, RATS and
 WTX handshake itself and forwards every I-block's APDU to the client. This
@@ -66,13 +66,16 @@ def _status(resp):
 
 # Drive the emulation. `p` is a pm3 handle, `answer(apdu_bytes) -> bytes`.
 # uid may be a hex string or bytes. Returns the sim status (a number) on any
-# normal end; raises ValueError on a bad UID or tag type.
+# normal end; raises ValueError on a bad UID or tag type, RuntimeError if the
+# device never got the simulate command (offline).
 def run(p, answer, uid='11223344', tagtype=4, trace=False):
     if isinstance(uid, str):
         uid = bytes.fromhex(uid)
     payload = build_payload(tagtype, uid)
 
-    p.send_command_ng(CMD_HF_ISO14443A_SIMULATE, payload)
+    # bail now rather than poll forever if the command never left the client
+    if p.send_command_ng(CMD_HF_ISO14443A_SIMULATE, payload) is False:
+        raise RuntimeError('could not start simulation, is the device connected?')
     print('Press Ctrl-C or the pm3 button to stop')
 
     try:

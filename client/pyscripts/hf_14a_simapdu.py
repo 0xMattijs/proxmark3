@@ -39,7 +39,7 @@ def main():
     try:
         status = sim14a_apdu.run(pm3.pm3(), answer, uid=args.uid, tagtype=args.type, trace=True)
         print('Simulation ended, status %d' % status)
-    except ValueError as e:
+    except (ValueError, RuntimeError) as e:
         print(e)
 
 
