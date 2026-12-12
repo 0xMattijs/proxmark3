@@ -17,17 +17,20 @@ reader while the ghost waits for the socket round trip, so no host-side timing
 code is needed here. ISO 14443-4 is half-duplex with one outstanding frame, so
 the relay is turn-based: latency is one socket round trip per APDU.
 
-Usage (leech listens, ghost connects):
-    # on the pm3 near the card:
+Usage:
+    # direct TCP (same LAN, port-forward or IPv6): leech listens, ghost connects
     script run hf_14a_relay.py --leech --listen 9000
-    # on the pm3 near the reader:
     script run hf_14a_relay.py --ghost --connect 192.168.1.2 9000
-    # prove the transport without hardware:
+    # NAT-to-NAT: UDP hole punch via a rendezvous both peers can reach
+    script run hf_14a_relay.py --leech --rendezvous rv.example 9000 --room myjob
+    script run hf_14a_relay.py --ghost --rendezvous rv.example 9000 --room myjob
+    # prove the transport without hardware (TCP and UDP):
     script run hf_14a_relay.py -t
 
-This slice is transport only: a plain TCP socket, proven by -t. The NAT-traversal
-tiers (hole-punched peer-to-peer, relayed fallback) are future work; see the
-roadmap. pm3 is imported lazily so -t runs without a device.
+Transport tiers (see the roadmap): direct socket (TCP, default), and
+hole-punched peer-to-peer (UDP, --rendezvous) in relay_udp. A relayed fallback
+for double-symmetric NAT is future work. pm3 is imported lazily so -t runs
+without a device.
 """
 
 import argparse
@@ -113,32 +116,60 @@ class Pm3ReaderCard:
             pass
 
 
-def run_ghost(host, port, uid, tagtype, trace):
+# Build the transport channel for a role. requester=True is the ghost (uses
+# exchange()), False is the leech (uses serve()). The ghost/leech code above is
+# identical across transports; only the channel object differs.
+def _open_channel(args, requester):
+    if args.rendezvous:  # UDP hole punch, symmetric for both roles
+        import relay_udp
+        rv = (args.rendezvous[0], int(args.rendezvous[1]))
+        print('relay: punching to peer via rendezvous %s:%s room %s' % (rv[0], rv[1], args.room))
+        sock, peer = relay_udp.punch(rv, args.room)
+        print('relay: path up with peer %s:%d' % peer)
+        return relay_udp.ReliableChannel.from_socket(sock, peer)
+
+    if requester:
+        if not args.connect:
+            raise SystemExit('--ghost needs --connect HOST PORT (or --rendezvous HOST PORT)')
+        host, port = args.connect
+        if args.udp:
+            import relay_udp
+            return relay_udp.ReliableChannel.connect(host, port)
+        return RelayChannel.connect(host, port)
+
+    port = args.listen if args.listen is not None else '9000'
+    if args.udp:
+        import relay_udp
+        print('relay leech: UDP, waiting for ghost on :%s' % port)
+        return relay_udp.ReliableChannel.listen('0.0.0.0', port)
+    print('relay leech: TCP, waiting for ghost on :%s' % port)
+    return RelayChannel.listen('0.0.0.0', port).accept()
+
+
+def run_ghost(args):
     import pm3
     import sim14a_apdu
-    with RelayChannel.connect(host, port) as ch:
-        print('relay ghost: connected to leech %s:%s' % (host, port))
+    with _open_channel(args, requester=True) as ch:
+        print('relay ghost: path up, emulating to the reader')
         sim14a_apdu.run(pm3.pm3(), lambda apdu: ch.exchange(apdu),
-                        uid=uid, tagtype=tagtype, trace=trace)
+                        uid=args.uid, tagtype=args.type, trace=args.verbose)
 
 
-def run_leech(host, port):
+def run_leech(args):
     import pm3
     card = Pm3ReaderCard(pm3.pm3())
-    with RelayChannel.listen(host, port) as srv:
-        print('relay leech: listening on %s:%s' % (host, port))
-        with srv.accept() as ch:
-            print('relay leech: ghost connected, selecting card')
-            card.select()
-            try:
-                ch.serve(card.exchange)
-            finally:
-                card.close()
+    with _open_channel(args, requester=False) as ch:
+        print('relay leech: path up, selecting card')
+        card.select()
+        try:
+            ch.serve(card.exchange)
+        finally:
+            card.close()
 
 
-# transport self-test: a leech thread serving a deterministic stateful card over
-# loopback, a ghost exchanging a battery of payloads. No device, no real card.
-def selftest():
+# TCP transport self-test: a leech thread serving a deterministic stateful card
+# over loopback, a ghost exchanging a battery of payloads. No device, no card.
+def _tcp_selftest():
     import threading
 
     class _TestCard:
@@ -170,27 +201,34 @@ def selftest():
         try:
             with RelayChannel.connect('127.0.0.1', port) as ch:
                 for i, apdu in enumerate(cases, start=1):
-                    got = ch.exchange(apdu)
-                    want = bytes([i & 0xff]) + apdu[::-1]
-                    if got != want:
+                    if ch.exchange(apdu) != bytes([i & 0xff]) + apdu[::-1]:
                         ok = False
                         break
         finally:
             t.join()
-        if err:
-            ok = False
+        return ok and not err
+
+
+# run the TCP and UDP transport self-tests; print one result line
+def selftest():
+    import relay_udp
+    ok = _tcp_selftest() and relay_udp.selftest(quiet=True)
     print('self-test OK' if ok else 'self-test FAIL')
     return ok
 
 
 def main():
-    ap = argparse.ArgumentParser(add_help=True, description='ISO 14443-4 APDU relay over TCP')
+    ap = argparse.ArgumentParser(add_help=True, description='ISO 14443-4 APDU relay over a socket')
     role = ap.add_mutually_exclusive_group()
     role.add_argument('--ghost', action='store_true', help='card side: emulate to a real reader')
     role.add_argument('--leech', action='store_true', help='reader side: drive a real card')
     where = ap.add_mutually_exclusive_group()
-    where.add_argument('--connect', nargs=2, metavar=('HOST', 'PORT'), help='connect to a leech')
-    where.add_argument('--listen', nargs='?', const='9000', metavar='PORT', help='listen for a ghost')
+    where.add_argument('--connect', nargs=2, metavar=('HOST', 'PORT'), help='ghost: reach the leech directly')
+    where.add_argument('--listen', nargs='?', const='9000', metavar='PORT', help='leech: wait for the ghost')
+    where.add_argument('--rendezvous', nargs=2, metavar=('HOST', 'PORT'),
+                       help='both roles: hole-punch to the peer via this rendezvous (implies --udp)')
+    ap.add_argument('--room', default='relay', help='rendezvous room both peers share (default relay)')
+    ap.add_argument('--udp', action='store_true', help='UDP transport (reliable stop-and-wait) instead of TCP')
     ap.add_argument('--uid', default='11223344', help='ghost UID hex (default 11223344)')
     ap.add_argument('--type', type=int, default=4, help='ghost tag type 1..15 (default 4; 15 = MIFARE Plus)')
     ap.add_argument('-v', '--verbose', action='store_true', help='trace each relayed APDU')
@@ -200,13 +238,13 @@ def main():
     if args.selftest:
         return 0 if selftest() else 1
 
+    if args.rendezvous:
+        args.udp = True  # hole punching is UDP only
+
     if args.ghost:
-        if not args.connect:
-            ap.error('--ghost needs --connect HOST PORT')
-        run_ghost(args.connect[0], args.connect[1], args.uid, args.type, args.verbose)
+        run_ghost(args)
     elif args.leech:
-        port = args.listen if args.listen is not None else '9000'
-        run_leech('0.0.0.0', port)
+        run_leech(args)
     else:
         ap.error('choose --ghost or --leech (or -t for the self-test)')
     return 0
