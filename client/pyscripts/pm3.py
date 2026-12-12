@@ -68,6 +68,12 @@ class pm3(object):
 
     def console(self, cmd, capture=True, quiet=True):
         return _pm3.pm3_console(self, cmd, capture, quiet)
+
+    def send_command_ng(self, cmd, data):
+        return _pm3.pm3_send_command_ng(self, cmd, data)
+
+    def wait_for_response_timeout(self, cmd, ms_timeout):
+        return _pm3.pm3_wait_for_response_timeout(self, cmd, ms_timeout)
     name = property(_pm3.pm3_name_get)
     grabbed_output = property(_pm3.pm3_grabbed_output_get)
 
