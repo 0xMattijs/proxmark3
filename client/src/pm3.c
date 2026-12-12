@@ -98,6 +98,44 @@ int pm3_console(pm3_device_t *dev, const char *cmd, bool capture, bool quiet) {
     return ret;
 }
 
+bool pm3_send_command_ng(pm3_device_t *dev, unsigned int cmd, const unsigned char *data, size_t len) {
+    (void) dev;
+    if (len > PM3_CMD_DATA_SIZE) {
+        return false;
+    }
+    clearCommandBuffer();
+    SendCommandNG((uint16_t)cmd, (uint8_t *)data, len);
+    return true;
+}
+
+void pm3_wait_for_response_timeout(pm3_device_t *dev, unsigned int cmd, size_t ms_timeout,
+                                   unsigned char **resp_out, size_t *resp_len) {
+    (void) dev;
+    *resp_out = NULL;
+    *resp_len = 0;
+
+    PacketResponseNG resp;
+    if (WaitForResponseTimeout(cmd, &resp, ms_timeout) == false) {
+        // timeout: hand back an empty buffer, still a valid free() target
+        *resp_out = calloc(1, 1);
+        return;
+    }
+
+    // cmd (2, LE), status (1), then length data bytes
+    size_t n = 2 + 1 + resp.length;
+    unsigned char *buf = calloc(1, n);
+    if (buf == NULL) {
+        *resp_out = calloc(1, 1);
+        return;
+    }
+    buf[0] = resp.cmd & 0xFF;
+    buf[1] = (resp.cmd >> 8) & 0xFF;
+    buf[2] = (unsigned char)resp.status;
+    memcpy(buf + 3, resp.data.asBytes, resp.length);
+    *resp_out = buf;
+    *resp_len = n;
+}
+
 const char *pm3_name_get(pm3_device_t *dev) {
     return dev->g_conn->serial_port_name;
 }

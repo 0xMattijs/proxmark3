@@ -18,6 +18,31 @@
         $1 = Py_True;
     }
 #endif
+#ifdef SWIGPYTHON
+/* send_command_ng data: a Python bytes, or None for no payload */
+%typemap(in) (const unsigned char *data, size_t len) {
+    if ($input == Py_None) {
+        $1 = NULL;
+        $2 = 0;
+    } else if (PyBytes_Check($input)) {
+        $1 = (unsigned char *)PyBytes_AsString($input);
+        $2 = (size_t)PyBytes_Size($input);
+    } else {
+        PyErr_SetString(PyExc_TypeError, "expected bytes or None");
+        SWIG_fail;
+    }
+}
+/* wait_for_response_timeout returns the reply as a Python bytes */
+%typemap(in, numinputs=0) (unsigned char **resp_out, size_t *resp_len) (unsigned char *tmpbuf, size_t tmplen) {
+    $1 = &tmpbuf;
+    $2 = &tmplen;
+}
+%typemap(argout) (unsigned char **resp_out, size_t *resp_len) {
+    PyObject *b = PyBytes_FromStringAndSize((const char *)(*$1), (Py_ssize_t)(*$2));
+    free(*$1);
+    $result = SWIG_Python_AppendOutput($result, b);
+}
+#endif
 %include "exception.i"
 /* Raise instead of wrapping a NULL device */
 %exception pm3() {
@@ -62,6 +87,10 @@ typedef struct {
             }
         }
         int console(char *cmd, bool capture = true, bool quiet = true);
+#ifdef SWIGPYTHON
+        bool send_command_ng(unsigned int cmd, const unsigned char *data, size_t len);
+        void wait_for_response_timeout(unsigned int cmd, size_t ms_timeout, unsigned char **resp_out, size_t *resp_len);
+#endif
         char const * const name;
         char const * const grabbed_output;
     }

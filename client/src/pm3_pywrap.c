@@ -3116,9 +3116,12 @@ done:
 /* -------- TYPES TABLE (BEGIN) -------- */
 
 #define SWIGTYPE_p_char swig_types[0]
-#define SWIGTYPE_p_pm3 swig_types[1]
-static swig_type_info *swig_types[3];
-static swig_module_info swig_module = {swig_types, 2, 0, 0, 0, 0};
+#define SWIGTYPE_p_p_unsigned_char swig_types[1]
+#define SWIGTYPE_p_pm3 swig_types[2]
+#define SWIGTYPE_p_size_t swig_types[3]
+#define SWIGTYPE_p_unsigned_char swig_types[4]
+static swig_type_info *swig_types[6];
+static swig_module_info swig_module = {swig_types, 5, 0, 0, 0, 0};
 #define SWIG_TypeQuery(name) SWIG_TypeQueryModule(&swig_module, &swig_module, name)
 #define SWIG_MangledTypeQuery(name) SWIG_MangledTypeQueryModule(&swig_module, &swig_module, name)
 
@@ -3428,6 +3431,153 @@ SWIG_From_int(int value) {
 }
 
 
+#include <limits.h>
+#if !defined(SWIG_NO_LLONG_MAX)
+# if !defined(LLONG_MAX) && defined(__GNUC__) && defined (__LONG_LONG_MAX__)
+#   define LLONG_MAX __LONG_LONG_MAX__
+#   define LLONG_MIN (-LLONG_MAX - 1LL)
+#   define ULLONG_MAX (LLONG_MAX * 2ULL + 1ULL)
+# endif
+#endif
+
+
+SWIGINTERN int
+SWIG_AsVal_unsigned_SS_long(PyObject *obj, unsigned long *val) {
+#if PY_VERSION_HEX < 0x03000000
+    if (PyInt_Check(obj)) {
+        long v = PyInt_AsLong(obj);
+        if (v >= 0) {
+            if (val) *val = v;
+            return SWIG_OK;
+        } else {
+            return SWIG_OverflowError;
+        }
+    } else
+#endif
+        if (PyLong_Check(obj)) {
+            unsigned long v = PyLong_AsUnsignedLong(obj);
+            if (!PyErr_Occurred()) {
+                if (val) *val = v;
+                return SWIG_OK;
+            } else {
+                PyErr_Clear();
+                return SWIG_OverflowError;
+            }
+        }
+#ifdef SWIG_PYTHON_CAST_MODE
+    {
+        int dispatch = 0;
+        unsigned long v = PyLong_AsUnsignedLong(obj);
+        if (!PyErr_Occurred()) {
+            if (val) *val = v;
+            return SWIG_AddCast(SWIG_OK);
+        } else {
+            PyErr_Clear();
+        }
+        if (!dispatch) {
+            double d;
+            int res = SWIG_AddCast(SWIG_AsVal_double(obj, &d));
+            // Largest double not larger than ULONG_MAX (not portably calculated easily)
+            // Note that double(ULONG_MAX) is stored in a double rounded up by one (for 64-bit unsigned long)
+            // 0xfffffffffffff800ULL == (uint64_t)std::nextafter(double(__uint128_t(ULONG_MAX)+1), double(0))
+            const double ulong_max = sizeof(unsigned long) == 8 ? 0xfffffffffffff800ULL : ULONG_MAX;
+            if (SWIG_IsOK(res) && SWIG_CanCastAsInteger(&d, 0, ulong_max)) {
+                if (val) *val = (unsigned long)(d);
+                return res;
+            }
+        }
+    }
+#endif
+    return SWIG_TypeError;
+}
+
+
+SWIGINTERN int
+SWIG_AsVal_unsigned_SS_int(PyObject *obj, unsigned int *val) {
+    unsigned long v;
+    int res = SWIG_AsVal_unsigned_SS_long(obj, &v);
+    if (SWIG_IsOK(res)) {
+        if ((v > UINT_MAX)) {
+            return SWIG_OverflowError;
+        } else {
+            if (val) *val = (unsigned int)(v);
+        }
+    }
+    return res;
+}
+
+
+#if defined(LLONG_MAX) && !defined(SWIG_LONG_LONG_AVAILABLE)
+#  define SWIG_LONG_LONG_AVAILABLE
+#endif
+
+
+#ifdef SWIG_LONG_LONG_AVAILABLE
+SWIGINTERN int
+SWIG_AsVal_unsigned_SS_long_SS_long(PyObject *obj, unsigned long long *val) {
+    int res = SWIG_TypeError;
+    if (PyLong_Check(obj)) {
+        unsigned long long v = PyLong_AsUnsignedLongLong(obj);
+        if (!PyErr_Occurred()) {
+            if (val) *val = v;
+            return SWIG_OK;
+        } else {
+            PyErr_Clear();
+            res = SWIG_OverflowError;
+        }
+    } else {
+        unsigned long v;
+        res = SWIG_AsVal_unsigned_SS_long(obj, &v);
+        if (SWIG_IsOK(res)) {
+            if (val) *val = v;
+            return res;
+        }
+    }
+#ifdef SWIG_PYTHON_CAST_MODE
+    {
+        const double mant_max = 1LL << DBL_MANT_DIG;
+        double d;
+        res = SWIG_AsVal_double(obj, &d);
+        if (SWIG_IsOK(res) && !SWIG_CanCastAsInteger(&d, 0, mant_max))
+            return SWIG_OverflowError;
+        if (SWIG_IsOK(res) && SWIG_CanCastAsInteger(&d, 0, mant_max)) {
+            if (val) *val = (unsigned long long)(d);
+            return SWIG_AddCast(res);
+        }
+        res = SWIG_TypeError;
+    }
+#endif
+    return res;
+}
+#endif
+
+
+SWIGINTERNINLINE int
+SWIG_AsVal_size_t (PyObject *obj, size_t *val) {
+    int res = SWIG_TypeError;
+#ifdef SWIG_LONG_LONG_AVAILABLE
+    if (sizeof(size_t) <= sizeof(unsigned long)) {
+#endif
+        unsigned long v;
+        res = SWIG_AsVal_unsigned_SS_long(obj, val ? &v : 0);
+        if (SWIG_IsOK(res) && val) *val = (size_t)(v);
+#ifdef SWIG_LONG_LONG_AVAILABLE
+    } else if (sizeof(size_t) <= sizeof(unsigned long long)) {
+        unsigned long long v;
+        res = SWIG_AsVal_unsigned_SS_long_SS_long(obj, val ? &v : 0);
+        if (SWIG_IsOK(res) && val) *val = (size_t)(v);
+    }
+#endif
+    return res;
+}
+
+
+SWIGINTERNINLINE PyObject *
+SWIG_From_bool(bool value) {
+    return PyBool_FromLong(value ? 1 : 0);
+}
+
+
 SWIGINTERNINLINE PyObject *
 SWIG_FromCharPtrAndSize(const char *carray, size_t size) {
     if (carray) {
@@ -3615,6 +3765,102 @@ fail:
 }
 
 
+SWIGINTERN PyObject *_wrap_pm3_send_command_ng(PyObject *self, PyObject *args) {
+    PyObject *resultobj = 0;
+    pm3 *arg1 = (pm3 *) 0 ;
+    unsigned int arg2 ;
+    unsigned char *arg3 = (unsigned char *) 0 ;
+    size_t arg4 ;
+    void *argp1 = 0 ;
+    int res1 = 0 ;
+    unsigned int val2 ;
+    int ecode2 = 0 ;
+    PyObject *swig_obj[3] ;
+    bool result;
+
+    (void)self;
+    if (!SWIG_Python_UnpackTuple(args, "pm3_send_command_ng", 3, 3, swig_obj)) SWIG_fail;
+    res1 = SWIG_ConvertPtr(swig_obj[0], &argp1, SWIGTYPE_p_pm3, 0 |  0);
+    if (!SWIG_IsOK(res1)) {
+        SWIG_exception_fail(SWIG_ArgError(res1), "in method '" "pm3_send_command_ng" "', argument " "1"" of type '" "pm3 *""'");
+    }
+    arg1 = (pm3 *)(argp1);
+    ecode2 = SWIG_AsVal_unsigned_SS_int(swig_obj[1], &val2);
+    if (!SWIG_IsOK(ecode2)) {
+        SWIG_exception_fail(SWIG_ArgError(ecode2), "in method '" "pm3_send_command_ng" "', argument " "2"" of type '" "unsigned int""'");
+    }
+    arg2 = (unsigned int)(val2);
+    {
+        if (swig_obj[2] == Py_None) {
+            arg3 = NULL;
+            arg4 = 0;
+        } else if (PyBytes_Check(swig_obj[2])) {
+            arg3 = (unsigned char *)PyBytes_AsString(swig_obj[2]);
+            arg4 = (size_t)PyBytes_Size(swig_obj[2]);
+        } else {
+            PyErr_SetString(PyExc_TypeError, "expected bytes or None");
+            SWIG_fail;
+        }
+    }
+    result = (bool)pm3_send_command_ng(arg1, arg2, (unsigned char const *)arg3, arg4);
+    resultobj = SWIG_From_bool((bool)(result));
+    return resultobj;
+fail:
+    return NULL;
+}
+
+
+SWIGINTERN PyObject *_wrap_pm3_wait_for_response_timeout(PyObject *self, PyObject *args) {
+    PyObject *resultobj = 0;
+    pm3 *arg1 = (pm3 *) 0 ;
+    unsigned int arg2 ;
+    size_t arg3 ;
+    unsigned char **arg4 = (unsigned char **) 0 ;
+    size_t *arg5 = (size_t *) 0 ;
+    void *argp1 = 0 ;
+    int res1 = 0 ;
+    unsigned int val2 ;
+    int ecode2 = 0 ;
+    size_t val3 ;
+    int ecode3 = 0 ;
+    unsigned char *tmpbuf4 ;
+    size_t tmplen4 ;
+    PyObject *swig_obj[3] ;
+
+    {
+        arg4 = &tmpbuf4;
+        arg5 = &tmplen4;
+    }
+    (void)self;
+    if (!SWIG_Python_UnpackTuple(args, "pm3_wait_for_response_timeout", 3, 3, swig_obj)) SWIG_fail;
+    res1 = SWIG_ConvertPtr(swig_obj[0], &argp1, SWIGTYPE_p_pm3, 0 |  0);
+    if (!SWIG_IsOK(res1)) {
+        SWIG_exception_fail(SWIG_ArgError(res1), "in method '" "pm3_wait_for_response_timeout" "', argument " "1"" of type '" "pm3 *""'");
+    }
+    arg1 = (pm3 *)(argp1);
+    ecode2 = SWIG_AsVal_unsigned_SS_int(swig_obj[1], &val2);
+    if (!SWIG_IsOK(ecode2)) {
+        SWIG_exception_fail(SWIG_ArgError(ecode2), "in method '" "pm3_wait_for_response_timeout" "', argument " "2"" of type '" "unsigned int""'");
+    }
+    arg2 = (unsigned int)(val2);
+    ecode3 = SWIG_AsVal_size_t(swig_obj[2], &val3);
+    if (!SWIG_IsOK(ecode3)) {
+        SWIG_exception_fail(SWIG_ArgError(ecode3), "in method '" "pm3_wait_for_response_timeout" "', argument " "3"" of type '" "size_t""'");
+    }
+    arg3 = (size_t)(val3);
+    pm3_wait_for_response_timeout(arg1, arg2, arg3, arg4, arg5);
+    resultobj = SWIG_Py_Void();
+    {
+        PyObject *b = PyBytes_FromStringAndSize((const char *)(*arg4), (Py_ssize_t)(*arg5));
+        free(*arg4);
+        resultobj = SWIG_Python_AppendOutput(resultobj, b);
+    }
+    return resultobj;
+fail:
+    return NULL;
+}
+
+
 SWIGINTERN PyObject *_wrap_pm3_name_get(PyObject *self, PyObject *args) {
     PyObject *resultobj = 0;
     pm3 *arg1 = (pm3 *) 0 ;
@@ -3678,6 +3924,8 @@ static PyMethodDef SwigMethods[] = {
     { "new_pm3", _wrap_new_pm3, METH_VARARGS, NULL},
     { "delete_pm3", _wrap_delete_pm3, METH_O, NULL},
     { "pm3_console", _wrap_pm3_console, METH_VARARGS, NULL},
+    { "pm3_send_command_ng", _wrap_pm3_send_command_ng, METH_VARARGS, NULL},
+    { "pm3_wait_for_response_timeout", _wrap_pm3_wait_for_response_timeout, METH_VARARGS, NULL},
     { "pm3_name_get", _wrap_pm3_name_get, METH_O, NULL},
     { "pm3_grabbed_output_get", _wrap_pm3_grabbed_output_get, METH_O, NULL},
     { "pm3_swigregister", pm3_swigregister, METH_O, NULL},
@@ -3689,19 +3937,31 @@ static PyMethodDef SwigMethods[] = {
 /* -------- TYPE CONVERSION AND EQUIVALENCE RULES (BEGIN) -------- */
 
 static swig_type_info _swigt__p_char = {"_p_char", "char *", 0, 0, (void *)0, 0};
+static swig_type_info _swigt__p_p_unsigned_char = {"_p_p_unsigned_char", "unsigned char **", 0, 0, (void *)0, 0};
 static swig_type_info _swigt__p_pm3 = {"_p_pm3", "pm3 *", 0, 0, (void *)0, 0};
+static swig_type_info _swigt__p_size_t = {"_p_size_t", "size_t *", 0, 0, (void *)0, 0};
+static swig_type_info _swigt__p_unsigned_char = {"_p_unsigned_char", "unsigned char *", 0, 0, (void *)0, 0};
 
 static swig_type_info *swig_type_initial[] = {
     &_swigt__p_char,
+    &_swigt__p_p_unsigned_char,
     &_swigt__p_pm3,
+    &_swigt__p_size_t,
+    &_swigt__p_unsigned_char,
 };
 
 static swig_cast_info _swigc__p_char[] = {  {&_swigt__p_char, 0, 0, 0}, {0, 0, 0, 0}};
+static swig_cast_info _swigc__p_p_unsigned_char[] = {  {&_swigt__p_p_unsigned_char, 0, 0, 0}, {0, 0, 0, 0}};
 static swig_cast_info _swigc__p_pm3[] = {  {&_swigt__p_pm3, 0, 0, 0}, {0, 0, 0, 0}};
+static swig_cast_info _swigc__p_size_t[] = {  {&_swigt__p_size_t, 0, 0, 0}, {0, 0, 0, 0}};
+static swig_cast_info _swigc__p_unsigned_char[] = {  {&_swigt__p_unsigned_char, 0, 0, 0}, {0, 0, 0, 0}};
 
 static swig_cast_info *swig_cast_initial[] = {
     _swigc__p_char,
+    _swigc__p_p_unsigned_char,
     _swigc__p_pm3,
+    _swigc__p_size_t,
+    _swigc__p_unsigned_char,
 };
 
 

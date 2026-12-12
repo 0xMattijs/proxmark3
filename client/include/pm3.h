@@ -17,6 +17,7 @@
 #define LIBPM3_H
 
 #include <stdbool.h>
+#include <stddef.h>  // size_t
 
 typedef struct pm3_device pm3;
 
@@ -25,6 +26,13 @@ typedef struct pm3_device pm3;
 // With port NULL, starts offline and never fails; `hw connect -p <port>` connects later.
 pm3 *pm3_open(const char *port);
 int pm3_console(pm3 *dev, const char *cmd, bool capture, bool quiet);
+// Send a raw NG command. Returns false if len exceeds the frame payload.
+bool pm3_send_command_ng(pm3 *dev, unsigned int cmd, const unsigned char *data, size_t len);
+// Wait up to ms_timeout for a reply to `cmd` (or any, with CMD_UNKNOWN). Mallocs
+// *resp_out and sets *resp_len to cmd[2, LE] + status[1] + data[length]; an empty
+// buffer (len 0) means timeout. The caller frees *resp_out.
+void pm3_wait_for_response_timeout(pm3 *dev, unsigned int cmd, size_t ms_timeout,
+                                   unsigned char **resp_out, size_t *resp_len);
 const char *pm3_grabbed_output_get(pm3 *dev);
 const char *pm3_name_get(pm3 *dev);
 void pm3_close(pm3 *dev);
