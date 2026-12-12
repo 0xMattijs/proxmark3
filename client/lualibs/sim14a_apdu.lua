@@ -59,10 +59,10 @@ local function build_payload(tagtype, uid)
     return payload
 end
 
--- even-length hex of at least one SW byte pair; an ISO 14443-4 answer is
--- SW1SW2 at minimum, so '' and odd/non-hex are not valid
+-- even-length hex of at least one byte; native ISO 14443-4 answers can be a
+-- single status byte (e.g. MIFARE Plus), so only '' and odd/non-hex are invalid
 local function valid_answer(ans)
-    return type(ans) == 'string' and #ans >= 4 and #ans % 2 == 0 and ans:match('^%x+$') ~= nil
+    return type(ans) == 'string' and #ans >= 2 and #ans % 2 == 0 and ans:match('^%x+$') ~= nil
 end
 
 -- the sim status from a CMD_HF_MIFARE_SIMULATE reply, or 0 if absent
