@@ -10,12 +10,13 @@
     A reader that holds the key completes the handshake and the model derives the
     session keys (Kenc, Kmac) and resets the R/W counters.
 
-    After auth it answers plain MAC'd reads (0x32/0x33/0x36/0x37) and plain MAC'd
-    writes (0xA0/0xA3: data in the clear, command CMAC'd, response optionally
-    CMAC'd), keeping the read and write counters in step so the MACs verify.
+    After auth it answers the read family (0x30-0x37) and the single-block write
+    family (0xA0-0xA3): data in the clear, command CMAC'd, response optionally
+    CMAC'd, keeping the read and write counters in step so the MACs verify. The
+    "encrypted" opcodes (0x02 bit clear) are answered the same as the plain ones
+    because the reader (mifare4.c) does not encipher block data; see below.
     Writes land in a write-through overlay, so a reader can write a block and
-    read it back. Encrypted reads/writes are not answered yet (MFP status 0x0B);
-    non-first auth (0x76) is not supported.
+    read it back. Non-first auth (0x76) is not supported.
 
     The crypto mirrors the reader side in client/src/mifare/mifare4.c.
 
@@ -105,18 +106,23 @@ function M.new_card(opts)
             if not st.authed then
                 return MFP_ERR_BADSTATE
             end
-            -- flag bits off the 0x31 base: 0x02 plain, 0x01 MAC in reply, 0x04 MAC on command
-            local plain = (cmd & 0x02) ~= 0
+            -- bit 0x01 off the 0x31 base = MAC in reply. The "encrypted" opcodes
+            -- (0x02 clear) carry plaintext block data, same as the plain ones: the
+            -- reader (mifare4.c MFPReadBlock) never enciphers block data, so the
+            -- sim treats both the same. Whether a command MAC is appended is read
+            -- from the frame length (8-byte MAC unless the reader set 'nmc').
             local mac_resp = (cmd & 0x01) ~= 0
-            local mac_cmd = (cmd & 0x04) ~= 0
-            if not plain then
-                log('read %02X is encrypted, not implemented', cmd)
-                return MFP_ERR_BADSTATE
-            end
             local kmh = mfp.tohex(st.kmac)  -- cmac8 takes a hex key
             local block_num, block_count = raw:byte(2), raw:byte(4)
+            local mac_cmd
+            if #raw == 12 then
+                mac_cmd = true
+            elseif #raw == 4 then
+                mac_cmd = false
+            else
+                return MFP_ERR_BADSTATE
+            end
             if mac_cmd then
-                if #raw ~= 12 then return MFP_ERR_BADSTATE end
                 local macin = raw:sub(1, 1) .. le16(st.rctr) .. st.ti .. raw:sub(2, 4)
                 if raw:sub(5, 12) ~= mfp.cmac8(kmh, macin) then
                     log('read: bad command MAC on block %d', block_num)
@@ -142,13 +148,11 @@ function M.new_card(opts)
             if not st.authed then
                 return MFP_ERR_BADSTATE
             end
-            -- flag bits off the 0xA1 base: 0x02 plain, 0x01 MAC in reply
-            local plain = (cmd & 0x02) ~= 0
+            -- bit 0x01 off the 0xA1 base = MAC in reply. As with reads, the
+            -- "encrypted" opcodes (0x02 clear) carry plaintext data: mifare4.c
+            -- MFPWriteBlock always puts the block on the wire in the clear. The
+            -- command MAC is always present (verified against the received opcode).
             local mac_resp = (cmd & 0x01) ~= 0
-            if not plain then
-                log('write %02X is encrypted, not implemented', cmd)
-                return MFP_ERR_BADSTATE
-            end
             -- cmd || blockNum || blockHdr || data(16) || cmd MAC(8)
             if #raw ~= 27 then
                 return MFP_ERR_BADSTATE

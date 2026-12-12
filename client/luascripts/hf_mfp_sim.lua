@@ -13,12 +13,14 @@ Simulates a MIFARE Plus card at security level 3 (SL3), host-driven.
 The device forwards each ISO/IEC 14443-4 command, this script answers it.
 
 Scope: the AES first-authentication three-pass (AuthFirst 0x70/0x73,
-AuthContinue 0x72), then plain MAC'd reads (0x32/0x33/0x36/0x37) and plain
-MAC'd writes (0xA0/0xA3), data in the clear, command and/or response CMAC'd.
+AuthContinue 0x72), then the read family (0x30-0x37) and single-block write
+family (0xA0-0xA3), data in the clear, command and/or response CMAC'd.
 A reader that authenticates with the configured key can read and write blocks
 with verifying MACs; writes are read back from a write-through overlay. A reader
-with the wrong key is rejected. Encrypted reads/writes are not answered yet
-(MFP status 0x0B). Non-first auth (0x76) is not supported.
+with the wrong key is rejected. The "encrypted" opcodes are answered the same as
+the plain ones: the reader (mifare4.c) sends block data in the clear and does not
+decipher responses, so no block data is actually enciphered. Non-first auth
+(0x76) is not supported.
 Blocks read back as filler (byte = block number); -f loads a dump instead.
 
 The card model lives in the mfp_sl3 library, the crypto in mfp_crypto, the
@@ -89,6 +91,10 @@ local function selftest()
        and mfp.tohex(mfp.cmac8(kmac1, '\x90' .. le16(1) .. vti .. '\x04\x00\x01' .. vdata)) == '383697e3eae4ee16'
        and mfp.tohex(mfp.cmac8(kmac1, '\xa3' .. le16(0) .. vti .. '\x04\x00' .. vdata)) == '8b5babe58a56c7a5'
        and mfp.tohex(mfp.cmac8(kmac1, '\x90' .. le16(1) .. vti)) == 'daef67ef32f8543d'
+       -- the reader's default ("encrypted") opcodes 0x31 / 0xA1: same MAC layout,
+       -- different opcode byte in the command MAC input
+       and mfp.tohex(mfp.cmac8(kmac1, '\x31' .. le16(0) .. vti .. '\x04\x00\x01')) == '6e6704d56038db9c'
+       and mfp.tohex(mfp.cmac8(kmac1, '\xa1' .. le16(0) .. vti .. '\x04\x00' .. vdata)) == '3f019889998a2d85'
 
     -- reader mirror of MifareAuth4; returns the session on success, nil otherwise
     local function auth(readerkey, card)
@@ -104,10 +110,12 @@ local function selftest()
         return { ti = dec:sub(1, 4), kmac = mfp.tohex(km), rctr = 0, wctr = 0 }
     end
 
-    -- reader-side plain MAC'd read (0x33) of one block; returns data or nil
-    local function read1(card, s, block_num)
+    -- reader-side MAC'd read of one block (opcode 0x33 plain or 0x31 default);
+    -- returns data or nil. The opcode byte goes into the command MAC input.
+    local function read1(card, s, op, block_num)
         local b = string.char(block_num, 0, 1)
-        local cmd = '33' .. mfp.tohex(b) .. mfp.tohex(mfp.cmac8(s.kmac, '\x33' .. le16(s.rctr) .. s.ti .. b))
+        local cmd = string.format('%02x', op) .. mfp.tohex(b)
+                    .. mfp.tohex(mfp.cmac8(s.kmac, string.char(op) .. le16(s.rctr) .. s.ti .. b))
         local r = mfp.unhex(card(cmd))
         s.rctr = s.rctr + 1
         local data, resp_mac = r:sub(2, 17), r:sub(18, 25)
@@ -117,10 +125,12 @@ local function selftest()
         return data
     end
 
-    -- reader-side plain MAC'd write (0xA3) of one block; returns true on verified ack
-    local function write1(card, s, block_num, data)
+    -- reader-side MAC'd write of one block (opcode 0xA3 plain or 0xA1 default);
+    -- returns true on verified ack
+    local function write1(card, s, op, block_num, data)
         local body = string.char(block_num, 0) .. data
-        local cmd = 'a3' .. mfp.tohex(body) .. mfp.tohex(mfp.cmac8(s.kmac, '\xa3' .. le16(s.wctr) .. s.ti .. body))
+        local cmd = string.format('%02x', op) .. mfp.tohex(body)
+                    .. mfp.tohex(mfp.cmac8(s.kmac, string.char(op) .. le16(s.wctr) .. s.ti .. body))
         local r = mfp.unhex(card(cmd))
         s.wctr = s.wctr + 1
         return r:byte(1) == 0x90 and r:sub(2, 9) == mfp.cmac8(s.kmac, '\x90' .. le16(s.wctr) .. s.ti)
@@ -139,13 +149,25 @@ local function selftest()
     local s = auth(key, card)
     ok = ok and s ~= nil and #s.kmac == 32  -- hex session MAC key
 
-    -- MAC'd read of block 4 returns the backing-store data and a valid response MAC
+    -- MAC'd read of block 4 returns the backing-store data and a valid response MAC.
+    -- Exercise both the plain opcode 0x33 and the reader's default "encrypted" 0x31.
     if s then
-        ok = ok and read1(card, s, 4) == block4()
-        -- MAC'd write of block 5, then read it back through the write-through overlay
+        ok = ok and read1(card, s, 0x33, 4) == block4()
+        ok = ok and read1(card, s, 0x31, 4) == block4()
+        -- MAC'd write of block 5 (0xA3), then read it back through the overlay
         local newdata = mfp.unhex('cafebabe00112233445566778899aabb')
-        ok = ok and write1(card, s, 5, newdata)
-        ok = ok and read1(card, s, 5) == newdata
+        ok = ok and write1(card, s, 0xa3, 5, newdata)
+        ok = ok and read1(card, s, 0x33, 5) == newdata
+        -- default write opcode 0xA1 to block 6, read back
+        local d6 = mfp.unhex('00000000111111112222222233333333')
+        ok = ok and write1(card, s, 0xa1, 6, d6)
+        ok = ok and read1(card, s, 0x31, 6) == d6
+        -- a tampered command MAC on a 0x31 read is rejected (0x08), not ignored
+        local b = string.char(4, 0, 1)
+        local good = mfp.cmac8(s.kmac, '\x31' .. le16(s.rctr) .. s.ti .. b)
+        local bad = good:sub(1, 7) .. string.char(good:byte(8) ~ 0xff)
+        local rej = mfp.unhex(card('31' .. mfp.tohex(b) .. mfp.tohex(bad)))
+        ok = ok and rej:byte(1) == 0x08
     end
 
     -- wrong key is rejected at phase 2
