@@ -66,9 +66,10 @@ local function valid_answer(ans)
 end
 
 -- the sim status from a CMD_HF_MIFARE_SIMULATE reply, or 0 if absent
+-- the sim status from a CMD_HF_MIFARE_SIMULATE reply, or nil if none came
 local function end_status(resp)
     if resp == nil then
-        return 0
+        return nil
     end
     local _, _, _, _, status = bin.unpack(NG_HDR, resp)
     return status
@@ -79,8 +80,9 @@ end
 --   uid       4, 7 or 10 byte UID hex string      default '11223344'
 --   tagtype   sim tag type that answers RATS      default 4 (ISO/IEC 14443-4)
 --   trace     print each ">> apdu   << answer"    default false
--- @return sim status (a number) on any normal end, or nil + error message
---         on a setup error (bad args, missing callback)
+-- @return sim status (a number) on a device-initiated end; nil if stopped with
+--         no final reply (Enter with a silent device); nil + error message on a
+--         setup error (bad args, missing callback)
 local function run(opts)
     opts = opts or {}
     if type(opts.answer) ~= 'function' then
@@ -118,6 +120,8 @@ local function run(opts)
                 apdu = apdu:upper()
                 local ans = opts.answer(apdu)
                 if valid_answer(ans) == false then
+                    -- surface a buggy callback instead of hiding it behind 6F00
+                    print('answer() returned no usable hex, sending '..SW_UNKNOWN)
                     ans = SW_UNKNOWN
                 end
                 if opts.trace then

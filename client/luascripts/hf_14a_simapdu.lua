@@ -61,6 +61,8 @@ local function main(args)
     local status, err = sim.run{ uid = uid, tagtype = tagtype, answer = answer, trace = true }
     if err then
         print(err)
+    elseif status == nil then
+        print('Simulation stopped')
     else
         print(string.format('Simulation ended, status %d', status))
     end
