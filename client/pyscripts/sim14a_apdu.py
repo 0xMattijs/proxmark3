@@ -100,6 +100,8 @@ def run(p, answer, uid='11223344', tagtype=4, trace=False):
             if cmd == CMD_HF_ISO14443A_SIM_APDU:
                 ans = answer(data)
                 if valid_answer(ans) is False:
+                    # surface a buggy callback instead of hiding it behind 6F00
+                    print('answer() returned no usable bytes, sending %s' % SW_UNKNOWN.hex().upper())
                     ans = SW_UNKNOWN
                 if trace:
                     print('>> %s   << %s' % (data.hex().upper(), bytes(ans).hex().upper()))
