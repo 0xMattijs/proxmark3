@@ -57,14 +57,21 @@ def _reader_frame(flags, data=b''):
 
 
 # iso14a_raw_resp_t: len u16, sel u8, rfu u8, data[]; the pm3 binding prefixes
-# cmd u16 + status u8 on the reply, stripped here
+# cmd u16 + status i8 on the reply. -> ((sel, data), None) or (None, reason).
 def _parse_reader_reply(resp):
-    if not resp or len(resp) < 3 + 4:
-        return None
+    if not resp:
+        return None, 'no reply from card (timeout)'
+    if len(resp) < 3:
+        return None, 'truncated reply header (%d bytes)' % len(resp)
+    status = int.from_bytes(resp[2:3], 'little', signed=True)
+    if status != 0:  # PM3_SUCCESS
+        return None, 'firmware returned status %d' % status
     ng = resp[3:]
+    if len(ng) < 4:
+        return None, 'short reply payload (%d bytes)' % len(ng)
     (rlen,) = struct.unpack('<H', ng[0:2])
     sel = ng[2]
-    return sel, ng[4:4 + rlen]
+    return (sel, ng[4:4 + rlen]), None
 
 
 class Pm3ReaderCard:
@@ -82,16 +89,20 @@ class Pm3ReaderCard:
     def _xfer(self, flags, data=b''):
         if self._p.send_command_ng(CMD_HF_ISO14443A_READER, _reader_frame(flags, data)) is False:
             raise RuntimeError('could not send reader command, is the device connected?')
-        reply = _parse_reader_reply(
+        reply, reason = _parse_reader_reply(
             self._p.wait_for_response_timeout(CMD_HF_ISO14443A_READER, READER_TIMEOUT_MS))
         if reply is None:
-            raise RuntimeError('no reply from card (timeout)')
+            raise RuntimeError(reason)
         return reply
 
     def select(self):
+        # select status: 0 no card, 1 OK with ATS (14443-4), 2 OK no ATS,
+        # 3 proprietary anticollision (see iso14443a_select_cardEx / cmdhf14a.c)
         sel, _ = self._xfer(ISO14A_CONNECT | ISO14A_NO_DISCONNECT)
         if sel == 0:
-            raise RuntimeError('no ISO 14443-4 card selected')
+            raise RuntimeError('no card selected')
+        if sel != 1:
+            raise RuntimeError('card is not ISO 14443-4 (select status %d, no ATS)' % sel)
         return sel
 
     def exchange(self, apdu):

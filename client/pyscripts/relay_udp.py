@@ -109,7 +109,10 @@ class ReliableChannel:
             typ, seq = _HDR.unpack(data[:_HDR.size])
             if typ != TYPE_REQ:
                 continue
-            self._peer = addr
+            if self._peer is not None and addr != self._peer:
+                continue  # pinned to one requester; ignore other sources
+            if self._peer is None:
+                self._peer = addr  # listen mode: pin to the first requester
             if seq == self._last_rx_seq:
                 self._sock.sendto(self._last_frame, addr)  # retransmit: resend cache
                 continue
@@ -135,18 +138,23 @@ class ReliableChannel:
 # peer then sends "PUNCH" to the other until it sees the other's PUNCH, opening
 # the NAT mappings. The resulting socket + peer address feed ReliableChannel.
 
-def rendezvous_server(sock):
+def rendezvous_server(sock, room_ttl=60.0):
     """Run a rendezvous coordinator on an already-bound UDP socket (forever)."""
-    rooms = {}
+    rooms = {}  # room -> (peers, created_monotonic)
     while True:
         try:
             data, addr = sock.recvfrom(1024)
         except OSError:
             return
+        # drop rooms that never completed pairing, and stale ones a late REG
+        # retransmit would otherwise recreate forever
+        now = time.monotonic()
+        for stale in [r for r, (_, t) in rooms.items() if now - t > room_ttl]:
+            rooms.pop(stale, None)
         if not data.startswith(b'REG '):
             continue
         room = data[4:]
-        peers = rooms.setdefault(room, [])
+        peers, _ = rooms.setdefault(room, ([], now))
         if addr not in peers:
             peers.append(addr)
         if len(peers) == 2:
