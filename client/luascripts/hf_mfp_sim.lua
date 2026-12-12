@@ -12,15 +12,15 @@ desc = [[
 Simulates a MIFARE Plus card at security level 3 (SL3), host-driven.
 The device forwards each ISO/IEC 14443-4 command, this script answers it.
 
-Scope: the AES first-authentication three-pass (AuthFirst 0x70/0x73,
-AuthContinue 0x72), then the read family (0x30-0x37) and single-block write
-family (0xA0-0xA3), data in the clear, command and/or response CMAC'd.
-A reader that authenticates with the configured key can read and write blocks
-with verifying MACs; writes are read back from a write-through overlay. A reader
-with the wrong key is rejected. The "encrypted" opcodes are answered the same as
-the plain ones: the reader (mifare4.c) sends block data in the clear and does not
-decipher responses, so no block data is actually enciphered. Non-first auth
-(0x76) is not supported.
+Scope: AES authentication - first (AuthFirst 0x70/0x73, AuthContinue 0x72) and
+non-first re-key (AuthNonFirst 0x76) - then the read family (0x30-0x37) and
+single-block write family (0xA0-0xA3), data in the clear, command and/or
+response CMAC'd. A reader that authenticates with the configured key can read
+and write blocks with verifying MACs; writes are read back from a write-through
+overlay. A reader with the wrong key is rejected. The "encrypted" opcodes are
+answered the same as the plain ones: the reader (mifare4.c) sends block data in
+the clear and does not decipher responses, so no block data is actually
+enciphered. One key is configured, so non-first auth re-keys that same key.
 Blocks read back as filler (byte = block number); -f loads a dump instead.
 
 The card model lives in the mfp_sl3 library, the crypto in mfp_crypto, the
@@ -168,6 +168,40 @@ local function selftest()
         local bad = good:sub(1, 7) .. string.char(good:byte(8) ~ 0xff)
         local rej = mfp.unhex(card('31' .. mfp.tohex(b) .. mfp.tohex(bad)))
         ok = ok and rej:byte(1) == 0x08
+    end
+
+    -- non-first (re-key) auth: fresh RndA/RndB and new session keys, but TI and
+    -- the read/write counters carry over, and the AES uses counter/TI IVs.
+    local nf_fixed = { mfp.unhex('aabbccddeeff00112233445566778899'),   -- RndB, first
+                       mfp.unhex('0a0b0c0d'),                            -- TI
+                       mfp.unhex('fedcba98765432100123456789abcdef') }   -- RndB, non-first
+    local ni = 0
+    local nfcard = sl3.new_card{ key = key, read_block = block4,
+                                 rng = function() ni = ni + 1; return nf_fixed[ni] end }
+    local ns = auth(key, nfcard)
+    ok = ok and ns ~= nil
+    if ns then
+        -- advance to rctr=1, wctr=2 so the IV byte order is exercised
+        ok = ok and read1(nfcard, ns, 0x33, 4) == block4()
+        ok = ok and write1(nfcard, ns, 0xa3, 7, string.rep('\0', 16))
+        ok = ok and write1(nfcard, ns, 0xa3, 8, string.rep('\0', 16))
+        -- phase-1 response E_ivr(RndB), pinned to the pycryptodome IVR reference
+        local r76 = mfp.unhex(nfcard('764000'))
+        ok = ok and r76:byte(1) == 0x90
+           and mfp.tohex(r76:sub(2, 17)) == 'c686f667cd54c1c76055adb3474c9d2e'
+        -- finish the handshake: reader decrypts RndB, sends RndA||RndB', checks RndA'
+        local RndA = mfp.unhex('504d3320525247203230323600000000')
+        local r, w = le16(ns.rctr), le16(ns.wctr)
+        local ivr = r .. w .. r .. w .. r .. w .. ns.ti
+        local ivw = ns.ti .. r .. w .. r .. w .. r .. w
+        local RndB = mfp.cbc_dec(key, r76:sub(2, 17), ivr)
+        local r2 = mfp.unhex(nfcard('72' .. mfp.tohex(mfp.cbc_enc(key, RndA .. mfp.rotl1(RndB), ivw))))
+        ok = ok and r2:byte(1) == 0x90 and mfp.cbc_dec(key, r2:sub(2, 17), ivr) == mfp.rotl1(RndA)
+        -- re-key the reader session; a MAC'd read now verifies only if both sides
+        -- derived the same new Kmac and kept the counters in step
+        local _, km = mfp.session_keys(RndA, RndB, key)
+        ns.kmac = mfp.tohex(km)
+        ok = ok and read1(nfcard, ns, 0x33, 4) == block4()
     end
 
     -- wrong key is rejected at phase 2

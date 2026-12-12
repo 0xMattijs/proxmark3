@@ -2,13 +2,17 @@
     MIFARE Plus SL3 card model, host side.
 
     new_card{} returns an answer(apdu) callback for sim14a_apdu.run. It runs the
-    AES first-authentication three-pass against a configured key:
+    AES authentication three-pass against a configured key:
 
-        AuthFirst   0x70 / 0x73   -> 90 || E(RndB)
-        AuthContinue 0x72 ..32B    -> 90 || E(TI || RndA' || caps), or an error
+        AuthFirst    0x70 / 0x73  -> 90 || E(RndB)
+        AuthNonFirst 0x76         -> 90 || E_ivr(RndB)   (re-key in a live session)
+        AuthContinue 0x72 ..32B   -> 90 || E(TI || RndA' || caps) (first), or
+                                     90 || E_ivr(RndA')          (non-first)
 
     A reader that holds the key completes the handshake and the model derives the
-    session keys (Kenc, Kmac) and resets the R/W counters.
+    session keys (Kenc, Kmac). First auth resets TI and the R/W counters; non-first
+    auth re-keys with a fresh RndA/RndB but keeps TI and the counters, and its AES
+    uses the counter/TI-derived IVs (IVR for responses, IVW for commands).
 
     After auth it answers the read family (0x30-0x37) and the single-block write
     family (0xA0-0xA3): data in the clear, command CMAC'd, response optionally
@@ -68,35 +72,75 @@ function M.new_card(opts)
         return string.char(n & 0xff, (n >> 8) & 0xff)
     end
 
+    -- non-first auth IVs, from the live counters and TI (mifare4.c MifareAuth4):
+    -- IVW for the reader->card command, IVR for the card->reader response.
+    local function nonfirst_ivs()
+        local r, w = le16(st.rctr), le16(st.wctr)
+        return r .. w .. r .. w .. r .. w .. st.ti,  -- IVR (response)
+               st.ti .. r .. w .. r .. w .. r .. w   -- IVW (command)
+    end
+
     return function(apdu)
         local raw = mfp.unhex(apdu)
         local cmd = raw:byte(1)
 
         if cmd == 0x70 or cmd == 0x73 then          -- AuthenticateFirst
-            st.rndb = nil
+            st.rndb, st.auth_mode = nil, nil
             local kn = raw:byte(2) + raw:byte(3) * 256  -- key number, little-endian
             if keynum and kn ~= keynum then
                 log('auth: reader asked key %04X, configured %04X', kn, keynum)
                 return MFP_ERR_BADKEYNUM
             end
-            st.rndb = rng(16)
+            st.rndb, st.auth_mode = rng(16), 'first'
             log('> AuthFirst key %04X  RndB %s', kn, mfp.tohex(st.rndb))
             return MFP_OK .. mfp.tohex(mfp.cbc_enc(keyhex, st.rndb))
 
-        elseif cmd == 0x72 then                     -- AuthenticateContinue
+        elseif cmd == 0x76 then                     -- AuthenticateNonFirst
+            -- re-key inside a live session; the IVs come from its TI and counters
+            if not st.authed then
+                return MFP_ERR_BADSTATE
+            end
+            st.rndb, st.auth_mode = nil, nil
+            local kn = raw:byte(2) + raw:byte(3) * 256
+            if keynum and kn ~= keynum then
+                log('nonfirst: reader asked key %04X, configured %04X', kn, keynum)
+                return MFP_ERR_BADKEYNUM
+            end
+            st.rndb, st.auth_mode = rng(16), 'nonfirst'
+            local ivr = nonfirst_ivs()
+            log('> AuthNonFirst key %04X  RndB %s', kn, mfp.tohex(st.rndb))
+            return MFP_OK .. mfp.tohex(mfp.cbc_enc(keyhex, st.rndb, ivr))
+
+        elseif cmd == 0x72 then                     -- AuthenticateContinue (first or non-first)
             if not st.rndb or #raw ~= 33 then
                 return MFP_ERR_BADSTATE
+            end
+            if st.auth_mode == 'nonfirst' then
+                local ivr, ivw = nonfirst_ivs()
+                local dec = mfp.cbc_dec(keyhex, raw:sub(2, 33), ivw)
+                local rnda, rndbp = dec:sub(1, 16), dec:sub(17, 32)
+                if rndbp ~= mfp.rotl1(st.rndb) then
+                    log('nonfirst: RndB rotation wrong, reader does not hold the key')
+                    st.rndb, st.auth_mode = nil, nil
+                    return MFP_ERR_AUTH
+                end
+                -- new session keys; TI and counters continue (reader does not reset)
+                st.kenc, st.kmac = mfp.session_keys(rnda, st.rndb, keyhex)
+                st.rndb, st.auth_mode = nil, nil
+                log('re-authenticated  Kenc %s  Kmac %s', mfp.tohex(st.kenc), mfp.tohex(st.kmac))
+                return MFP_OK .. mfp.tohex(mfp.cbc_enc(keyhex, mfp.rotl1(rnda), ivr))
             end
             local dec = mfp.cbc_dec(keyhex, raw:sub(2, 33))
             local rnda, rndbp = dec:sub(1, 16), dec:sub(17, 32)
             if rndbp ~= mfp.rotl1(st.rndb) then
                 log('auth: RndB rotation wrong, reader does not hold the key')
-                st.rndb = nil
+                st.rndb, st.auth_mode = nil, nil
                 return MFP_ERR_AUTH
             end
             local ti = rng(4)
             local kenc, kmac = mfp.session_keys(rnda, st.rndb, keyhex)
             st.authed, st.ti, st.kenc, st.kmac, st.rctr, st.wctr = true, ti, kenc, kmac, 0, 0
+            st.rndb, st.auth_mode = nil, nil
             log('authenticated  TI %s  Kenc %s  Kmac %s',
                 mfp.tohex(ti), mfp.tohex(kenc), mfp.tohex(kmac))
             local pt = ti .. mfp.rotl1(rnda) .. caps .. caps
