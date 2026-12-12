@@ -13,10 +13,11 @@ Simulates a MIFARE Plus card at security level 3 (SL3), host-driven.
 The device forwards each ISO/IEC 14443-4 command, this script answers it.
 
 Scope: the AES first-authentication three-pass (AuthFirst 0x70/0x73,
-AuthContinue 0x72), then plain MAC'd reads (0x32/0x33/0x36/0x37: data in the
-clear, command and/or response CMAC'd). A reader that authenticates with the
-configured key can read blocks and the response MAC verifies; a reader with
-the wrong key is rejected. Encrypted reads and all writes are not answered yet
+AuthContinue 0x72), then plain MAC'd reads (0x32/0x33/0x36/0x37) and plain
+MAC'd writes (0xA0/0xA3), data in the clear, command and/or response CMAC'd.
+A reader that authenticates with the configured key can read and write blocks
+with verifying MACs; writes are read back from a write-through overlay. A reader
+with the wrong key is rejected. Encrypted reads/writes are not answered yet
 (MFP status 0x0B). Non-first auth (0x76) is not supported.
 Blocks read back as filler (byte = block number); -f loads a dump instead.
 
@@ -65,9 +66,10 @@ local function selftest()
     local rnda = mfp.unhex('000102030405060708090a0b0c0d0e0f')
     local rndb = mfp.unhex('101112131415161718191a1b1c1d1e1f')
     local kenc, kmac = mfp.session_keys(rnda, rndb, key)
+    local kmac1 = mfp.tohex(kmac)  -- hex form, as cmac8 expects
     local ok = mfp.tohex(mfp.cbc_enc(key, rndb)) == '07feef74e1d5036e900eee118e949293'
              and mfp.tohex(kenc) == 'c4a061ad1ed49c60e41f1ed9709d9f8d'
-             and mfp.tohex(kmac) == '1ecb47fbecc6bf77d6b0fb7e8dafaded'
+             and kmac1 == '1ecb47fbecc6bf77d6b0fb7e8dafaded'
     -- RFC 4493 CMAC known-answer vectors (standard test key)
     local rfck = '2b7e151628aed2a6abf7158809cf4f3c'
     ok = ok and mfp.tohex(mfp.cmac(rfck, '')) == 'bb1d6929e95937287fa37d129b756746'
@@ -76,6 +78,17 @@ local function selftest()
 
     -- le16 helper, reader side
     local function le16(n) return string.char(n & 0xff, (n >> 8) & 0xff) end
+
+    -- MFP read/write MAC inputs pinned to a pycryptodome reference (mifare4.c
+    -- CalculateMAC), so a shared field-layout bug in the round trip below cannot
+    -- hide. Kmac/TI are the known vectors above, block 4, 16 bytes of data.
+    local vti = mfp.unhex('0a0b0c0d')
+    local vdata = mfp.unhex('00112233445566778899aabbccddeeff')
+    ok = ok
+       and mfp.tohex(mfp.cmac8(kmac1, '\x33' .. le16(0) .. vti .. '\x04\x00\x01')) == '50bbe5a061f9c41e'
+       and mfp.tohex(mfp.cmac8(kmac1, '\x90' .. le16(1) .. vti .. '\x04\x00\x01' .. vdata)) == '383697e3eae4ee16'
+       and mfp.tohex(mfp.cmac8(kmac1, '\xa3' .. le16(0) .. vti .. '\x04\x00' .. vdata)) == '8b5babe58a56c7a5'
+       and mfp.tohex(mfp.cmac8(kmac1, '\x90' .. le16(1) .. vti)) == 'daef67ef32f8543d'
 
     -- reader mirror of MifareAuth4; returns the session on success, nil otherwise
     local function auth(readerkey, card)
@@ -88,7 +101,29 @@ local function selftest()
         local dec = mfp.cbc_dec(readerkey, r2:sub(2, 33))
         if dec:sub(5, 20) ~= mfp.rotl1(RndA) then return nil end
         local ke, km = mfp.session_keys(RndA, RndB, readerkey)
-        return { ti = dec:sub(1, 4), kmac = mfp.tohex(km), rctr = 0 }
+        return { ti = dec:sub(1, 4), kmac = mfp.tohex(km), rctr = 0, wctr = 0 }
+    end
+
+    -- reader-side plain MAC'd read (0x33) of one block; returns data or nil
+    local function read1(card, s, block_num)
+        local b = string.char(block_num, 0, 1)
+        local cmd = '33' .. mfp.tohex(b) .. mfp.tohex(mfp.cmac8(s.kmac, '\x33' .. le16(s.rctr) .. s.ti .. b))
+        local r = mfp.unhex(card(cmd))
+        s.rctr = s.rctr + 1
+        local data, resp_mac = r:sub(2, 17), r:sub(18, 25)
+        if r:byte(1) ~= 0x90 or resp_mac ~= mfp.cmac8(s.kmac, '\x90' .. le16(s.rctr) .. s.ti .. b .. data) then
+            return nil
+        end
+        return data
+    end
+
+    -- reader-side plain MAC'd write (0xA3) of one block; returns true on verified ack
+    local function write1(card, s, block_num, data)
+        local body = string.char(block_num, 0) .. data
+        local cmd = 'a3' .. mfp.tohex(body) .. mfp.tohex(mfp.cmac8(s.kmac, '\xa3' .. le16(s.wctr) .. s.ti .. body))
+        local r = mfp.unhex(card(cmd))
+        s.wctr = s.wctr + 1
+        return r:byte(1) == 0x90 and r:sub(2, 9) == mfp.cmac8(s.kmac, '\x90' .. le16(s.wctr) .. s.ti)
     end
 
     local function new_fixed_card(rblock)
@@ -104,17 +139,13 @@ local function selftest()
     local s = auth(key, card)
     ok = ok and s ~= nil and #s.kmac == 32  -- hex session MAC key
 
-    -- MAC'd plain read (0x33) of block 4: reader MACs the command, card answers,
-    -- reader verifies the response MAC with the stepped read counter
+    -- MAC'd read of block 4 returns the backing-store data and a valid response MAC
     if s then
-        local macin = '\x33' .. le16(s.rctr) .. s.ti .. '\x04\x00\x01'
-        local cmd = '33040001' .. mfp.tohex(mfp.cmac8(s.kmac, macin))
-        local r = mfp.unhex(card(cmd))
-        s.rctr = s.rctr + 1
-        local data = r:sub(2, 17)
-        local resp_mac = r:sub(18, 25)
-        local want = mfp.cmac8(s.kmac, '\x90' .. le16(s.rctr) .. s.ti .. '\x04\x00\x01' .. data)
-        ok = ok and r:byte(1) == 0x90 and data == block4() and resp_mac == want
+        ok = ok and read1(card, s, 4) == block4()
+        -- MAC'd write of block 5, then read it back through the write-through overlay
+        local newdata = mfp.unhex('cafebabe00112233445566778899aabb')
+        ok = ok and write1(card, s, 5, newdata)
+        ok = ok and read1(card, s, 5) == newdata
     end
 
     -- wrong key is rejected at phase 2

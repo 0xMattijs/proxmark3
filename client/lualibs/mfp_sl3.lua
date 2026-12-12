@@ -10,11 +10,12 @@
     A reader that holds the key completes the handshake and the model derives the
     session keys (Kenc, Kmac) and resets the R/W counters.
 
-    After auth it answers plain MAC'd reads (the 0x32/0x33/0x36/0x37 family: data
-    in the clear, command and/or response CMAC'd) from a backing store, keeping
-    the read counter in step so the response MAC verifies. Encrypted reads and
-    all writes are not answered yet (MFP status 0x0B); non-first auth (0x76) is
-    not supported.
+    After auth it answers plain MAC'd reads (0x32/0x33/0x36/0x37) and plain MAC'd
+    writes (0xA0/0xA3: data in the clear, command CMAC'd, response optionally
+    CMAC'd), keeping the read and write counters in step so the MACs verify.
+    Writes land in a write-through overlay, so a reader can write a block and
+    read it back. Encrypted reads/writes are not answered yet (MFP status 0x0B);
+    non-first auth (0x76) is not supported.
 
     The crypto mirrors the reader side in client/src/mifare/mifare4.c.
 
@@ -24,6 +25,7 @@
       verbose     print each auth step                      default false
       rng         function(n) -> n raw random bytes         default os.time-seeded
       read_block  function(blockNum) -> 16 raw bytes        default: block num filler
+      write_block function(blockNum, data16)                default: overlay only
 --]]
 
 local mfp = require('mfp_crypto')
@@ -53,6 +55,8 @@ function M.new_card(opts)
     local rng = opts.rng or default_rng
     local read_block = opts.read_block or function(bn) return string.rep(string.char(bn % 256), 16) end
     local caps = string.rep('\0', 6)  -- PICCap2 / PCDCap2, not meaningful here
+    local overlay = {}  -- write-through store: block number -> 16 raw bytes
+    local function get_block(bn) return overlay[bn] or read_block(bn) end
     local st = {}
 
     local function log(fmt, ...)
@@ -122,7 +126,7 @@ function M.new_card(opts)
             st.rctr = st.rctr + 1
             local parts = {}
             for i = 0, block_count - 1 do
-                parts[#parts + 1] = read_block(block_num + i)
+                parts[#parts + 1] = get_block(block_num + i)
             end
             local data = table.concat(parts)
             log('read block %d count %d', block_num, block_count)
@@ -133,6 +137,39 @@ function M.new_card(opts)
                 resp = resp .. mfp.tohex(mfp.cmac8(kmh, macin))
             end
             return resp
+
+        elseif cmd >= 0xa0 and cmd <= 0xa3 then     -- Write family (single block)
+            if not st.authed then
+                return MFP_ERR_BADSTATE
+            end
+            -- flag bits off the 0xA1 base: 0x02 plain, 0x01 MAC in reply
+            local plain = (cmd & 0x02) ~= 0
+            local mac_resp = (cmd & 0x01) ~= 0
+            if not plain then
+                log('write %02X is encrypted, not implemented', cmd)
+                return MFP_ERR_BADSTATE
+            end
+            -- cmd || blockNum || blockHdr || data(16) || cmd MAC(8)
+            if #raw ~= 27 then
+                return MFP_ERR_BADSTATE
+            end
+            local kmh = mfp.tohex(st.kmac)
+            local block_num, block_hdr, data = raw:byte(2), raw:byte(3), raw:sub(4, 19)
+            local macin = raw:sub(1, 1) .. le16(st.wctr) .. st.ti .. raw:sub(2, 19)
+            if raw:sub(20, 27) ~= mfp.cmac8(kmh, macin) then
+                log('write: bad command MAC on block %d', block_num)
+                return MFP_ERR_BADMAC
+            end
+            overlay[block_num] = data
+            if opts.write_block then
+                opts.write_block(block_num, data)
+            end
+            st.wctr = st.wctr + 1
+            log('write block %d (hdr %02X)', block_num, block_hdr)
+            if mac_resp then
+                return MFP_OK .. mfp.tohex(mfp.cmac8(kmh, '\x90' .. le16(st.wctr) .. st.ti))
+            end
+            return MFP_OK
         end
 
         log('cmd %02X not answered (secure messaging not implemented)', cmd)
