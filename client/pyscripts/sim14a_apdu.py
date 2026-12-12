@@ -58,16 +58,23 @@ def valid_answer(ans):
 
 
 def _status(resp):
-    # cmd (2, LE), status (signed) ... ; 0 if the reply is absent/short
+    # cmd (2, LE), status (signed) ... ; None if the reply is absent/short
     if resp is None or len(resp) < 3:
-        return 0
+        return None
     return struct.unpack('<Hb', resp[:3])[1]
 
 
+# stop the device's sim loop and collect its final status, if any
+def _stop(p):
+    p.send_command_ng(CMD_BREAK_LOOP, b'')
+    return _status(p.wait_for_response_timeout(CMD_HF_MIFARE_SIMULATE, 1000))
+
+
 # Drive the emulation. `p` is a pm3 handle, `answer(apdu_bytes) -> bytes`.
-# uid may be a hex string or bytes. Returns the sim status (a number) on any
-# normal end; raises ValueError on a bad UID or tag type, RuntimeError if the
-# device never got the simulate command (offline).
+# uid may be a hex string or bytes. Returns the sim status (a number), or None
+# if the end was requested but no final status arrived. Raises ValueError on a
+# bad UID or tag type, RuntimeError if the device never got the simulate
+# command (offline).
 def run(p, answer, uid='11223344', tagtype=4, trace=False):
     if isinstance(uid, str):
         uid = bytes.fromhex(uid)
@@ -98,5 +105,9 @@ def run(p, answer, uid='11223344', tagtype=4, trace=False):
                     print('>> %s   << %s' % (data.hex().upper(), bytes(ans).hex().upper()))
                 p.send_command_ng(CMD_HF_ISO14443A_SIM_APDU, bytes(ans))
     except KeyboardInterrupt:
-        p.send_command_ng(CMD_BREAK_LOOP, b'')
-        return _status(p.wait_for_response_timeout(CMD_HF_MIFARE_SIMULATE, 1000))
+        return _stop(p)
+    except Exception:
+        # answer() or anything else failed: stop the device before unwinding,
+        # or it stays in its sim loop until the button is pressed
+        _stop(p)
+        raise

@@ -32,13 +32,17 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('-t', '--type', type=lambda x: int(x, 0), default=4,
-                    help='sim tag type that answers RATS, not 1 or 2 (default 4, ISO/IEC 14443-4)')
+                    help='sim tag type (default 4, ISO/IEC 14443-4); types 1 and 2 do not '
+                         'answer RATS, so no APDU is forwarded and the script just idles')
     ap.add_argument('-u', '--uid', default='11223344', help='4, 7 or 10 byte UID (default 11223344)')
     args = ap.parse_args(sys.argv[1:])
 
     try:
         status = sim14a_apdu.run(pm3.pm3(), answer, uid=args.uid, tagtype=args.type, trace=True)
-        print('Simulation ended, status %d' % status)
+        if status is None:
+            print('Simulation stopped')
+        else:
+            print('Simulation ended, status %d' % status)
     except (ValueError, RuntimeError) as e:
         print(e)
 

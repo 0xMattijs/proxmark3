@@ -134,7 +134,7 @@ void pm3_wait_for_response_timeout(pm3_device_t *dev, unsigned int cmd, size_t m
     }
     buf[0] = resp.cmd & 0xFF;
     buf[1] = (resp.cmd >> 8) & 0xFF;
-    buf[2] = (unsigned char)resp.status;
+    buf[2] = (unsigned char)resp.status;  // status is int8_t, one byte, no loss
     memcpy(buf + 3, resp.data.asBytes, resp.length);
     *resp_out = buf;
     *resp_len = n;
