@@ -37,12 +37,40 @@ local mfp = require('mfp_crypto')
 
 -- MFP status bytes, see client/src/mifare/mifare4.c
 local MFP_OK            = '90'
+local MFP_AF            = 'af'  -- additional frame follows (GetVersion chaining)
 local MFP_ERR_AUTH      = '06'  -- access/auth failure
 local MFP_ERR_BADMAC    = '08'  -- invalid MAC in command
 local MFP_ERR_BADKEYNUM = '09'  -- key number not valid
 local MFP_ERR_BADSTATE  = '0b'  -- command not available at current card state
 
+-- GetVersion payload, three frames of 7/7/14 bytes (mirrors MFPGetVersion in
+-- mifare4.c). HW/SW type 0x02, major 0x11, minor 0x00 = "Plus EV1" (prime.c).
+-- Modeled, not captured: adjust if a real card's version differs.
+local VER_HW = '04020111001a05'  -- NXP, Plus, sub 01, EV1, storage 2K, proto
+local VER_SW = '04020111001a05'
+
+-- A MIFARE Plus-shaped ATS (TL=0x0c). The device forces FSCI/FWI in APDU mode;
+-- the historical bytes carry the fingerprint. Modeled: replace with a real
+-- card's `hf 14a info` ATS if a reader will not classify the sim as MFP.
+local MFP_ATS = '0c7577800dc1052f2f00f6d1'
+
+-- GetVersion production frame (14 bytes): 7-byte UID as-is, else a 4-byte UID
+-- marked by the 00 04 prefix the client looks for; filler for batch/week/year.
+local function getver_prod(uidhex)
+    local n = #uidhex // 2
+    local body
+    if n == 7 then
+        body = uidhex
+    elseif n == 4 then
+        body = '0004' .. uidhex
+    else
+        body = string.rep('00', 7)
+    end
+    return (body .. string.rep('a5', 14)):sub(1, 28)
+end
+
 local M = {}
+M.MFP_ATS = MFP_ATS
 
 local function default_rng(n)
     local t = {}
@@ -58,6 +86,7 @@ function M.new_card(opts)
     assert(#keyhex == 32 and keyhex:match('^%x+$'), 'key must be 16 hex bytes')
     local keynum = opts.keynum
     local rng = opts.rng or default_rng
+    local prod = getver_prod((opts.uid or '11223344'):lower())  -- GetVersion frame 3
     local read_block = opts.read_block or function(bn) return string.rep(string.char(bn % 256), 16) end
     local caps = string.rep('\0', 6)  -- PICCap2 / PCDCap2, not meaningful here
     local overlay = {}  -- write-through store: block number -> 16 raw bytes
@@ -84,7 +113,21 @@ function M.new_card(opts)
         local raw = mfp.unhex(apdu)
         local cmd = raw:byte(1)
 
-        if cmd == 0x70 or cmd == 0x73 then          -- AuthenticateFirst
+        if cmd == 0x60 then                         -- GetVersion, frame 1 (HW)
+            st.getver = 1
+            return MFP_AF .. VER_HW
+
+        elseif cmd == 0xaf then                     -- GetVersion additional frame
+            if st.getver == 1 then
+                st.getver = 2
+                return MFP_AF .. VER_SW             -- frame 2 (SW)
+            elseif st.getver == 2 then
+                st.getver = nil
+                return MFP_OK .. prod               -- frame 3 (production), last
+            end
+            return MFP_ERR_BADSTATE
+
+        elseif cmd == 0x70 or cmd == 0x73 then      -- AuthenticateFirst
             st.rndb, st.auth_mode = nil, nil
             local kn = raw:byte(2) + raw:byte(3) * 256  -- key number, little-endian
             if keynum and kn ~= keynum then

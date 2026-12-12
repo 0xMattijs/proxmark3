@@ -23,6 +23,10 @@ the clear and does not decipher responses, so no block data is actually
 enciphered. One key is configured, so non-first auth re-keys that same key.
 Blocks read back as filler (byte = block number); -f loads a dump instead.
 
+To help a reader classify the card before auth, it also answers GetVersion
+(0x60/0xAF, reporting Plus EV1) and presents a MIFARE Plus-shaped ATS. Both are
+modeled, not captured from a card.
+
 The card model lives in the mfp_sl3 library, the crypto in mfp_crypto, the
 receive loop in sim14a_apdu. The crypto mirrors client/src/mifare/mifare4.c.
 Press <Enter> or the pm3 button to stop.
@@ -250,7 +254,8 @@ local function main(args)
     local status, err = sim.run{
         uid = uid,
         tagtype = 15,
-        answer = sl3.new_card{ key = keyhex, keynum = keynum, verbose = verbose, read_block = read_block },
+        ats = sl3.MFP_ATS,
+        answer = sl3.new_card{ key = keyhex, keynum = keynum, verbose = verbose, read_block = read_block, uid = uid },
         trace = verbose,
     }
     if err then

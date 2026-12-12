@@ -24,6 +24,7 @@ local cmds = require('commands')
 
 -- hf 14a sim flags, see include/pm3_cmd.h
 local FLAG_SIM_APDU = 0x2000
+local FLAG_ATS_IN_DATA = 0x0008
 local FLAG_UID_IN_DATA = { [4] = 0x0010, [7] = 0x0020, [10] = 0x0030 }
 
 -- SW "no precise diagnosis", sent when the callback gives no usable answer
@@ -40,7 +41,7 @@ local NG_HDR = 'SSIccS'
 --   tagtype[1], flags[2], uid[10], exitAfter[1], rats[20],
 --   ulauth_1a1_len[1], ulauth_1a2_len[1], ulauth_1a1[16], ulauth_1a2[16], ulauth_1a2_mirror[1]
 -- @return hex string, or nil + error message
-local function build_payload(tagtype, uid)
+local function build_payload(tagtype, uid, ats)
     -- reject a float like 4.5; string.format('%02X') would throw on Lua 5.3+
     tagtype = (type(tagtype) == 'number') and math.tointeger(tagtype) or nil
     if tagtype == nil or tagtype < 1 or tagtype > 15 then
@@ -52,10 +53,23 @@ local function build_payload(tagtype, uid)
         return nil, 'UID must be 4, 7 or 10 hex bytes'
     end
 
+    -- optional ATS; the device sends rats[0..TL] in answer to RATS, rats[0] = TL
+    ats = ats or ''
+    if #ats % 2 ~= 0 or (ats ~= '' and ats:match('^%x+$') == nil) then
+        return nil, 'ATS must be hex'
+    end
+    if #ats // 2 > 20 then
+        return nil, 'ATS must be 20 bytes or fewer'
+    end
+
     local flags = FLAG_SIM_APDU + uidflag
+    if ats ~= '' then flags = flags + FLAG_ATS_IN_DATA end
+    local rats = ats .. string.rep('00', 20 - #ats // 2)
     local payload = string.format('%02X%02X%02X', tagtype, flags % 256, flags // 256)
                     ..uid..string.rep('00', 10 - #uid // 2)
-                    ..string.rep('00', 1 + 20 + 2 + 32 + 1)
+                    ..'00'                           -- exitAfter
+                    ..rats                           -- rats[20]
+                    ..string.rep('00', 2 + 32 + 1)   -- ulauth fields
     return payload
 end
 
@@ -92,7 +106,7 @@ local function run(opts)
     local uid = opts.uid or '11223344'
     local tagtype = opts.tagtype or 4
 
-    local payload, err = build_payload(tagtype, uid)
+    local payload, err = build_payload(tagtype, uid, opts.ats)
     if payload == nil then
         return nil, err
     end
