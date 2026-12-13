@@ -49,6 +49,20 @@ In `armsrc/Standalone/lua_scripts/`:
 | `hid_rc.lua` | HID read-and-clone self-test on one card | yes |
 | `mf_read.lua` | MIFARE Classic select + read block 0 | yes (1K) |
 | `mf_write.lua` | MIFARE Classic write round-trip on block 1 | yes (1K) |
+| `hid_brute.lua` | HID ProxII descending card-number brute (simulate) | yes (see note) |
+
+## Known limitation: LF simulation and USB logging on BWM
+
+On a battery/PMIC-powered BWM unit, transmitting on the LF coil (any
+`pm3.hid_sim`-style simulation) disrupts the USB link: the USB TX completion
+stops registering, so `pm3.print` output over USB stalls after the first
+simulation until transmission ends. The mode keeps running and finishes
+correctly - this only costs live log visibility, which standalone use does not
+need. The cause looks electrical (a supply dip under coil drive), not a firmware
+bug: an LF *read* never triggers it, only sim does, and it clears once the sweep
+stops. For sim-heavy scripts, signal progress with the LEDs rather than
+`pm3.print`. `hid_brute.lua` was verified end to end this way (its final
+triple-blink confirms the full sweep ran).
 
 ## The `pm3` module (initial set)
 
