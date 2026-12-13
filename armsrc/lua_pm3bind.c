@@ -31,8 +31,10 @@
 #include "proxmark3_arm.h"   // BUTTON_* codes, data_available via util
 #include "fpga_apis.h"       // FpgaWriteConfWord, FPGA_HF_ISO14443A_READER_LISTEN, FPGA_MAJOR_MODE_OFF
 #include "iso14443a.h"       // iso14443a_setup, iso14443a_select_card
-#include "mifareutil.h"      // mifare_classic_auth/readblock/writeblock, AUTH_FIRST
-#include "mifare.h"          // iso14a_card_select_t
+#include "mifareutil.h"      // mifare_classic_auth/readblock/writeblock, AUTH_FIRST, emlSetMem_xt
+#include "mifaresim.h"       // Mifare1ksim
+#include "BigBuf.h"          // BigBuf_Clear_EM (emulator memory)
+#include "mifare.h"          // iso14a_card_select_t, FLAG_* sim macros (via pm3_cmd.h)
 #include "lua_pm3log.h"      // persistent result buffer (pm3.log)
 
 // ---- persistent result buffer --------------------------------------------
@@ -319,6 +321,60 @@ static int l_mf_wrbl(lua_State *L) {
     return 1;
 }
 
+// pm3.mf_eml_clear() -> zero the emulator memory
+static int l_mf_eml_clear(lua_State *L) {
+    (void)L;
+    BigBuf_Clear_EM();
+    return 0;
+}
+
+// pm3.mf_eml_set(block, data16) -> true | nil, errmsg
+static int l_mf_eml_set(lua_State *L) {
+    uint16_t block = (uint16_t)luaL_checkinteger(L, 1);
+    size_t dlen;
+    const uint8_t *d = (const uint8_t *)luaL_checklstring(L, 2, &dlen);
+    if (dlen != 16) return luaL_error(L, "data must be 16 bytes");
+    uint8_t buf[16];
+    for (int i = 0; i < 16; i++) buf[i] = d[i];
+    if (emlSetMem_xt(buf, block, 1, 16) != PM3_SUCCESS) {
+        lua_pushnil(L); lua_pushstring(L, "block out of bounds"); return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+// pm3.mf_eml_get(block) -> data(16 bytes)
+static int l_mf_eml_get(lua_State *L) {
+    uint16_t block = (uint16_t)luaL_checkinteger(L, 1);
+    uint8_t buf[16];
+    emlGetMem_xt(buf, block, 1, 16);
+    lua_pushlstring(L, (const char *)buf, 16);
+    return 1;
+}
+
+// pm3.mf_sim([uid4/7/10] [, exit_after_n_reads]) -> simulate a MIFARE Classic 1K
+// uid nil: take UID from emulator block 0. Returns on host command / button / N reads.
+static int l_mf_sim(lua_State *L) {
+    uint16_t flags = 0;
+    FLAG_SET_MF_SIZE(flags, MIFARE_1K_MAX_BYTES);
+    uint8_t uidbuf[10];
+    uint8_t *uidp = NULL;
+    if (lua_isnoneornil(L, 1) == 0) {
+        size_t ulen;
+        const uint8_t *u = (const uint8_t *)luaL_checklstring(L, 1, &ulen);
+        if (ulen != 4 && ulen != 7 && ulen != 10)
+            return luaL_error(L, "uid must be 4, 7 or 10 bytes");
+        for (size_t i = 0; i < ulen; i++) uidbuf[i] = u[i];
+        FLAG_SET_UID_IN_DATA(flags, (int)ulen);
+        uidp = uidbuf;
+    } else {
+        FLAG_SET_UID_IN_EMUL(flags);
+    }
+    uint8_t exitn = (uint8_t)luaL_optinteger(L, 2, 0);
+    Mifare1ksim(flags, exitn, uidp, 0, 0);
+    return 0;
+}
+
 static const luaL_Reg pm3_funcs[] = {
     {"print",        l_print},
     {"log",          l_log},
@@ -340,6 +396,10 @@ static const luaL_Reg pm3_funcs[] = {
     {"hf14a_select", l_hf14a_select},
     {"mf_rdbl",      l_mf_rdbl},
     {"mf_wrbl",      l_mf_wrbl},
+    {"mf_eml_clear", l_mf_eml_clear},
+    {"mf_eml_set",   l_mf_eml_set},
+    {"mf_eml_get",   l_mf_eml_get},
+    {"mf_sim",       l_mf_sim},
     {NULL, NULL}
 };
 

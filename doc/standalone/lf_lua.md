@@ -78,6 +78,7 @@ In `armsrc/Standalone/lua_scripts/`:
 | `mf_write.lua` | MIFARE Classic write round-trip on block 1 | yes (1K) |
 | `hid_brute.lua` | HID ProxII descending card-number brute (simulate) | yes (see note) |
 | `em_sim.lua` | EM410x emulator cycling a list of IDs (simulate) | yes (loop; see note) |
+| `mf_emul.lua` | MIFARE Classic 1K emulator from a Lua-built dump | emul build yes; RF not here |
 
 ## Known limitation: LF simulation and USB logging on BWM
 
@@ -121,6 +122,10 @@ sweep was verified without relying on the live USB log.
 | `pm3.hf14a_select() -> uid` | select an ISO14443A card, returns the UID string (or nil) |
 | `pm3.mf_rdbl(block, keytype, key) -> data` | MIFARE Classic read: select, Crypto1 auth, read a block |
 | `pm3.mf_wrbl(block, keytype, key, data)` | MIFARE Classic write a block |
+| `pm3.mf_eml_clear()` | zero the emulator memory |
+| `pm3.mf_eml_set(block, data16)` | write one 16-byte block into emulator memory |
+| `pm3.mf_eml_get(block) -> data16` | read one 16-byte block from emulator memory |
+| `pm3.mf_sim([uid] [, exit_after_n_reads])` | emulate a MIFARE Classic 1K (UID from arg or emul block 0) |
 
 For the MIFARE calls, `keytype` is `pm3.MF_KEY_A` or `pm3.MF_KEY_B`, `key` is a
 6-byte string and `data` is a 16-byte string (Lua integers are 32-bit here and
