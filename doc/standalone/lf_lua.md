@@ -53,16 +53,20 @@ In `armsrc/Standalone/lua_scripts/`:
 
 ## Known limitation: LF simulation and USB logging on BWM
 
-On a battery/PMIC-powered BWM unit, transmitting on the LF coil (any
-`pm3.hid_sim`-style simulation) disrupts the USB link: the USB TX completion
-stops registering, so `pm3.print` output over USB stalls after the first
-simulation until transmission ends. The mode keeps running and finishes
-correctly - this only costs live log visibility, which standalone use does not
-need. The cause looks electrical (a supply dip under coil drive), not a firmware
-bug: an LF *read* never triggers it, only sim does, and it clears once the sweep
-stops. For sim-heavy scripts, signal progress with the LEDs rather than
-`pm3.print`. `hid_brute.lua` was verified end to end this way (its final
-triple-blink confirms the full sweep ran).
+On a BWM unit, transmitting on the LF coil (any `pm3.hid_sim`-style simulation)
+stalls USB `pm3.print` output: the IN-endpoint TX completion stops registering
+while the coil is driven, so prints after the first simulation are delivered
+late (once coil activity stops) or not seen during the run. The mode keeps
+running and finishes correctly - this only costs live log visibility, which
+standalone use does not need.
+
+The USB link stays enumerated throughout (`usb_check()` remains true), so this
+is not a power/enumeration drop - it looks like the 125 kHz coil field
+interfering with USB-FS signaling during transmission, not a firmware bug: an LF
+*read* never triggers it, only sim does, and it clears once the sweep stops. For
+sim-heavy scripts, signal progress with the LEDs rather than `pm3.print`.
+`hid_brute.lua` was verified end to end this way (its final triple-blink
+confirms the full sweep ran).
 
 ## The `pm3` module (initial set)
 
