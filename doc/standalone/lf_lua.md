@@ -78,7 +78,7 @@ In `armsrc/Standalone/lua_scripts/`:
 | `mf_write.lua` | MIFARE Classic write round-trip on block 1 | yes (1K) |
 | `hid_brute.lua` | HID ProxII descending card-number brute (simulate) | yes (see note) |
 | `em_sim.lua` | EM410x emulator cycling a list of IDs (simulate) | yes (loop; see note) |
-| `mf_emul.lua` | MIFARE Classic 1K emulator from a Lua-built dump | emul build yes; RF not here |
+| `mf_emul.lua` | MIFARE Classic 1K emulator from a Lua-built dump | yes (read by an external reader) |
 
 ## Known limitation: LF simulation and USB logging on BWM
 
