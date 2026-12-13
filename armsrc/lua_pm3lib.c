@@ -28,7 +28,9 @@
 #include "lauxlib.h"
 
 #ifndef PM3_LUA_HEAP_SIZE
-#define PM3_LUA_HEAP_SIZE  (48 * 1024)
+// measured heap peak for the sample samyrun script was ~11 KB; 24 KB leaves
+// headroom for larger scripts while staying small on the device
+#define PM3_LUA_HEAP_SIZE  (24 * 1024)
 #endif
 
 #define ALIGN8(n)   (((n) + 7u) & ~7u)
