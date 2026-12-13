@@ -19,6 +19,7 @@
 // executes.
 //-----------------------------------------------------------------------------
 #include "appmain.h"
+#include "fault_report.h"
 
 #include "sys_apis.h"
 #include "usb_cdc_apis.h"
@@ -930,6 +931,9 @@ static void SendStatus(uint32_t wait) {
 
     DbpString(_CYAN_("Installed StandAlone Mode"));
     ModInfo();
+
+    // report (and clear) any fault captured before the last reset (PM5 only)
+    fault_report_print();
 
 #ifdef WITH_FLASH
     DbpString(_CYAN_("Flash memory dictionary loaded"));

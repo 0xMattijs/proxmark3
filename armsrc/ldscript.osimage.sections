@@ -59,6 +59,15 @@ SECTIONS
         __bss_end__ = .;
     } >ram AT>ram :bss
 
+    /* Not cleared by start.c (which only zeroes __bss_start__..__bss_end__) and
+       preserved across a soft reset: used for the Cortex-M fault dump. */
+    .noinit (NOLOAD) : {
+        . = ALIGN(4);
+        *(.noinit)
+        *(.noinit.*)
+        . = ALIGN(4);
+    } >ram :bss
+
     .commonarea (NOLOAD) : {
         *(.commonarea)
     } >commonarea :NONE
