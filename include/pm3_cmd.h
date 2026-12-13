@@ -1668,6 +1668,10 @@ typedef struct {
     cep_logic_entry_t entries[CEP_LOGIC_FETCH_MAX];
 } PACKED cep_logic_fetch_resp_t;
 
+// Read back the on-device Lua result buffer (LF_LUA standalone). No payload in;
+// resp is the raw buffer bytes (text), 0-length when empty. See lua_pm3log.h.
+#define CMD_LUA_LOG_GET 0x018D
+
 #define BWM_OTA_ACTION_BEGIN 0x00
 #define BWM_OTA_ACTION_WRITE 0x01
 #define BWM_OTA_ACTION_END   0x02

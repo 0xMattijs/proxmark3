@@ -36,7 +36,34 @@ Scripts live in SPIFFS as `lua/<name>.lua`. Using the client:
   long hold switches the unit off instead of advancing the script.
 
 Script output (`pm3.print`) appears in the client log, and errors are printed
-with the Lua message.
+with the Lua message. For results you want to read back *after* a standalone
+run, use `pm3.log(...)` instead: it appends to a persistent RAM buffer that
+survives until the next run, which you then read on the host with `hw lualog`.
+This is the reliable feedback channel when no client is attached during the run
+(and on BWM units where live `pm3.print` stalls during LF simulation - see
+below).
+
+## Reading results back (`hw lualog`)
+
+A standalone script runs with no client attached, so anything it records with
+`pm3.log(...)` is held in a device-side RAM buffer. After the mode exits,
+reconnect the client and run:
+
+```
+[usb] pm3 --> hw lualog
+[=] --- Lua result buffer (185 bytes) ---
+read   2004542124
+try    2004542123
+...
+hid_brute: done, 8 IDs simulated
+```
+
+The buffer is plain RAM (no flash wear, unlike a SPIFFS file) and is not part of
+BigBuf, so it survives other commands that allocate/free BigBuf between the run
+and the read. It is cleared at the start of each run (and by `pm3.log_reset()`).
+Sending any command while a script is still running aborts the script, as usual,
+so read the log after it finishes. This path needs firmware built with the
+`LF_LUA` standalone; `hw lualog` is otherwise a no-op getter.
 
 ## Samples
 
@@ -63,16 +90,21 @@ standalone use does not need.
 The USB link stays enumerated throughout (`usb_check()` remains true), so this
 is not a power/enumeration drop - it looks like the 125 kHz coil field
 interfering with USB-FS signaling during transmission, not a firmware bug: an LF
-*read* never triggers it, only sim does, and it clears once the sweep stops. For
-sim-heavy scripts, signal progress with the LEDs rather than `pm3.print`.
-`hid_brute.lua` was verified end to end this way (its final triple-blink
-confirms the full sweep ran).
+*read* never triggers it, only sim does, and it clears once the sweep stops.
+
+For sim-heavy scripts, record progress with `pm3.log(...)` (a RAM buffer, not
+USB) and read it back after the run with `hw lualog`, and/or signal with the
+LEDs. `hid_brute.lua` does both: its final triple-blink confirms the sweep ran,
+and `hw lualog` prints every simulated ID afterwards - which is how the full
+sweep was verified without relying on the live USB log.
 
 ## The `pm3` module (initial set)
 
 | Function | Purpose |
 |---|---|
-| `pm3.print(...)` | log a line to the client |
+| `pm3.print(...)` | log a line to the client (live, over USB) |
+| `pm3.log(...)` | append a line to the persistent buffer; read with `hw lualog` |
+| `pm3.log_reset()` | clear the persistent buffer (also cleared at each run start) |
 | `pm3.delay(ms)` | busy delay |
 | `pm3.button([ms]) -> "hold"\|"click"\|"none"` | poll the button |
 | `pm3.led(mask [, ms])`, `pm3.ledsoff()` | LEDs; `pm3.LED_A..LED_D` constants |

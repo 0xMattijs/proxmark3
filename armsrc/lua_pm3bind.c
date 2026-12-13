@@ -33,6 +33,29 @@
 #include "iso14443a.h"       // iso14443a_setup, iso14443a_select_card
 #include "mifareutil.h"      // mifare_classic_auth/readblock/writeblock, AUTH_FIRST
 #include "mifare.h"          // iso14a_card_select_t
+#include "lua_pm3log.h"      // persistent result buffer (pm3.log)
+
+// ---- persistent result buffer --------------------------------------------
+// Survives after the standalone mode returns; read by the host via
+// CMD_LUA_LOG_GET. See lua_pm3log.h for why RAM rather than SPIFFS or BigBuf.
+
+static uint8_t s_lua_log[LUA_LOG_SIZE];
+static uint16_t s_lua_log_len;
+
+void lua_log_reset(void) {
+    s_lua_log_len = 0;
+}
+
+void lua_log_append(const char *s, size_t len) {
+    uint16_t room = LUA_LOG_SIZE - s_lua_log_len;
+    if (len > room) len = room;
+    for (size_t i = 0; i < len; i++) s_lua_log[s_lua_log_len++] = (uint8_t)s[i];
+}
+
+uint16_t lua_log_get(const uint8_t **out) {
+    *out = s_lua_log;
+    return s_lua_log_len;
+}
 
 // ---- core helpers ---------------------------------------------------------
 
@@ -52,6 +75,35 @@ static int l_print(lua_State *L) {
     const char *s = lua_tolstring(L, -1, &len);
     DbpStringEx(FLAG_LOG, s, len);   // runtime text: DbpString is now literal-only
     lua_pop(L, 1);
+    return 0;
+}
+
+// pm3.log(...) : append one line to the persistent buffer (no USB). Args are
+// concatenated tab-separated like print; a newline is added. Read on the host
+// with `hw lualog` after the mode exits.
+static int l_log(lua_State *L) {
+    int n = lua_gettop(L);
+    luaL_Buffer b;
+    luaL_buffinit(L, &b);
+    for (int i = 1; i <= n; i++) {
+        size_t len;
+        const char *s = luaL_tolstring(L, i, &len);
+        luaL_addlstring(&b, s, len);
+        lua_pop(L, 1);
+        if (i < n) luaL_addchar(&b, '\t');
+    }
+    luaL_addchar(&b, '\n');
+    luaL_pushresult(&b);
+    size_t len;
+    const char *s = lua_tolstring(L, -1, &len);
+    lua_log_append(s, len);
+    lua_pop(L, 1);
+    return 0;
+}
+
+static int l_log_reset(lua_State *L) {
+    (void)L;
+    lua_log_reset();
     return 0;
 }
 
@@ -256,6 +308,8 @@ static int l_mf_wrbl(lua_State *L) {
 
 static const luaL_Reg pm3_funcs[] = {
     {"print",        l_print},
+    {"log",          l_log},
+    {"log_reset",    l_log_reset},
     {"delay",        l_delay},
     {"button",       l_button},
     {"led",          l_led},

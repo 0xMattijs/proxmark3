@@ -31,6 +31,7 @@
 
 #include "lua.h"
 #include "lauxlib.h"
+#include "lua_pm3log.h"
 
 lua_State *pm3_lua_newstate(void);
 void pm3_lua_openlibs(lua_State *L);
@@ -46,6 +47,8 @@ void ModInfo(void) {
 void RunMod(void) {
     StandAloneMode();
     Dbprintf("[=] LF_LUA standalone - on-device Lua");
+
+    lua_log_reset();   // each run starts with an empty pm3.log() buffer
 
     // script name: from the standalone arg in EM memory, else the default
     const char *bb = (const char *)BigBuf_get_EM_addr();

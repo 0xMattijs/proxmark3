@@ -94,6 +94,9 @@
 #include "sam_picopass.h"
 #include "sam_seos.h"
 #include "sam_mfc.h"
+#ifdef WITH_STANDALONE_LF_LUA
+#include "lua_pm3log.h"
+#endif
 #include "sam_sc.h"
 #include "cmac_calc.h"
 #include "smartcard.h"
@@ -5118,6 +5121,14 @@ static void PacketReceived(PacketCommandNG *packet) {
             reply_ng(CMD_PM5_POWERSAVE, PM3_SUCCESS, &state, 1);
             break;
         }
+#ifdef WITH_STANDALONE_LF_LUA
+        case CMD_LUA_LOG_GET: {
+            const uint8_t *p;
+            uint16_t n = lua_log_get(&p);
+            reply_ng(CMD_LUA_LOG_GET, PM3_SUCCESS, p, n);
+            break;
+        }
+#endif
 #ifdef WITH_ICSD
         case CMD_PM5_ICSD_INIT: {
             // the host starts by itself, this starts again one that an error stopped
