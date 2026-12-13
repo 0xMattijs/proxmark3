@@ -106,45 +106,30 @@ bool system_bpr_chk_clear(void) {
 void NMI_Handler(void) {
 }
 
-/**
-  * @brief  this function handles hard fault exception.
-  * @retval none
-  */
-void HardFault_Handler(void) {
-    /* go to infinite loop when hard fault exception occurs */
-    while (1) {
-    }
-}
+// Fault vectors. Instead of hanging (which lets the watchdog reset the device
+// via bootrom, losing all trace), capture the fault into no-init RAM and soft
+// reset; the cause is printed on the next `hw status`. See armsrc/fault_report.c.
+// Naked so the stacked exception frame is handed over untouched: r0 = frame
+// pointer (MSP/PSP per EXC_RETURN bit 2), r1 = EXC_RETURN.
+extern void pm3_fault_capture(uint32_t *frame, uint32_t exc_return);
 
-/**
-  * @brief  this function handles memory manage exception.
-  * @retval none
-  */
-void MemManage_Handler(void) {
-    /* go to infinite loop when memory manage exception occurs */
-    while (1) {
+#define PM3_FAULT_VECTOR(name)                 \
+    void name(void) __attribute__((naked));    \
+    void name(void) {                          \
+        __asm volatile(                        \
+            "tst lr, #4          \n"           \
+            "ite eq              \n"           \
+            "mrseq r0, msp       \n"           \
+            "mrsne r0, psp       \n"           \
+            "mov r1, lr          \n"           \
+            "b pm3_fault_capture \n"           \
+        );                                     \
     }
-}
 
-/**
-  * @brief  this function handles bus fault exception.
-  * @retval none
-  */
-void BusFault_Handler(void) {
-    /* go to infinite loop when bus fault exception occurs */
-    while (1) {
-    }
-}
-
-/**
-  * @brief  this function handles usage fault exception.
-  * @retval none
-  */
-void UsageFault_Handler(void) {
-    /* go to infinite loop when usage fault exception occurs */
-    while (1) {
-    }
-}
+PM3_FAULT_VECTOR(HardFault_Handler)
+PM3_FAULT_VECTOR(MemManage_Handler)
+PM3_FAULT_VECTOR(BusFault_Handler)
+PM3_FAULT_VECTOR(UsageFault_Handler)
 
 /**
   * @brief  this function handles svcall exception.

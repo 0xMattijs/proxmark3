@@ -355,6 +355,7 @@ set(THUMBSRC
         hfsnoop.c
         ../common/generator.c
         cmac_calc.c
+        fault_report.c
 )
 
 if (PM5)

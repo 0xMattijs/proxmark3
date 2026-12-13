@@ -284,7 +284,8 @@ THUMBSRC = start.c \
 	rssi_core.c \
     hfsnoop.c \
     generator.c \
-    cmac_calc.c
+    cmac_calc.c \
+    fault_report.c
 
 
 # These are to be compiled in ARM mode
