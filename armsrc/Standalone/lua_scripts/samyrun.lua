@@ -24,7 +24,10 @@ end
 
 while true do
     if pm3.host_waiting() then break end
-    if pm3.button(280) == "hold" then
+    -- advance on any press (short click or hold); a hold is fine as long as it
+    -- stays under the PM5 PMIC power-off window, so no precise timing needed.
+    local press = pm3.button(280)
+    if press == "hold" or press == "click" then
         wait_release()
         if state == STATE_READ then
             pm3.led(pm3.LED_A)
