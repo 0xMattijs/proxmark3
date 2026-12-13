@@ -20,6 +20,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include "dbprint.h"
+#include "pm3_cmd.h"        // FLAG_LOG for DbpStringEx
 
 // firmware/libm symbols used below, declared at file scope to avoid nested externs
 uint32_t GetTickCount(void);
@@ -41,22 +42,20 @@ int snprintf_(char *buffer, size_t count, const char *format, ...) {
     return n;
 }
 
-// output hooks referenced by lua_pm3conf.h
+// output hooks referenced by lua_pm3conf.h. DbpString/Dbprintf are now
+// literal-only macros (the .logtext scheme); runtime text goes through
+// DbpStringEx, as lfops.c/iclass.c do.
 void pm3_lua_write(const char *s, size_t l) {
-    // Dbprintf adds its own framing; print raw bytes as a length-bounded string
-    char buf[128];
-    while (l) {
-        size_t n = l < sizeof(buf) - 1 ? l : sizeof(buf) - 1;
-        for (size_t i = 0; i < n; i++) buf[i] = s[i];
-        buf[n] = '\0';
-        DbpString(buf);
-        s += n;
-        l -= n;
-    }
+    DbpStringEx(FLAG_LOG, s, l);
 }
 
-void pm3_lua_writeerr(const char *fmt, const char *p) {
-    Dbprintf(fmt, p);
+void pm3_lua_writeerr(const char *fmt, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsprintf(buf, fmt, ap);
+    va_end(ap);
+    DbpStringEx(FLAG_LOG, buf, n > 0 ? (size_t)n : 0);
 }
 
 unsigned int pm3_lua_seed(void) {

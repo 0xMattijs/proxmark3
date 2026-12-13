@@ -34,7 +34,7 @@ int snprintf_(char *buffer, size_t count, const char *format, ...);
 #define snprintf snprintf_
 
 void pm3_lua_write(const char *s, size_t l);
-void pm3_lua_writeerr(const char *fmt, const char *p);
+void pm3_lua_writeerr(const char *fmt, ...);
 unsigned int pm3_lua_seed(void);
 
 #define lua_writestring(s,l)        pm3_lua_write((s), (l))

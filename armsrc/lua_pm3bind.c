@@ -46,7 +46,7 @@ static int l_print(lua_State *L) {
     luaL_pushresult(&b);
     size_t len;
     const char *s = lua_tolstring(L, -1, &len);
-    DbpString(s);
+    DbpStringEx(FLAG_LOG, s, len);   // runtime text: DbpString is now literal-only
     lua_pop(L, 1);
     return 0;
 }
