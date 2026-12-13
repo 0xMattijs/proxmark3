@@ -265,6 +265,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/common/crc64.c
         ${PM3_ROOT}/common/lfdemod.c
         ${PM3_ROOT}/common/lfnedap.c
+        ${PM3_ROOT}/common/lfnexwatch.c
         ${PM3_ROOT}/common/legic_prng.c
         ${PM3_ROOT}/common/iclass_elite.c
         ${PM3_ROOT}/common/iclass_ikeys.c
@@ -346,6 +347,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/uart/uart_posix.c
         ${PM3_ROOT}/client/src/uart/ble_posix.c
         ${PM3_ROOT}/client/src/uart/uart_win32.c
+        ${PM3_ROOT}/client/src/uart/uart_ws.c
         ${PM3_ROOT}/client/src/ui/overlays.ui
         ${PM3_ROOT}/client/src/ui/image.ui
         ${PM3_ROOT}/client/src/aidsearch.c
@@ -379,6 +381,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/cmdhfgst.c
         ${PM3_ROOT}/client/src/cmdhficlass.c
         ${PM3_ROOT}/client/src/cmdhfict.c
+        ${PM3_ROOT}/client/src/cmdhfictel.c
         ${PM3_ROOT}/client/src/cmdhfjooki.c
         ${PM3_ROOT}/client/src/cmdhfksx6924.c
         ${PM3_ROOT}/client/src/cmdhflegic.c
@@ -460,6 +463,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/cmdtrace.c
         ${PM3_ROOT}/client/src/cmdusart.c
         ${PM3_ROOT}/client/src/cmdwiegand.c
+        ${PM3_ROOT}/client/src/cmdws.c
         ${PM3_ROOT}/client/src/comms.c
         ${PM3_ROOT}/client/src/fileutils.c
         ${PM3_ROOT}/client/src/flash.c

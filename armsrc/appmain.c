@@ -296,6 +296,51 @@ static void pm5_autooff_sprint(char *dst) {
 }
 #endif // WITH_PM5_AUTOOFF
 
+#ifdef WITH_BWM_FORWARD
+// On USB power the ESP advertises fast: idle current does not matter there, and
+// low-duty adverts are easy for a short host scan to miss.
+#define BWM_ADV_FAST_REFRESH_MS   60000   // ESP drops the hold after 180 s
+#define BWM_ADV_FAST_RETRY_MS     5000    // the ESP may still be booting
+#define BWM_ADV_FAST_TRIES        6
+
+static void bwm_usb_adv_poll(void) {
+    static bool setup = false;
+    static bool usb_prev = false;     // a battery boot sends nothing: the ESP starts released
+    static bool done = false;         // released, or ESP fw without the command
+    static uint8_t tries = 0;         // failed sends since the last change or success
+    static uint32_t last_tick = 0;
+    static uint32_t wait_ms = 0;      // until the next send
+
+    if (setup == false) {
+        gpio_vusb_setup();
+        setup = true;
+    }
+
+    bool usb = Gpio_VUSB_Read();
+    if (usb != usb_prev) {
+        usb_prev = usb;
+        done = false;
+        tries = 0;
+        wait_ms = 0;
+    }
+    if (done || (tries >= BWM_ADV_FAST_TRIES) || (GetTickCountDelta(last_tick) < wait_ms)) {
+        return;
+    }
+
+    int r = bwm_esp_ble_adv_fast(usb, 300);
+    last_tick = GetTickCount();
+    if ((r == PM3_SUCCESS) && usb) {
+        tries = 0;
+        wait_ms = BWM_ADV_FAST_REFRESH_MS;
+    } else if ((r == PM3_SUCCESS) || (r == PM3_EFAILED)) {
+        done = true;
+    } else {
+        tries++;
+        wait_ms = BWM_ADV_FAST_RETRY_MS;
+    }
+}
+#endif // WITH_BWM_FORWARD
+
 #ifdef WITH_LCD
 #include "LCD_disabled.h"
 #endif
@@ -4538,7 +4583,12 @@ static void PacketReceived(PacketCommandNG *packet) {
 #ifdef WITH_BWM_FORWARD
             bwm_fwd_prepare_reset();
             if (s_bwm_ota_reboot_pending) {
-                (void)bwm_esp_reboot();
+                // not sent = the ESP stays on the old image until a power cycle
+                for (int i = 0; i < 5; i++) {
+                    if (bwm_esp_reboot() == PM3_SUCCESS) {
+                        break;
+                    }
+                }
             }
 #endif
             usb_disable();
@@ -4781,9 +4831,11 @@ static void PacketReceived(PacketCommandNG *packet) {
             } else if (action == BWM_WIFI_ACTION_STATUS) {
                 uint8_t state = 0;
                 res = bwm_wifi_forward_status(&state, &ip);
-                uint8_t st[5] = { state,
+                uint8_t udp = ((res == PM3_SUCCESS) && (state != BWM_WIFI_STATE_OFF) && bwm_wifi_forward_is_udp()) ? 1 : 0;
+                uint8_t st[6] = { state,
                                   (uint8_t)(ip & 0xFF), (uint8_t)((ip >> 8) & 0xFF),
-                                  (uint8_t)((ip >> 16) & 0xFF), (uint8_t)((ip >> 24) & 0xFF)
+                                  (uint8_t)((ip >> 16) & 0xFF), (uint8_t)((ip >> 24) & 0xFF),
+                                  udp
                                 };
                 reply_ng(CMD_PM5_BWM_WIFI, res, st, sizeof(st));
             } else {
@@ -4791,7 +4843,7 @@ static void PacketReceived(PacketCommandNG *packet) {
                 char *ssid = (char *)&packet->data.asBytes[3];
                 char *pwd  = ssid + strlen(ssid) + 1;
                 char *host = pwd + strlen(pwd) + 1;
-                res = bwm_wifi_forward_up(ssid, pwd, host, port, &ip);
+                res = bwm_wifi_forward_up(ssid, pwd, host, port, (action == BWM_WIFI_ACTION_START_UDP), &ip);
                 reply_ng(CMD_PM5_BWM_WIFI, res, (uint8_t *)&ip, sizeof(ip));
             }
 #else
@@ -5269,6 +5321,7 @@ void __attribute__((noreturn)) AppMain(void) {
 #endif
 #ifdef WITH_BWM_FORWARD
         bwm_fwd_tag_poll();
+        bwm_usb_adv_poll();
 #endif
 
         if (*_stack_start != 0xdeadbeef) {
