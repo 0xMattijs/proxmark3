@@ -291,6 +291,29 @@ endif ()
 # Generic standalone Mode injection of source code
 include(${CMAKE_CURRENT_LIST_DIR}/Standalone/StandAloneSource.cmake)
 
+# On-device Lua (LF_LUA standalone mode). The bundled Lua core is compiled with
+# no newlib libc; lua_pm3*.c supply the glue, heap, float math and the pm3
+# binding module. luaconf.h pulls in lua_pm3conf.h under ON_DEVICE. Keep in sync
+# with armsrc/Makefile.
+set(SRC_LUA)
+set(SRC_LUA_CORE)
+set(SRC_LUA_GLUE)
+if ("${APP_CFLAGS}" MATCHES "WITH_STANDALONE_LF_LUA")
+    set(LUA_DIR ${CMAKE_CURRENT_LIST_DIR}/../client/deps/liblua)
+    set(SRC_LUA_CORE
+        ${LUA_DIR}/lapi.c ${LUA_DIR}/lcode.c ${LUA_DIR}/lctype.c
+        ${LUA_DIR}/ldebug.c ${LUA_DIR}/ldo.c ${LUA_DIR}/ldump.c
+        ${LUA_DIR}/lfunc.c ${LUA_DIR}/lgc.c ${LUA_DIR}/llex.c ${LUA_DIR}/lmem.c
+        ${LUA_DIR}/lobject.c ${LUA_DIR}/lopcodes.c ${LUA_DIR}/lparser.c
+        ${LUA_DIR}/lstate.c ${LUA_DIR}/lstring.c ${LUA_DIR}/ltable.c
+        ${LUA_DIR}/ltm.c ${LUA_DIR}/lundump.c ${LUA_DIR}/lvm.c ${LUA_DIR}/lzio.c
+        ${LUA_DIR}/lauxlib.c ${LUA_DIR}/lbaselib.c ${LUA_DIR}/lstrlib.c
+        ${LUA_DIR}/ltablib.c ${LUA_DIR}/lcorolib.c)
+    set(SRC_LUA_GLUE lua_pm3shim.c lua_pm3math.c lua_pm3lib.c lua_pm3bind.c)
+    set(SRC_LUA ${SRC_LUA_CORE} ${SRC_LUA_GLUE})
+    list(APPEND INC_DIRS ${LUA_DIR})
+endif ()
+
 # The lz4 source files required for decompressing the fpga config at run time
 set(SRC_LZ4 ../common/lz4/lz4.c)
 # Additional defines required to compile lz4
@@ -355,6 +378,7 @@ set(THUMBSRC
         hfsnoop.c
         ../common/generator.c
         cmac_calc.c
+        ${SRC_LUA}
 )
 
 if (PM5)
@@ -543,6 +567,12 @@ target_link_options(fullimage.stage1.elf PRIVATE -Wl,-Map=${PROJECT_BINARY_DIR}/
 target_link_options(fullimage.stage1.elf PRIVATE -L ${CMAKE_CURRENT_LIST_DIR} -T ${LDSCRIPT} ${CROSS_LDFLAGS})
 target_compile_options(fullimage.stage1.elf PRIVATE ${CROSS_CFLAGS}) # !!!! WARN !!!! No -mthumb on here
 set_source_files_properties(${THUMBSRC} PROPERTIES COMPILE_OPTIONS "-mthumb") # THUMBSRC is '-mthumb' flag required.
+# The vendored Lua core does not build under the firmware's strict warning set;
+# relax it for those files (keep -mthumb). Our own glue stays warnable.
+if (SRC_LUA)
+    set_source_files_properties(${SRC_LUA_CORE} PROPERTIES COMPILE_OPTIONS "-mthumb;-w")
+    set_source_files_properties(${SRC_LUA_GLUE} PROPERTIES COMPILE_OPTIONS "-mthumb;-Wno-error")
+endif ()
 target_include_directories(fullimage.stage1.elf PRIVATE ${INC_DIRS})
 target_link_libraries(fullimage.stage1.elf ${LIBS})
 if (NOT SKIP_FPGA_EMBED) # Link fpga data(not compressed)

@@ -221,6 +221,24 @@ endif
 # Generic standalone Mode injection of source code
 include Standalone/Makefile.inc
 
+# On-device Lua (currently only the LF_LUA standalone mode). The bundled Lua
+# core is compiled here with no newlib libc; lua_pm3*.c supply the glue, heap
+# and the pm3 binding module. luaconf.h pulls in lua_pm3conf.h under ON_DEVICE.
+ifneq (,$(findstring WITH_STANDALONE_LF_LUA,$(PLATFORM_DEFS)))
+    LUA_DIR = ../client/deps/liblua
+    SRC_LUA = lapi.c lcode.c lctype.c ldebug.c ldo.c ldump.c lfunc.c lgc.c \
+        llex.c lmem.c lobject.c lopcodes.c lparser.c lstate.c lstring.c \
+        ltable.c ltm.c lundump.c lvm.c lzio.c lauxlib.c lbaselib.c lstrlib.c \
+        ltablib.c lcorolib.c \
+        lua_pm3shim.c lua_pm3math.c lua_pm3lib.c lua_pm3bind.c
+    vpath %.c $(LUA_DIR)
+    APP_CFLAGS += -I$(LUA_DIR)
+    # This bare-metal toolchain ships no libm; lua_pm3math.c provides the few
+    # single-precision float functions the Lua core references.
+else
+    SRC_LUA =
+endif
+
 #the lz4 source files required for decompressing the fpga config at run time
 SRC_LZ4 = lz4.c
 #additional defines required to compile lz4
@@ -284,7 +302,8 @@ THUMBSRC = start.c \
 	rssi_core.c \
     hfsnoop.c \
     generator.c \
-    cmac_calc.c
+    cmac_calc.c \
+    $(SRC_LUA)
 
 
 # These are to be compiled in ARM mode
@@ -303,6 +322,16 @@ VERSIONSRC = version_pm3.c \
 
 # Do not move this inclusion before the definition of {THUMB,ASM,ARM}SRC
 include ../common_arm/Makefile.common
+
+# The vendored Lua core does not build under the firmware's strict warning set
+# (-Werror -pedantic -Wextra); relax it just for those objects. Our own glue is
+# kept warnable but non-fatal.
+ifneq (,$(SRC_LUA))
+    LUA_CORE_OBJ = $(patsubst %.c,$(OBJDIR)/%.o,$(notdir $(filter-out lua_pm3%.c,$(SRC_LUA))))
+    LUA_GLUE_OBJ = $(patsubst %.c,$(OBJDIR)/%.o,$(notdir $(filter lua_pm3%.c,$(SRC_LUA))))
+    $(LUA_CORE_OBJ): CROSS_CFLAGS += -w
+    $(LUA_GLUE_OBJ): CROSS_CFLAGS += -Wno-error
+endif
 
 INSTALLFW = $(OBJDIR)/fullimage.elf
 ifneq (,$(FWTAG))

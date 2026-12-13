@@ -136,12 +136,15 @@ lua_State *pm3_lua_newstate(void) {
     return lua_newstate(pm3_lua_alloc, NULL);
 }
 
+int luaopen_pm3(lua_State *L);
+
 void pm3_lua_openlibs(lua_State *L) {
     static const luaL_Reg libs[] = {
         {LUA_GNAME,      luaopen_base},
         {LUA_COLIBNAME,  luaopen_coroutine},
         {LUA_TABLIBNAME, luaopen_table},
         {LUA_STRLIBNAME, luaopen_string},
+        {"pm3",          luaopen_pm3},
         {NULL, NULL}
     };
     for (const luaL_Reg *lib = libs; lib->func; lib++) {

@@ -17,7 +17,23 @@
 // the firmware's string.c and libm do not already provide.
 //-----------------------------------------------------------------------------
 #include <stddef.h>
+#include <stdarg.h>
 #include "dbprint.h"
+
+int abs(int x) { return x < 0 ? -x : x; }
+
+// Lua's l_sprintf maps to snprintf_. The firmware's printf.c has only the
+// unbounded vsprintf; Lua pre-sizes the destination for each formatted item,
+// as the firmware's own sprintf callers do, so the count bound is not enforced.
+int vsprintf(char *dest, const char *fmt, va_list ap);
+int snprintf_(char *buffer, size_t count, const char *format, ...) {
+    (void)count;
+    va_list ap;
+    va_start(ap, format);
+    int n = vsprintf(buffer, format, ap);
+    va_end(ap);
+    return n;
+}
 
 // output hooks referenced by lua_pm3conf.h
 void pm3_lua_write(const char *s, size_t l) {
@@ -58,15 +74,6 @@ void *memchr(const void *s, int c, size_t n) {
     while (n--) {
         if (*p == (unsigned char)c) return (void *)p;
         p++;
-    }
-    return NULL;
-}
-
-char *strpbrk(const char *s, const char *accept) {
-    for (; *s; s++) {
-        for (const char *a = accept; *a; a++) {
-            if (*s == *a) return (char *)s;
-        }
     }
     return NULL;
 }

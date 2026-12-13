@@ -1,0 +1,60 @@
+# LF_LUA - run Lua scripts on the device
+
+This standalone mode runs a Lua script stored in SPIFFS, so device behaviour can
+be changed without reflashing. The timing-critical RF work stays in native
+firmware; the script only sequences it through a small `pm3` module.
+
+Target: PM5 (AT32F435) only. The Lua heap does not fit alongside BigBuf on the
+RDV4. SPIFFS (flash) is required.
+
+## Build
+
+```
+make clean
+make PLATFORM=PM5 STANDALONE=LF_LUA
+```
+
+Cost: about 83 KB of flash for the Lua core and glue, and a 48 KB static heap
+arena (tunable via `PM3_LUA_HEAP_SIZE`).
+
+## Upload a script
+
+Scripts live in SPIFFS as `lua/<name>.lua`. Using the client:
+
+```
+[usb] pm3 --> mem spiffs upload -s armsrc/Standalone/lua_scripts/samyrun.lua -d lua/samyrun.lua
+```
+
+## Run
+
+- `hw standalone` runs the default script, `lua/samyrun.lua`.
+- `hw standalone -b <name>` runs `lua/<name>.lua`.
+- On the device, hold the button for a second (the normal standalone trigger).
+
+Script output (`pm3.print`) appears in the client log, and errors are printed
+with the Lua message.
+
+## The `pm3` module (initial set)
+
+| Function | Purpose |
+|---|---|
+| `pm3.print(...)` | log a line to the client |
+| `pm3.delay(ms)` | busy delay |
+| `pm3.button([ms]) -> "hold"\|"click"\|"none"` | poll the button |
+| `pm3.led(mask [, ms])`, `pm3.ledsoff()` | LEDs; `pm3.LED_A..LED_D` constants |
+| `pm3.host_waiting() -> bool` | true when the client sent a command (abort) |
+| `pm3.lf_init()` | load the LF FPGA image |
+| `pm3.hid_read() -> hi, lo` | read one HID Prox card (blocks) |
+| `pm3.em410x_read() -> hi, lo` | read one EM410x card (blocks) |
+| `pm3.hid_sim(hi2, hi, lo [, fmt_long [, cycles]])` | simulate an HID Prox tag |
+| `pm3.hid_clone(hi2, hi, lo [, fmt_long])` | write an HID Prox card to a T55x7 |
+| `pm3.em410x_clone(id_hi, id_lo [, clock])` | write an EM410x card to a T55x7 |
+
+## Notes
+
+- Scripts are loaded as source only, never precompiled bytecode. Lua 5.4 does
+  not verify bytecode, so loading an untrusted compiled chunk could corrupt
+  memory.
+- Only the base, coroutine, table and string libraries are available. There is
+  no `os`, `io`, `math`, `debug` or `package`, and no filesystem access from Lua.
+- Floats are single precision (`LUA_32BITS`).

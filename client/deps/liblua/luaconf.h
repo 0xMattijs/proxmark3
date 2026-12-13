@@ -12,6 +12,13 @@
 #include <stddef.h>
 
 
+/* Proxmark3: on-device build overrides (no newlib stdio/setjmp). Harmless and
+** absent off-device, where ON_DEVICE is not defined (host client build). */
+#if defined(ON_DEVICE)
+#include "lua_pm3conf.h"
+#endif
+
+
 /*
 ** ===================================================================
 ** General Configuration File for Lua
