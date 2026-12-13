@@ -78,7 +78,15 @@ In `armsrc/Standalone/lua_scripts/`:
 | `mf_write.lua` | MIFARE Classic write round-trip on block 1 | yes (1K) |
 | `hid_brute.lua` | HID ProxII descending card-number brute (simulate) | yes (see note) |
 | `em_sim.lua` | EM410x emulator cycling a list of IDs (simulate) | yes (loop; see note) |
-| `mf_emul.lua` | MIFARE Classic 1K emulator from a Lua-built dump | yes (read by an external reader) |
+| `mf_emul.lua` | MIFARE Classic 1K emulator from a Lua-built dump | emul build yes; reader-read no (see note) |
+
+> `mf_emul.lua` note: the emulator-memory build is verified (clear / set / get
+> round-trips byte-identical, and the firmware calls the same `Mifare1ksim` path
+> the native `hf mf sim` uses). A reader actually reading the emulated card is
+> **not** verified: on the PM5/BWM test unit a Flipper Zero did not read it - but
+> neither did the native `hf mf sim`, with a healthy HF antenna (`hw tune` ~39 V),
+> so this is a Proxmark-emulation / coupling matter on that setup, not a defect in
+> the Lua bindings.
 
 ## Known limitation: LF simulation and USB logging on BWM
 
