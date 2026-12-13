@@ -18,7 +18,13 @@
 //-----------------------------------------------------------------------------
 #include <stddef.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include "dbprint.h"
+
+// firmware/libm symbols used below, declared at file scope to avoid nested externs
+uint32_t GetTickCount(void);
+int strcmp(const char *, const char *);
+float powf(float, float);
 
 int abs(int x) { return x < 0 ? -x : x; }
 
@@ -54,7 +60,6 @@ void pm3_lua_writeerr(const char *fmt, const char *p) {
 }
 
 unsigned int pm3_lua_seed(void) {
-    extern uint32_t GetTickCount(void);
     return (unsigned int)GetTickCount();
 }
 
@@ -65,7 +70,6 @@ void abort(void) {
 }
 
 int strcoll(const char *a, const char *b) {
-    extern int strcmp(const char *, const char *);
     return strcmp(a, b);
 }
 
@@ -109,7 +113,6 @@ float strtof(const char *s, char **endptr) {
         if (*p == '+' || *p == '-') { eneg = (*p == '-'); p++; }
         int exp = 0;
         while (*p >= '0' && *p <= '9') { exp = exp * 10 + (*p - '0'); p++; }
-        extern float powf(float, float);
         val *= powf(10.0f, (float)(eneg ? -exp : exp));
     }
     if (endptr) *endptr = (char *)(any ? p : s);
@@ -160,5 +163,5 @@ int fclose(LUAFILE *f) { (void)f; return 0; }
 char *strerror(int e) { (void)e; return "error"; }
 
 // ltablib randomized-pivot seed; GetTickCount is monotonic enough here
-long clock(void) { extern uint32_t GetTickCount(void); return (long)GetTickCount(); }
-long time(long *t) { extern uint32_t GetTickCount(void); long v = (long)GetTickCount(); if (t) *t = v; return v; }
+long clock(void) { return (long)GetTickCount(); }
+long time(long *t) { long v = (long)GetTickCount(); if (t) *t = v; return v; }
