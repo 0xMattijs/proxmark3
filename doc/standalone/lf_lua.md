@@ -29,7 +29,10 @@ Scripts live in SPIFFS as `lua/<name>.lua`. Using the client:
 
 - `hw standalone` runs the default script, `lua/samyrun.lua`.
 - `hw standalone -b <name>` runs `lua/<name>.lua`.
-- On the device, hold the button for a second (the normal standalone trigger).
+- On the device, tap the button (short hold ~0.3-1 s, then release) to advance
+  the script's steps. On PM5 do not hold for several seconds: the power PMIC
+  (AW32001E) does a long-press power-off in hardware, below the firmware, so a
+  long hold switches the unit off instead of advancing the script.
 
 Script output (`pm3.print`) appears in the client log, and errors are printed
 with the Lua message.

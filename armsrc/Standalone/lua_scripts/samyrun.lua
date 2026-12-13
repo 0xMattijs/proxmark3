@@ -2,8 +2,10 @@
 -- Upload to the device as lua/samyrun.lua (see doc/standalone/lf_lua.md), then
 -- run it with `hw standalone` (default script) or `hw standalone -b samyrun`.
 --
--- Hold the button to advance: read a card, then simulate it, then clone it to
--- a T55x7. A client command (any) ends the mode.
+-- Tap the button (a short hold, ~0.3-1 s, then release) to advance: read a
+-- card, then simulate it, then clone it to a T55x7. A client command (any) ends
+-- the mode. NOTE on PM5: do not hold for several seconds - the power PMIC does a
+-- long-press power-off in hardware, below the firmware.
 
 pm3.lf_init()
 pm3.print("[lua] samyrun: hold button to read an HID Prox card")
@@ -12,9 +14,18 @@ local hi, lo = 0, 0
 local STATE_READ, STATE_SIM, STATE_CLONE = 0, 1, 2
 local state = STATE_READ
 
+-- The native read/clone calls use a button press as their abort signal, so we
+-- must let the triggering hold release before calling them (as lf_samyrun does
+-- with WAIT_BUTTON_RELEASED). button(0) reports the current state: "hold" while
+-- pressed, "none" once released.
+local function wait_release()
+    while pm3.button(0) == "hold" do pm3.delay(10) end
+end
+
 while true do
     if pm3.host_waiting() then break end
     if pm3.button(280) == "hold" then
+        wait_release()
         if state == STATE_READ then
             pm3.led(pm3.LED_A)
             hi, lo = pm3.hid_read()
