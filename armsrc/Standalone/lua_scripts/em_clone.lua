@@ -26,10 +26,10 @@ if hi == 0 and lo == 0 then
 end
 pm3.print(string.format("[lua] em_clone: read %x%08x", hi, lo))
 
--- 2) swap window (~8 s): all LEDs blink while the user places a T55x7 blank
-for i = 1, 20 do
+-- 2) swap window (~15 s): all LEDs blink while the user places a T55x7 blank
+for i = 1, 15 do
     pm3.led(pm3.LED_A + pm3.LED_B + pm3.LED_C + pm3.LED_D)
-    pm3.delay(200); pm3.ledsoff(); pm3.delay(200)
+    pm3.delay(500); pm3.ledsoff(); pm3.delay(500)
 end
 
 -- 3) clone to the T55x7 now on the antenna (RF/64, as read by lf search)
