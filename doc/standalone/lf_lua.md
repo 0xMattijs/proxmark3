@@ -38,6 +38,18 @@ Scripts live in SPIFFS as `lua/<name>.lua`. Using the client:
 Script output (`pm3.print`) appears in the client log, and errors are printed
 with the Lua message.
 
+## Samples
+
+In `armsrc/Standalone/lua_scripts/`:
+
+| Script | What it does | Hardware-tested |
+|---|---|---|
+| `samyrun.lua` | HID Prox read then clone to T55x7, button-stepped | yes |
+| `em_clone.lua` | EM410x read then clone to T55x7 | yes |
+| `hid_rc.lua` | HID read-and-clone self-test on one card | yes |
+| `mf_read.lua` | MIFARE Classic select + read block 0 | yes (1K) |
+| `mf_write.lua` | MIFARE Classic write round-trip on block 1 | yes (1K) |
+
 ## The `pm3` module (initial set)
 
 | Function | Purpose |
@@ -62,6 +74,8 @@ For the MIFARE calls, `keytype` is `pm3.MF_KEY_A` or `pm3.MF_KEY_B`, `key` is a
 6-byte string and `data` is a 16-byte string (Lua integers are 32-bit here and
 cannot hold a 48-bit key). Read/write select and authenticate on each call, so a
 script never manages card or cipher state. They return `nil, errmsg` on failure.
+Read and write were verified on hardware against a MIFARE Classic 1K with the
+default key (`mf_read.lua`, `mf_write.lua`).
 
 ## Notes
 
