@@ -130,12 +130,14 @@ static int l_hid_clone(lua_State *L) {
     return 0;
 }
 
-// pm3.em410x_clone(id_hi, id_lo [, clock])  -> writes a T55x7
+// pm3.em410x_clone(id_hi, id_lo [, clock [, card]])  -> writes a tag
+// card: 1 = T55x7 (default), 2 = EM4x05, 0 = T5555/Q5
 static int l_em410x_clone(lua_State *L) {
     uint32_t idhi = (uint32_t)luaL_checkinteger(L, 1);
     uint32_t idlo = (uint32_t)luaL_checkinteger(L, 2);
     uint8_t  clk  = (uint8_t)luaL_optinteger(L, 3, 64);
-    int r = copy_em410x_to_t55xx(0, clk, idhi, idlo, true);
+    uint8_t  card = (uint8_t)luaL_optinteger(L, 4, 1);
+    int r = copy_em410x_to_t55xx(card, clk, idhi, idlo, true);
     lua_pushinteger(L, r);
     return 1;
 }
