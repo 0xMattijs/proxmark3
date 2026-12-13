@@ -14,8 +14,9 @@ make clean
 make PLATFORM=PM5 STANDALONE=LF_LUA
 ```
 
-Cost: about 83 KB of flash for the Lua core and glue, and a 48 KB static heap
-arena (tunable via `PM3_LUA_HEAP_SIZE`).
+Cost: about 81 KB of flash for the Lua core and glue, and a 24 KB static heap
+arena (tunable via `PM3_LUA_HEAP_SIZE`). Measured heap peak on hardware is
+about 11 KB, so the 24 KB default leaves comfortable headroom.
 
 ## Upload a script
 
