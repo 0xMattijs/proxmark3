@@ -186,6 +186,19 @@ static int l_hid_clone(lua_State *L) {
     return 0;
 }
 
+// pm3.em410x_sim(id_hi, id_lo [, cycles])  -> emulate an EM410x tag
+// id is the plain 40-bit ID (hi = top 8 bits, lo = low 32), same as read/clone.
+// cycles = how many times to replay the waveform; -1 (default) = until aborted.
+static int l_em410x_sim(lua_State *L) {
+    uint32_t idhi = (uint32_t)luaL_checkinteger(L, 1);
+    uint32_t idlo = (uint32_t)luaL_checkinteger(L, 2);
+    int   cycles = (int)luaL_optinteger(L, 3, -1);
+    uint64_t id = ((uint64_t)idhi << 32) | idlo;
+    int buflen = construct_EM410x_emul(id);
+    SimulateTagLowFrequencyEx(buflen, 0, false, cycles);
+    return 0;
+}
+
 // pm3.em410x_clone(id_hi, id_lo [, clock [, card]])  -> writes a tag
 // card: 1 = T55x7 (default), 2 = EM4x05, 0 = T5555/Q5
 static int l_em410x_clone(lua_State *L) {
@@ -320,6 +333,7 @@ static const luaL_Reg pm3_funcs[] = {
     {"em410x_read",  l_em410x_read},
     {"hid_sim",      l_hid_sim},
     {"hid_clone",    l_hid_clone},
+    {"em410x_sim",   l_em410x_sim},
     {"em410x_clone", l_em410x_clone},
     {"hf_init",      l_hf_init},
     {"hf_off",       l_hf_off},

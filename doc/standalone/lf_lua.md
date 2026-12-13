@@ -77,6 +77,7 @@ In `armsrc/Standalone/lua_scripts/`:
 | `mf_read.lua` | MIFARE Classic select + read block 0 | yes (1K) |
 | `mf_write.lua` | MIFARE Classic write round-trip on block 1 | yes (1K) |
 | `hid_brute.lua` | HID ProxII descending card-number brute (simulate) | yes (see note) |
+| `em_sim.lua` | EM410x emulator cycling a list of IDs (simulate) | yes (loop; see note) |
 
 ## Known limitation: LF simulation and USB logging on BWM
 
@@ -114,6 +115,7 @@ sweep was verified without relying on the live USB log.
 | `pm3.em410x_read() -> hi, lo` | read one EM410x card (blocks) |
 | `pm3.hid_sim(hi2, hi, lo [, fmt_long [, cycles]])` | simulate an HID Prox tag |
 | `pm3.hid_clone(hi2, hi, lo [, fmt_long])` | write an HID Prox card to a T55x7 |
+| `pm3.em410x_sim(id_hi, id_lo [, cycles])` | emulate an EM410x tag |
 | `pm3.em410x_clone(id_hi, id_lo [, clock])` | write an EM410x card to a T55x7 |
 | `pm3.hf_init()`, `pm3.hf_off()` | load the HF FPGA image / turn the field off |
 | `pm3.hf14a_select() -> uid` | select an ISO14443A card, returns the UID string (or nil) |
