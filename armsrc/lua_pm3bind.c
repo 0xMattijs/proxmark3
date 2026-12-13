@@ -29,6 +29,10 @@
 #include "lfops.h"           // lf_hid_watch, CmdHIDsimTAGEx, CopyHIDtoT55x7, ...
 #include "ticks_apis.h"      // SpinDelay
 #include "proxmark3_arm.h"   // BUTTON_* codes, data_available via util
+#include "fpga_apis.h"       // FpgaWriteConfWord, FPGA_HF_ISO14443A_READER_LISTEN, FPGA_MAJOR_MODE_OFF
+#include "iso14443a.h"       // iso14443a_setup, iso14443a_select_card
+#include "mifareutil.h"      // mifare_classic_auth/readblock/writeblock, AUTH_FIRST
+#include "mifare.h"          // iso14a_card_select_t
 
 // ---- core helpers ---------------------------------------------------------
 
@@ -142,6 +146,114 @@ static int l_em410x_clone(lua_State *L) {
     return 1;
 }
 
+// ---- HF / MIFARE Classic bindings ----------------------------------------
+//
+// Lua integers are 32-bit here (LUA_32BITS), so the 48-bit key is passed as a
+// 6-byte string and block data as a 16-byte string. Each read/write is
+// self-contained (select -> auth -> op -> field off) so a script never has to
+// manage card/cipher state. keytype: 0 = key A, 1 = key B.
+
+static uint64_t pm3_key6(const uint8_t *k) {
+    uint64_t v = 0;
+    for (int i = 0; i < 6; i++) v = (v << 8) | k[i];
+    return v;
+}
+
+// select the card now on the antenna; returns cuid, or 0 on failure
+static uint32_t pm3_14a_select(iso14a_card_select_t *card, uint32_t *cuid) {
+    uint8_t uid[10];
+    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    if (iso14443a_select_card(uid, card, cuid, true, 0, true) == 0) {
+        FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+        return 0;
+    }
+    return 1;
+}
+
+static int l_hf_init(lua_State *L) {
+    (void)L;
+    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    return 0;
+}
+
+static int l_hf_off(lua_State *L) {
+    (void)L;
+    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+    return 0;
+}
+
+// pm3.hf14a_select() -> uid string (card.uidlen bytes) | nil
+static int l_hf14a_select(lua_State *L) {
+    iso14a_card_select_t card;
+    uint32_t cuid;
+    if (pm3_14a_select(&card, &cuid) == 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+    lua_pushlstring(L, (const char *)card.uid, card.uidlen);
+    return 1;
+}
+
+// pm3.mf_rdbl(block, keytype, key6) -> data(16 bytes) | nil, errmsg
+static int l_mf_rdbl(lua_State *L) {
+    uint8_t block   = (uint8_t)luaL_checkinteger(L, 1);
+    uint8_t keytype = (uint8_t)luaL_checkinteger(L, 2);
+    size_t klen;
+    const uint8_t *k = (const uint8_t *)luaL_checklstring(L, 3, &klen);
+    if (klen != 6) return luaL_error(L, "key must be 6 bytes");
+
+    iso14a_card_select_t card;
+    uint32_t cuid;
+    if (pm3_14a_select(&card, &cuid) == 0) {
+        lua_pushnil(L); lua_pushstring(L, "select failed"); return 2;
+    }
+    struct Crypto1State mpcs = {0, 0};
+    if (mifare_classic_auth(&mpcs, cuid, block, keytype, pm3_key6(k), AUTH_FIRST)) {
+        FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+        lua_pushnil(L); lua_pushstring(L, "auth failed"); return 2;
+    }
+    uint8_t data[16];
+    int res = mifare_classic_readblock(&mpcs, block, data);
+    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+    if (res) {
+        lua_pushnil(L); lua_pushstring(L, "read failed"); return 2;
+    }
+    lua_pushlstring(L, (const char *)data, 16);
+    return 1;
+}
+
+// pm3.mf_wrbl(block, keytype, key6, data16) -> true | nil, errmsg
+static int l_mf_wrbl(lua_State *L) {
+    uint8_t block   = (uint8_t)luaL_checkinteger(L, 1);
+    uint8_t keytype = (uint8_t)luaL_checkinteger(L, 2);
+    size_t klen, dlen;
+    const uint8_t *k = (const uint8_t *)luaL_checklstring(L, 3, &klen);
+    if (klen != 6) return luaL_error(L, "key must be 6 bytes");
+    const uint8_t *d = (const uint8_t *)luaL_checklstring(L, 4, &dlen);
+    if (dlen != 16) return luaL_error(L, "data must be 16 bytes");
+
+    iso14a_card_select_t card;
+    uint32_t cuid;
+    if (pm3_14a_select(&card, &cuid) == 0) {
+        lua_pushnil(L); lua_pushstring(L, "select failed"); return 2;
+    }
+    struct Crypto1State mpcs = {0, 0};
+    if (mifare_classic_auth(&mpcs, cuid, block, keytype, pm3_key6(k), AUTH_FIRST)) {
+        FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+        lua_pushnil(L); lua_pushstring(L, "auth failed"); return 2;
+    }
+    uint8_t buf[16];
+    for (int i = 0; i < 16; i++) buf[i] = d[i];
+    int res = mifare_classic_writeblock(&mpcs, block, buf);
+    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+    if (res) {
+        lua_pushnil(L); lua_pushstring(L, "write failed"); return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 static const luaL_Reg pm3_funcs[] = {
     {"print",        l_print},
     {"delay",        l_delay},
@@ -155,6 +267,11 @@ static const luaL_Reg pm3_funcs[] = {
     {"hid_sim",      l_hid_sim},
     {"hid_clone",    l_hid_clone},
     {"em410x_clone", l_em410x_clone},
+    {"hf_init",      l_hf_init},
+    {"hf_off",       l_hf_off},
+    {"hf14a_select", l_hf14a_select},
+    {"mf_rdbl",      l_mf_rdbl},
+    {"mf_wrbl",      l_mf_wrbl},
     {NULL, NULL}
 };
 
@@ -165,5 +282,8 @@ int luaopen_pm3(lua_State *L) {
     lua_pushinteger(L, LED_B); lua_setfield(L, -2, "LED_B");
     lua_pushinteger(L, LED_C); lua_setfield(L, -2, "LED_C");
     lua_pushinteger(L, LED_D); lua_setfield(L, -2, "LED_D");
+    // MIFARE key-type constants
+    lua_pushinteger(L, 0); lua_setfield(L, -2, "MF_KEY_A");
+    lua_pushinteger(L, 1); lua_setfield(L, -2, "MF_KEY_B");
     return 1;
 }

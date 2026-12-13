@@ -53,6 +53,15 @@ with the Lua message.
 | `pm3.hid_sim(hi2, hi, lo [, fmt_long [, cycles]])` | simulate an HID Prox tag |
 | `pm3.hid_clone(hi2, hi, lo [, fmt_long])` | write an HID Prox card to a T55x7 |
 | `pm3.em410x_clone(id_hi, id_lo [, clock])` | write an EM410x card to a T55x7 |
+| `pm3.hf_init()`, `pm3.hf_off()` | load the HF FPGA image / turn the field off |
+| `pm3.hf14a_select() -> uid` | select an ISO14443A card, returns the UID string (or nil) |
+| `pm3.mf_rdbl(block, keytype, key) -> data` | MIFARE Classic read: select, Crypto1 auth, read a block |
+| `pm3.mf_wrbl(block, keytype, key, data)` | MIFARE Classic write a block |
+
+For the MIFARE calls, `keytype` is `pm3.MF_KEY_A` or `pm3.MF_KEY_B`, `key` is a
+6-byte string and `data` is a 16-byte string (Lua integers are 32-bit here and
+cannot hold a 48-bit key). Read/write select and authenticate on each call, so a
+script never manages card or cipher state. They return `nil, errmsg` on failure.
 
 ## Notes
 
