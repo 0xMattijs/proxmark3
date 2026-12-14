@@ -309,6 +309,16 @@ bool bwm_wifi_forward_is_udp(void) {
     return (bwm_cmd(BWM_CMD_GET_UDP_SERVER_STATUS, NULL, 0, &st, &sl, 2000) == PM3_SUCCESS) && (sl >= 1);
 }
 
+// 0 when the module does not answer
+uint16_t bwm_wifi_forward_port(bool udp) {
+    uint8_t pb[2] = {0};
+    uint16_t pl = sizeof(pb);
+    if ((bwm_cmd(udp ? BWM_CMD_GET_UDP_SERVER_PORT : BWM_CMD_GET_TCP_SERVER_PORT, NULL, 0, pb, &pl, 2000) != PM3_SUCCESS) || (pl < 2)) {
+        return 0;
+    }
+    return (uint16_t)(pb[0] | (pb[1] << 8));
+}
+
 int bwm_wifi_forward_down(void) {
     // The ESP tears down the STA + TCP server and persists to NVS BEFORE it acks,
     // and its command task blocks during the teardown - so that ack can outlast

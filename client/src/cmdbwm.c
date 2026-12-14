@@ -1009,7 +1009,7 @@ static int CmdBwmWifiStatus(const char *Cmd) {
     clearCommandBuffer();
     SendCommandNG(CMD_PM5_BWM_WIFI, q, sizeof(q));
     PacketResponseNG r;
-    if (WaitForResponseTimeout(CMD_PM5_BWM_WIFI, &r, 5000) == false) {
+    if (WaitForResponseTimeout(CMD_PM5_BWM_WIFI, &r, 8000) == false) {
         PrintAndLogEx(WARNING, "command timeout");
         return PM3_ETIMEOUT;
     }
@@ -1026,6 +1026,8 @@ static int CmdBwmWifiStatus(const char *Cmd) {
     }
     // older firmware sends no protocol byte: TCP
     bool udp = (r.length >= 6) && (r.data.asBytes[5] != 0);
+    // older firmware sends no port, 0 when the module did not report one
+    uint16_t port = (r.length >= 8) ? (uint16_t)(r.data.asBytes[6] | (r.data.asBytes[7] << 8)) : 0;
 
     bwm_print_wifi_state(state, ip, true);
 
@@ -1037,12 +1039,17 @@ static int CmdBwmWifiStatus(const char *Cmd) {
     if (state == BWM_WIFI_STATE_OFF) {
         PrintAndLogEx(HINT, "Hint: Use `" _YELLOW_("pm5 bwm wifi on --ssid <ssid> --pwd <pwd>") "`");
     } else if ((state == 2) && ip) {
-        PrintAndLogEx(HINT, "Hint: Use `" _YELLOW_("pm3 -p %s:%u.%u.%u.%u:<port>") "`",
+        char port_str[8] = "<port>";
+        if (port) {
+            snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
+        }
+        PrintAndLogEx(HINT, "Hint: Use `" _YELLOW_("pm3 -p %s:%u.%u.%u.%u:%s") "`",
                       udp ? "udp" : "tcp",
                       ip & 0xFF,
                       (ip >> 8) & 0xFF,
                       (ip >> 16) & 0xFF,
-                      (ip >> 24) & 0xFF
+                      (ip >> 24) & 0xFF,
+                      port_str
                      );
     }
 
