@@ -34,6 +34,7 @@ void SimulateTagLowFrequencyEx(int period, int gap, bool ledcontrol, int numcycl
 // Transmit one period without settling delay; keep the FPGA and ticks running on success.
 int SimulateTagLowFrequencyFrame(int period, bool ledcontrol, uint32_t timeout_ms, int divisor);
 void SimulateTagLowFrequency(int period, int gap, bool ledcontrol);
+int construct_EM410x_emul(uint64_t id);   // build EM410x waveform into BigBuf, returns sample length
 
 bool add_HID_preamble(uint32_t *hi2, uint32_t *hi, uint32_t *lo, uint8_t length);
 void CmdHIDsimTAGEx(uint32_t hi2, uint32_t hi, uint32_t lo, uint8_t longFMT, bool ledcontrol, int numcycles);

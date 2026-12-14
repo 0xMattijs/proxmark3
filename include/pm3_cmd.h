@@ -1668,6 +1668,10 @@ typedef struct {
     cep_logic_entry_t entries[CEP_LOGIC_FETCH_MAX];
 } PACKED cep_logic_fetch_resp_t;
 
+// Read back the on-device Lua result buffer (LF_LUA standalone). No payload in;
+// resp is the raw buffer bytes (text), 0-length when empty. See lua_pm3log.h.
+#define CMD_LUA_LOG_GET 0x018D
+
 #define BWM_OTA_ACTION_BEGIN 0x00
 #define BWM_OTA_ACTION_WRITE 0x01
 #define BWM_OTA_ACTION_END   0x02
@@ -2092,6 +2096,8 @@ typedef struct {
 #define FLAG_MF_ALLOW_OOB_AUTH 0x1000
 // hf 14a sim: I-blocks go to the client
 #define FLAG_SIM_APDU 0x2000
+// standalone sim: ignore host commands (such as the client exit) as an abort reason, only the button stops it
+#define FLAG_SIM_NO_HOST_ABORT 0x4000
 
 #define MODE_SIM_CSN 0
 #define MODE_EXIT_AFTER_MAC 1

@@ -912,6 +912,52 @@ static int CmdStandalone(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+static int CmdLuaLog(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hw lualog",
+                  "Print the on-device Lua result buffer left by the LF_LUA standalone mode.\n"
+                  "A standalone script appends lines with pm3.log(); read them here after the\n"
+                  "mode exits (sending this while the script runs aborts it, like any command).",
+                  "hw lualog\n"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+    CLIParserFree(ctx);
+
+    clearCommandBuffer();
+    PacketResponseNG resp;
+    SendCommandNG(CMD_LUA_LOG_GET, NULL, 0);
+    if (WaitForResponseTimeout(CMD_LUA_LOG_GET, &resp, 1000) == false) {
+        PrintAndLogEx(WARNING, "timeout while waiting for reply");
+        return PM3_ETIMEOUT;
+    }
+    if (resp.status != PM3_SUCCESS) {
+        PrintAndLogEx(ERR, "device returned status %d", resp.status);
+        return resp.status;
+    }
+    if (resp.length == 0) {
+        PrintAndLogEx(INFO, "Lua result buffer is empty");
+        return PM3_SUCCESS;
+    }
+
+    PrintAndLogEx(INFO, "--- Lua result buffer (%u bytes) ---", resp.length);
+    const char *p = (const char *)resp.data.asBytes;
+    uint16_t start = 0;
+    for (uint16_t i = 0; i < resp.length; i++) {
+        if (p[i] == '\n') {
+            PrintAndLogEx(NORMAL, "%.*s", (int)(i - start), p + start);
+            start = i + 1;
+        }
+    }
+    if (start < resp.length) {   // trailing line with no newline
+        PrintAndLogEx(NORMAL, "%.*s", (int)(resp.length - start), p + start);
+    }
+    return PM3_SUCCESS;
+}
+
 static int CmdDecay(const char *Cmd) {
 
     CLIParserContext *ctx;
@@ -1757,6 +1803,7 @@ static command_t CommandTable[] = {
     {"sethfthresh", CmdSetHFThreshold, IfPm3Iso14443a, "Set thresholds in HF/14a mode"},
     {"setmux", CmdSetMux, IfPm3Present, "Set the ADC mux to a specific value"},
     {"standalone", CmdStandalone, IfPm3Present, "Start installed standalone mode on device"},
+    {"lualog", CmdLuaLog, IfPm3Present, "Read the LF_LUA standalone Lua result buffer (pm3.log)"},
     {"tia", CmdTia, IfPm3Present, "Trigger a Timing Interval Acquisition to re-adjust the RealTimeCounter divider"},
     {"tune", CmdTune, IfPm3Lf, "Measure tuning of device antenna"},
     {"decay", CmdDecay, IfPm3Present, "Measure HF antenna decay after field-off"},

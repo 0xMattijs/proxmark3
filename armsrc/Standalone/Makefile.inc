@@ -185,3 +185,7 @@ endif
 ifneq (,$(findstring WITH_STANDALONE_DANKARMULTI,$(APP_CFLAGS)))
     SRC_STANDALONE = dankarmulti.c
 endif
+# WITH_STANDALONE_LF_LUA
+ifneq (,$(findstring WITH_STANDALONE_LF_LUA,$(APP_CFLAGS)))
+    SRC_STANDALONE = lf_lua.c
+endif

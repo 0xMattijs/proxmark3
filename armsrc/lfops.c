@@ -1001,6 +1001,51 @@ void SimulateTagLowFrequency(int period, int gap, bool ledcontrol) {
     SimulateTagLowFrequencyEx(period, gap, ledcontrol, -1);
 }
 
+// EM410x emulation: build the Manchester waveform for a plain 40-bit ID into
+// BigBuf and return the sample length, ready for SimulateTagLowFrequency.
+// Shared by the LF_EM4100EMUL standalone and the Lua pm3.em410x_sim binding.
+#define EM410X_EMUL_CLOCK 64   // RF/64, 125 kHz
+
+static int s_em410x_emul_buflen;
+static void em410x_emul_fill(uint8_t bit) {
+    uint8_t *bba = BigBuf_get_addr();
+    memset(bba + s_em410x_emul_buflen, bit, EM410X_EMUL_CLOCK / 2);
+    s_em410x_emul_buflen += (EM410X_EMUL_CLOCK / 2);
+    memset(bba + s_em410x_emul_buflen, bit ^ 1, EM410X_EMUL_CLOCK / 2);
+    s_em410x_emul_buflen += (EM410X_EMUL_CLOCK / 2);
+}
+
+int construct_EM410x_emul(uint64_t id) {
+    // reverse nibble order so the LSB-first loop emits nibbles MSB-first
+    uint64_t rev = 0;
+    for (int i = 0; i < 16; i++)
+        rev += ((id >> (60 - 4 * i)) & 0xf) << (4 * i);
+    id = rev >> 24;
+
+    int binary[4] = {0, 0, 0, 0};
+    int parity[4] = {0, 0, 0, 0};
+    s_em410x_emul_buflen = 0;
+
+    for (int i = 0; i < 9; i++)         // 9-bit header
+        em410x_emul_fill(1);
+
+    for (int i = 0; i < 10; i++) {      // 10 rows of 4 data bits + row parity
+        for (int j = 3; j >= 0; j--, id /= 2)
+            binary[j] = id % 2;
+        for (int j = 0; j < 4; j++)
+            em410x_emul_fill(binary[j]);
+        em410x_emul_fill(binary[0] ^ binary[1] ^ binary[2] ^ binary[3]);
+        for (int j = 0; j < 4; j++)
+            parity[j] ^= binary[j];
+    }
+
+    for (int j = 0; j < 4; j++)         // 4 column parity bits
+        em410x_emul_fill(parity[j]);
+    em410x_emul_fill(0);                // stop bit
+
+    return s_em410x_emul_buflen;
+}
+
 
 // compose fc/X fc/Y waveform (FSKx)
 static void fcAll(uint8_t fc, int *n, uint8_t clock, int16_t *remainder) {
