@@ -2096,7 +2096,7 @@ typedef struct {
 #define FLAG_MF_ALLOW_OOB_AUTH 0x1000
 // hf 14a sim: I-blocks go to the client
 #define FLAG_SIM_APDU 0x2000
-// standalone sim: ignore host-link data as an abort reason, only the button stops it
+// standalone sim: ignore host commands (such as the client exit) as an abort reason, only the button stops it
 #define FLAG_SIM_NO_HOST_ABORT 0x4000
 
 #define MODE_SIM_CSN 0

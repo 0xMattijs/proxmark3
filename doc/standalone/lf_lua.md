@@ -81,11 +81,12 @@ In `armsrc/Standalone/lua_scripts/`:
 | `em_sim.lua` | EM410x emulator cycling a list of IDs (simulate) | yes (loop; see note) |
 | `mf_emul.lua` | MIFARE Classic 1K emulator from a Lua-built dump | yes (read by a Flipper Zero on PM5/BWM) |
 
-> `mf_emul.lua` note: the sim loop in `Mifare1ksim` breaks on `data_available()`,
-> which on a BWM build also polls the ESP32 link (`WITH_BWM_FORWARD`). That link
-> is not quiet, so a standalone sim aborted before a reader could finish and the
-> card appeared unreadable. `pm3.mf_sim()` now sets `FLAG_SIM_NO_HOST_ABORT`, so
-> only the button stops the sim; a Flipper Zero then reads the emulated 1K.
+> `mf_emul.lua` note: the sim loop in `Mifare1ksim` stops on any host command.
+> `proxmark3 -c 'hw standalone -b mf_emul'` starts the script and then exits, and
+> the client sends `CMD_QUIT_SESSION` as it exits, which stopped the sim about a
+> second later. `pm3.mf_sim()` sets `FLAG_SIM_NO_HOST_ABORT`, so the sim keeps
+> running after the client exits and only the button stops it. While it runs, the
+> PM5 does not answer the client; hold the button to stop it first.
 
 ## Known limitation: LF simulation and USB logging on BWM
 

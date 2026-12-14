@@ -1,8 +1,8 @@
 -- mf_emul.lua - emulate a MIFARE Classic 1K from a Lua-built dump.
 --
 -- Builds a full 1K image in emulator RAM (block 0 UID + all sector trailers
--- with default keys), then simulates it until the button is held or a host
--- command arrives. Read it with a phone or a second reader.
+-- with default keys), then simulates it until the button is held.
+-- Read it with a phone or a second reader.
 --
 -- NOTE (BWM): live USB log output stalls during RF activity; this script
 -- records via pm3.log, read back afterwards with `hw lualog`.
@@ -29,7 +29,7 @@ local function hex(s) return (s:gsub(".", function(c) return string.format("%02x
 pm3.log("mf_emul: UID " .. hex(uid) .. ", emulating 1K (hold button to stop)")
 pm3.led(pm3.LED_A, 0)
 
--- UID taken from emulator block 0; runs until host command or button
+-- UID taken from emulator block 0; runs until the button is held
 pm3.mf_sim()
 
 pm3.ledsoff()
