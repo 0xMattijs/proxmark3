@@ -5,6 +5,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 ## [unreleased][unreleased]
 - Changed `pm5 bwm wifi status` - shows the server port in the connect hint (@0xMattijs)
 - Fixed client dropping reply frames over WiFi (TCP/UDP) when the link paused inside a frame (@0xMattijs)
+- Changed `pm5 qc` - says to press the button to pass, and names the failed item (@0xMattijs)
 - Changed Windows documentation from the archived ProxSpace to ProxSpace2 (@antiklesys)
 - Added `hf felica seacauth2` - SEAC Authentication2 (@iceman1001)
 - Added `hf felica seacraw` - sends raw SEAC frames in one field (@iceman1001)
