@@ -857,20 +857,28 @@ static int CmdPM5QCTest(const char *Cmd) {
     }
 
     PrintAndLogEx(INFO, "Performing QC test for the PM5...");
+    PrintAndLogEx(INFO, "Check the antenna LEDs, the RGB LED, the four LEDs and the buzzer,");
+    PrintAndLogEx(INFO, "then press the " _GREEN_("pm3 button") " within %u s to pass", timeout_ms / 1000);
 
     clearCommandBuffer();
     SendCommandNG(CMD_PM5_QC_TEST_HW, (uint8_t *)&timeout_ms, sizeof(timeout_ms));
 
     PacketResponseNG resp;
     // wait a bit longer than the device side sequence timeout, with headroom for RTC drift
-    if (WaitForResponseTimeout(CMD_PM5_QC_TEST_HW, &resp, timeout_ms + (timeout_ms / 5) + 1000) == false) {
+    if (WaitForResponseTimeoutW(CMD_PM5_QC_TEST_HW, &resp, timeout_ms + (timeout_ms / 5) + 1000, false) == false) {
         SendCommandNG(CMD_BREAK_LOOP, NULL, 0);
         PrintAndLogEx(WARNING, "command execution time out");
         return PM3_ETIMEOUT;
     }
 
     if (resp.status != PM3_SUCCESS) {
-        PrintAndLogEx(ERR, "failed to perform QC test on PM5, failed item: %d", resp.data.asBytes[0]);
+        static const char *const items[] = {
+            "antenna LED controller does not answer",
+            "RGB LED controller does not answer",
+            "LEDs, buzzer or button: no press in time, or button held at start",
+        };
+        uint8_t item = resp.data.asBytes[0];
+        PrintAndLogEx(ERR, "PM5 QC test failed, item %u: %s", item, (item < ARRAYLEN(items)) ? items[item] : "unknown");
         return resp.status;
     }
     PrintAndLogEx(INFO, "PM5 QC test successful.");
