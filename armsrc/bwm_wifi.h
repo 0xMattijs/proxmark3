@@ -33,9 +33,11 @@
 #define BWM_CMD_WAIT_FOR_WIFI_CONNECT_TASK 2051   // payload: 1 byte timeout(s); resp: {result, err_reason}
 #define BWM_CMD_START_TCP_SERVER           2201   // no payload
 #define BWM_CMD_SET_TCP_SERVER_PORT        2205   // payload: uint16 LE port
+#define BWM_CMD_GET_TCP_SERVER_PORT        2206   // resp: uint16 LE port
 #define BWM_CMD_GET_UDP_SERVER_STATUS      2400   // resp: u8 state; CMD_ERROR when not in UDP forward mode
 #define BWM_CMD_START_UDP_SERVER           2401   // no payload
 #define BWM_CMD_SET_UDP_SERVER_PORT        2405   // payload: uint16 LE port
+#define BWM_CMD_GET_UDP_SERVER_PORT        2406   // resp: uint16 LE port
 
 #define BWM_WIFI_FORWARD_TCP_SERVER        0      // wifi_forward_type_t::WIFI_FORWARD_TCP_SERVER
 #define BWM_WIFI_FORWARD_UDP_SERVER        2      // wifi_forward_type_t::WIFI_FORWARD_UDP_SERVER
@@ -76,6 +78,7 @@ int bwm_wifi_forward_down(void);
 int bwm_wifi_forward_status(uint8_t *state, uint32_t *ip_out);
 // true when the module forwards over its UDP server rather than TCP
 bool bwm_wifi_forward_is_udp(void);
+uint16_t bwm_wifi_forward_port(bool udp);
 
 // ESP OTA over the BWM UART link (no header/soldering): drives the ESP's own
 // OTA commands to reflash a *working* BWM to a new ESP image.

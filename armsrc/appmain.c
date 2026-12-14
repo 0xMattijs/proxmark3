@@ -4832,10 +4832,12 @@ static void PacketReceived(PacketCommandNG *packet) {
                 uint8_t state = 0;
                 res = bwm_wifi_forward_status(&state, &ip);
                 uint8_t udp = ((res == PM3_SUCCESS) && (state != BWM_WIFI_STATE_OFF) && bwm_wifi_forward_is_udp()) ? 1 : 0;
-                uint8_t st[6] = { state,
+                uint16_t port = (ip != 0) ? bwm_wifi_forward_port(udp) : 0;
+                uint8_t st[8] = { state,
                                   (uint8_t)(ip & 0xFF), (uint8_t)((ip >> 8) & 0xFF),
                                   (uint8_t)((ip >> 16) & 0xFF), (uint8_t)((ip >> 24) & 0xFF),
-                                  udp
+                                  udp,
+                                  (uint8_t)(port & 0xFF), (uint8_t)(port >> 8)
                                 };
                 reply_ng(CMD_PM5_BWM_WIFI, res, st, sizeof(st));
             } else {
