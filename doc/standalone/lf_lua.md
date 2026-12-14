@@ -74,6 +74,7 @@ In `armsrc/Standalone/lua_scripts/`:
 | `samyrun.lua` | HID Prox read then clone to T55x7, button-stepped | yes |
 | `em_clone.lua` | EM410x read then clone to T55x7 | yes |
 | `hid_rc.lua` | HID read-and-clone self-test on one card | yes |
+| `hid_read.lua` | HID Prox read, H10301 FC/CN and parity decoded on the device | yes |
 | `mf_read.lua` | MIFARE Classic select + read block 0 | yes (1K) |
 | `mf_write.lua` | MIFARE Classic write round-trip on block 1 | yes (1K) |
 | `hid_brute.lua` | HID ProxII descending card-number brute (simulate) | yes (see note) |
