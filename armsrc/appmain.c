@@ -4489,6 +4489,8 @@ static void PacketReceived(PacketCommandNG *packet) {
             if (payload->mlen == 0) {
                 bb[0] = payload->arg;
             } else {
+                // clear the tail of a longer previous mode name
+                memset(bb, 0, sizeof(payload->mode) + 1);
                 memcpy(bb, payload->mode, payload->mlen);
             }
 

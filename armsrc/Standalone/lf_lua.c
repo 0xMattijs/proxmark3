@@ -39,6 +39,7 @@ size_t pm3_lua_heap_peak(void);
 
 #define LF_LUA_DEFAULT  "samyrun"
 #define LF_LUA_MAXSCRIPT 16384
+#define LF_LUA_NAME_MAX  10      // standalone_t.mode
 
 void ModInfo(void) {
     DbpString("  LF_LUA - run a Lua script from SPIFFS (lua/<name>.lua)");
@@ -55,7 +56,7 @@ void RunMod(void) {
     char name[24];
     if (bb[0] >= 'a' && bb[0] <= 'z') {
         uint8_t i = 0;
-        while (i < sizeof(name) - 1 && bb[i] > ' ') { name[i] = bb[i]; i++; }
+        while (i < LF_LUA_NAME_MAX && bb[i] > ' ') { name[i] = bb[i]; i++; }
         name[i] = '\0';
     } else {
         strncpy(name, LF_LUA_DEFAULT, sizeof(name));
