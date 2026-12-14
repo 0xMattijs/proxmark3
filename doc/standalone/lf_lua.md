@@ -79,15 +79,13 @@ In `armsrc/Standalone/lua_scripts/`:
 | `mf_write.lua` | MIFARE Classic write round-trip on block 1 | yes (1K) |
 | `hid_brute.lua` | HID ProxII descending card-number brute (simulate) | yes (see note) |
 | `em_sim.lua` | EM410x emulator cycling a list of IDs (simulate) | yes (loop; see note) |
-| `mf_emul.lua` | MIFARE Classic 1K emulator from a Lua-built dump | emul build yes; reader-read no (see note) |
+| `mf_emul.lua` | MIFARE Classic 1K emulator from a Lua-built dump | yes (read by a Flipper Zero on PM5/BWM) |
 
-> `mf_emul.lua` note: the emulator-memory build is verified (clear / set / get
-> round-trips byte-identical, and the firmware calls the same `Mifare1ksim` path
-> the native `hf mf sim` uses). A reader actually reading the emulated card is
-> **not** verified: on the PM5/BWM test unit a Flipper Zero did not read it - but
-> neither did the native `hf mf sim`, with a healthy HF antenna (`hw tune` ~39 V),
-> so this is a Proxmark-emulation / coupling matter on that setup, not a defect in
-> the Lua bindings.
+> `mf_emul.lua` note: the sim loop in `Mifare1ksim` breaks on `data_available()`,
+> which on a BWM build also polls the ESP32 link (`WITH_BWM_FORWARD`). That link
+> is not quiet, so a standalone sim aborted before a reader could finish and the
+> card appeared unreadable. `pm3.mf_sim()` now sets `FLAG_SIM_NO_HOST_ABORT`, so
+> only the button stops the sim; a Flipper Zero then reads the emulated 1K.
 
 ## Known limitation: LF simulation and USB logging on BWM
 
