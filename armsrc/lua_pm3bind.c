@@ -353,9 +353,10 @@ static int l_mf_eml_get(lua_State *L) {
 }
 
 // pm3.mf_sim([uid4/7/10] [, exit_after_n_reads]) -> simulate a MIFARE Classic 1K
-// uid nil: take UID from emulator block 0. Returns on host command / button / N reads.
+// uid nil: take UID from emulator block 0. Returns on button / N reads.
 static int l_mf_sim(lua_State *L) {
-    uint16_t flags = 0;
+    // standalone: BWM link chatter must not abort the sim, only the button
+    uint16_t flags = FLAG_SIM_NO_HOST_ABORT;
     FLAG_SET_MF_SIZE(flags, MIFARE_1K_MAX_BYTES);
     uint8_t uidbuf[10];
     uint8_t *uidp = NULL;
