@@ -1020,10 +1020,10 @@ static const char *bwm_seq_state(uint8_t state) {
     }
 }
 
-static int bwm_run_txn(uint8_t action, uint8_t id, PacketResponseNG *resp) {
-    uint8_t d[2] = { action, id };
+static int bwm_run_txn(uint8_t action, uint8_t id, int slot, PacketResponseNG *resp) {
+    uint8_t d[3] = { action, id, (uint8_t)slot };
     clearCommandBuffer();
-    SendCommandNG(CMD_PM5_BWM_RUN, d, sizeof(d));
+    SendCommandNG(CMD_PM5_BWM_RUN, d, (slot < 0) ? 2 : 3);
     if (WaitForResponseTimeout(CMD_PM5_BWM_RUN, resp, 3000) == false) {
         PrintAndLogEx(FAILED, "no reply (PM5 firmware too old?)");
         return PM3_ETIMEOUT;
@@ -1041,23 +1041,30 @@ static int CmdBwmRun(const char *Cmd) {
                   "ends that simulation, so start sequence 1 with the HF_BWMSIM button mode.",
                   "pm5 bwm run           --> run sequence 0\n"
                   "pm5 bwm run --id 0\n"
+                  "pm5 bwm run --id 1 --slot 2  --> simulate the dump in slot 2\n"
                   "pm5 bwm run --status  --> show the last sequence, start nothing");
     void *argtable[] = {
         arg_param_begin,
         arg_int0(NULL, "id", "<dec>", "sequence id (default 0)"),
         arg_lit0(NULL, "status", "show the last sequence's status only"),
+        arg_int0(NULL, "slot", "<dec>", "sequence 1: dump slot (default: the active slot)"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
     uint8_t id = arg_get_int_def(ctx, 1, 0);
     bool status_only = arg_get_lit(ctx, 2);
+    int slot = arg_get_int_def(ctx, 3, -1);
     CLIParserFree(ctx);
+    if (slot >= BWM_DUMP_SLOTS) {
+        PrintAndLogEx(FAILED, "slot must be 0..%u", BWM_DUMP_SLOTS - 1);
+        return PM3_EINVARG;
+    }
 
     PacketResponseNG resp;
     int res;
     if (status_only) {
         bwm_seq_status_t st = {0};
-        res = bwm_run_txn(BWM_RUN_ACTION_STATUS, 0, &resp);
+        res = bwm_run_txn(BWM_RUN_ACTION_STATUS, 0, -1, &resp);
         if ((res != PM3_SUCCESS) || (resp.length < sizeof(st))) {
             PrintAndLogEx(FAILED, "failed to read the sequence status");
             return (res != PM3_SUCCESS) ? res : PM3_EFAILED;
@@ -1067,7 +1074,7 @@ static int CmdBwmRun(const char *Cmd) {
                       st.id, bwm_seq_state(st.state), st.ok, st.sent, st.last_status);
         return PM3_SUCCESS;
     }
-    res = bwm_run_txn(BWM_RUN_ACTION_START, id, &resp);
+    res = bwm_run_txn(BWM_RUN_ACTION_START, id, slot, &resp);
     if (res == PM3_EDEVNOTSUPP) {
         PrintAndLogEx(FAILED, "the BWM firmware has no standalone sequences");
         return res;
@@ -1081,7 +1088,7 @@ static int CmdBwmRun(const char *Cmd) {
     uint64_t t0 = msclock();
     do {
         msleep(200);
-        res = bwm_run_txn(BWM_RUN_ACTION_STATUS, 0, &resp);
+        res = bwm_run_txn(BWM_RUN_ACTION_STATUS, 0, -1, &resp);
         if ((res != PM3_SUCCESS) || (resp.length < sizeof(st))) {
             PrintAndLogEx(FAILED, "failed to read the sequence status");
             return (res != PM3_SUCCESS) ? res : PM3_EFAILED;
@@ -1094,26 +1101,89 @@ static int CmdBwmRun(const char *Cmd) {
     return (st.state == BWM_SEQ_DONE) ? PM3_SUCCESS : PM3_ESOFT;
 }
 
+static int bwm_dump_ctl(uint8_t action, uint8_t slot, bwm_dump_info_t *info) {
+    uint8_t d[2] = { action, slot };
+    clearCommandBuffer();
+    SendCommandNG(CMD_PM5_BWM_DUMP_CTL, d, sizeof(d));
+    PacketResponseNG resp;
+    if (WaitForResponseTimeout(CMD_PM5_BWM_DUMP_CTL, &resp, 5000) == false) {
+        PrintAndLogEx(FAILED, "no reply (PM5 firmware too old?)");
+        return PM3_ETIMEOUT;
+    }
+    if ((resp.status != PM3_SUCCESS) || (resp.length < sizeof(*info))) {
+        return (resp.status != PM3_SUCCESS) ? resp.status : PM3_EFAILED;
+    }
+    memcpy(info, resp.data.asBytes, sizeof(*info));
+    return PM3_SUCCESS;
+}
+
+static void bwm_dump_print(const bwm_dump_info_t *info) {
+    if (info->stored == 0) {
+        PrintAndLogEx(INFO, "No dumps stored on the BWM");
+        return;
+    }
+    for (uint8_t s = 0; s < BWM_DUMP_SLOTS; s++) {
+        if (info->stored & (1u << s)) {
+            PrintAndLogEx(INFO, "Slot " _YELLOW_("%u") "%s", s, (s == info->active) ? "  <-- next button start" : "");
+        }
+    }
+}
+
 static int CmdBwmDump(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "pm5 bwm dump",
-                  "Store a MIFARE Classic 1K dump on the BWM, for sequence 1 and the HF_BWMSIM\n"
-                  "standalone mode. Replaces the stored dump. PM5 only, experimental.",
-                  "pm5 bwm dump -f hf-mf-01020304-dump.bin");
+                  "Store MIFARE Classic 1K dumps on the BWM, in slots 0..7, for sequence 1 and\n"
+                  "the HF_BWMSIM standalone mode. Each button start simulates the active slot,\n"
+                  "then makes the next stored slot active; LED A blinks slot + 1 times.\n"
+                  "Without options it lists the stored slots. PM5 only, experimental.",
+                  "pm5 bwm dump -f hf-mf-01020304-dump.bin            --> store in slot 0\n"
+                  "pm5 bwm dump -f hf-mf-01020304-dump.bin --slot 3   --> store in slot 3\n"
+                  "pm5 bwm dump --select 3                            --> next button start simulates slot 3\n"
+                  "pm5 bwm dump --erase 3\n"
+                  "pm5 bwm dump                                       --> list stored slots");
     void *argtable[] = {
         arg_param_begin,
-        arg_str1("f", "file", "<fn>", "dump file (bin, eml or json), 1024 bytes"),
+        arg_str0("f", "file", "<fn>", "dump file (bin, eml or json), 1024 bytes"),
+        arg_int0(NULL, "slot", "<dec>", "slot to store the file in (default 0)"),
+        arg_int0(NULL, "select", "<dec>", "make a stored slot the next button start"),
+        arg_int0(NULL, "erase", "<dec>", "erase a slot"),
         arg_param_end
     };
-    CLIExecWithReturn(ctx, Cmd, argtable, false);
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
     int fnlen = 0;
     char filename[FILE_PATH_SIZE] = {0};
     CLIParamStrToBuf(arg_get_str(ctx, 1), (uint8_t *)filename, FILE_PATH_SIZE, &fnlen);
+    int slot = arg_get_int_def(ctx, 2, 0);
+    int select = arg_get_int_def(ctx, 3, -1);
+    int erase = arg_get_int_def(ctx, 4, -1);
     CLIParserFree(ctx);
+
+    if ((fnlen > 0) + (select >= 0) + (erase >= 0) > 1) {
+        PrintAndLogEx(FAILED, "use one of -f, --select, --erase");
+        return PM3_EINVARG;
+    }
+    int check = (select >= 0) ? select : ((erase >= 0) ? erase : slot);
+    if ((check < 0) || (check >= BWM_DUMP_SLOTS)) {
+        PrintAndLogEx(FAILED, "slot must be 0..%u", BWM_DUMP_SLOTS - 1);
+        return PM3_EINVARG;
+    }
+
+    bwm_dump_info_t info;
+    int res;
+    if (fnlen == 0) {
+        uint8_t action = (select >= 0) ? BWM_DUMP_ACTION_SELECT : ((erase >= 0) ? BWM_DUMP_ACTION_ERASE : BWM_DUMP_ACTION_INFO);
+        res = bwm_dump_ctl(action, (uint8_t)check, &info);
+        if (res != PM3_SUCCESS) {
+            PrintAndLogEx(FAILED, (action == BWM_DUMP_ACTION_SELECT) ? "slot %d holds no dump" : "BWM refused (firmware without dump slots?)", check);
+            return res;
+        }
+        bwm_dump_print(&info);
+        return PM3_SUCCESS;
+    }
 
     uint8_t *dump = NULL;
     size_t bytes = 0;
-    int res = pm3_load_dump(filename, (void **)&dump, &bytes, 1024);
+    res = pm3_load_dump(filename, (void **)&dump, &bytes, 1024);
     if (res != PM3_SUCCESS) {
         return res;
     }
@@ -1124,11 +1194,12 @@ static int CmdBwmDump(const char *Cmd) {
     }
 
     uint8_t count = (uint8_t)(bytes / BWM_DUMP_CHUNK);
-    uint8_t req[2 + BWM_DUMP_CHUNK];
+    uint8_t req[3 + BWM_DUMP_CHUNK];
     for (uint8_t i = 0; i < count; i++) {
-        req[0] = i;
-        req[1] = count;
-        memcpy(req + 2, dump + (i * BWM_DUMP_CHUNK), BWM_DUMP_CHUNK);
+        req[0] = (uint8_t)slot;
+        req[1] = i;
+        req[2] = count;
+        memcpy(req + 3, dump + (i * BWM_DUMP_CHUNK), BWM_DUMP_CHUNK);
         clearCommandBuffer();
         SendCommandNG(CMD_PM5_BWM_DUMP, req, sizeof(req));
         PacketResponseNG resp;
@@ -1138,13 +1209,16 @@ static int CmdBwmDump(const char *Cmd) {
             return PM3_ETIMEOUT;
         }
         if (resp.status != PM3_SUCCESS) {
-            PrintAndLogEx(FAILED, "BWM refused piece %u (BWM firmware without dump storage?)", i);
+            PrintAndLogEx(FAILED, "BWM refused piece %u (BWM firmware without dump slots?)", i);
             free(dump);
             return resp.status;
         }
     }
     free(dump);
-    PrintAndLogEx(SUCCESS, "Stored " _YELLOW_("%zu") " bytes on the BWM", bytes);
+    PrintAndLogEx(SUCCESS, "Stored " _YELLOW_("%zu") " bytes in slot " _YELLOW_("%d"), bytes, slot);
+    if (bwm_dump_ctl(BWM_DUMP_ACTION_INFO, 0, &info) == PM3_SUCCESS) {
+        bwm_dump_print(&info);
+    }
     return PM3_SUCCESS;
 }
 
@@ -1794,7 +1868,7 @@ static command_t BwmCommandTable[] = {
     {"help",     CmdHelpBwm,    AlwaysAvailable, "This help"},
     {"ble",      CmdBwmBle,     IfBwm, "{ BLE: on/off, pairing, bonded devices, TX power... }"},
     {"charge",   CmdBwmCharge,  IfBwm, "Enable/disable battery charging (one-shot)"},
-    {"dump",     CmdBwmDump,    IfBwm, "Store a MIFARE Classic 1K dump on the BWM (experimental)"},
+    {"dump",     CmdBwmDump,    IfBwm, "Store, list or select MIFARE Classic 1K dumps on the BWM (experimental)"},
     {"idle",     CmdBwmIdle,    IfBwm, "Show/set power-off after idle on battery"},
     {"info",     CmdBwmInfo,    IfBwm, "Show BWM heap, uptime, UART errors and task stacks"},
     {"name",     CmdBwmName,    IfBwm, "Get/set the BWM BLE advertising name"},
