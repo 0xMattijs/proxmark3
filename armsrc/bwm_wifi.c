@@ -483,7 +483,7 @@ void bwm_esp_print_runtime_stats(void) {
 }
 
 int bwm_esp_set_forward_tagged(bool on, uint8_t *applied) {
-    uint8_t req = on ? 1 : 0;
+    uint8_t req = on ? 2 : 0;   // 2: also the local endpoint; older ESP fw answers 1
     uint8_t resp = 0;
     uint16_t rlen = sizeof(resp);
     int r = bwm_cmd(BWM_CMD_SET_FORWARD_TAGGED, &req, 1, &resp, &rlen, 300);
@@ -491,6 +491,20 @@ int bwm_esp_set_forward_tagged(bool on, uint8_t *applied) {
         *applied = ((r == PM3_SUCCESS) && (rlen == 1)) ? resp : 0;
     }
     return r;
+}
+
+int bwm_esp_run_sequence(uint8_t id) {
+    return bwm_cmd(BWM_CMD_RUN_SEQUENCE, &id, 1, NULL, NULL, 1000);
+}
+
+int bwm_esp_get_sequence_status(bwm_seq_status_t *st) {
+    uint16_t rlen = sizeof(*st);
+    memset(st, 0, sizeof(*st));
+    int r = bwm_cmd(BWM_CMD_GET_SEQUENCE_STATUS, NULL, 0, (uint8_t *)st, &rlen, 1000);
+    if (r != PM3_SUCCESS) {
+        return r;
+    }
+    return (rlen == sizeof(*st)) ? PM3_SUCCESS : PM3_EFAILED;
 }
 
 int bwm_esp_get_chip_info(bwm_chip_info_t *ci, uint32_t timeout_ms) {

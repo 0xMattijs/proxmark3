@@ -142,6 +142,9 @@ void bwm_esp_print_runtime_stats(void);
 int bwm_esp_get_runtime_stats(uint8_t *buf, uint16_t *len, uint32_t timeout_ms);
 // Per-host forwarding on/off (BWM_CMD_SET_FORWARD_TAGGED). PM3_EFAILED: ESP fw without it.
 int bwm_esp_set_forward_tagged(bool on, uint8_t *applied);
+// Standalone sequences on the ESP (needs the local endpoint). PM3_EFAILED: refused.
+int bwm_esp_run_sequence(uint8_t id);
+int bwm_esp_get_sequence_status(bwm_seq_status_t *st);
 // JEDEC manufacturer byte -> flash maker name, "?" if unknown
 const char *bwm_flash_vendor(uint8_t mfr);
 

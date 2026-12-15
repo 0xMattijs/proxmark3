@@ -51,10 +51,13 @@
 // Per-host forwarding (OS only, newer ESP fw): after SET_FORWARD_TAGGED 1 the ESP
 // tags inbound data with its endpoint and sends tagged data to that endpoint only.
 #define BWM_CMD_SEND_FORWARD_DATA_TO 5001  // host cmd: [ep u8][data] -> that endpoint only
-#define BWM_CMD_SET_FORWARD_TAGGED   5002  // host cmd: u8 on/off; resp: u8 applied
+#define BWM_CMD_SET_FORWARD_TAGGED   5002  // host cmd: u8 0 off, 1 on, 2 on + local endpoint; resp: u8 applied
+#define BWM_CMD_RUN_SEQUENCE         5003  // host cmd: u8 id; starts a standalone sequence on the ESP
+#define BWM_CMD_GET_SEQUENCE_STATUS  5004  // resp: bwm_seq_status_t
 #define BWM_CMD_DATA_FORWARD_FROM    8093  // slave bcast: [ep u8][data] came from that endpoint
 #define BWM_EP_BLE                  0
 #define BWM_EP_WIFI                 1
+#define BWM_EP_LOCAL                2     // the ESP itself (standalone sequences)
 #define BWM_EP_ANY                  0xFF  // untagged: the ESP sends to every endpoint
 // System command: set the ESP<->AT32 UART baud (app_com_defs.h, enum @1000).
 // SET is a HOST_CMD carrying u32 LE baud; the ESP replies with a SLAVE_RESP

@@ -1001,6 +1001,79 @@ static int CmdBwmInfo(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+static const char *bwm_seq_state(uint8_t state) {
+    switch (state) {
+        case BWM_SEQ_IDLE:
+            return "idle";
+        case BWM_SEQ_RUNNING:
+            return "running";
+        case BWM_SEQ_DONE:
+            return _GREEN_("done");
+        case BWM_SEQ_BUSY:
+            return _YELLOW_("stopped, a client was active");
+        case BWM_SEQ_FAILED:
+            return _RED_("failed");
+        default:
+            return "?";
+    }
+}
+
+static int bwm_run_txn(uint8_t action, uint8_t id, PacketResponseNG *resp) {
+    uint8_t d[2] = { action, id };
+    clearCommandBuffer();
+    SendCommandNG(CMD_PM5_BWM_RUN, d, sizeof(d));
+    if (WaitForResponseTimeout(CMD_PM5_BWM_RUN, resp, 3000) == false) {
+        PrintAndLogEx(FAILED, "no reply (PM5 firmware too old?)");
+        return PM3_ETIMEOUT;
+    }
+    return resp->status;
+}
+
+static int CmdBwmRun(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "pm5 bwm run",
+                  "Run a standalone sequence on the BWM: the module sends the pm3 commands\n"
+                  "itself. Any other client command meanwhile stops it. PM5 only, experimental.\n"
+                  "Sequence 0 pings the PM5 20 times and checks each echo.",
+                  "pm5 bwm run           --> run sequence 0\n"
+                  "pm5 bwm run --id 0");
+    void *argtable[] = {
+        arg_param_begin,
+        arg_int0(NULL, "id", "<dec>", "sequence id (default 0)"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+    uint8_t id = arg_get_int_def(ctx, 1, 0);
+    CLIParserFree(ctx);
+
+    PacketResponseNG resp;
+    int res = bwm_run_txn(BWM_RUN_ACTION_START, id, &resp);
+    if (res == PM3_EDEVNOTSUPP) {
+        PrintAndLogEx(FAILED, "the BWM firmware has no standalone sequences");
+        return res;
+    }
+    if (res != PM3_SUCCESS) {
+        PrintAndLogEx(FAILED, "BWM refused sequence " _YELLOW_("%u") " (unknown id, or one is running)", id);
+        return res;
+    }
+
+    bwm_seq_status_t st = {0};
+    uint64_t t0 = msclock();
+    do {
+        msleep(200);
+        res = bwm_run_txn(BWM_RUN_ACTION_STATUS, 0, &resp);
+        if ((res != PM3_SUCCESS) || (resp.length < sizeof(st))) {
+            PrintAndLogEx(FAILED, "failed to read the sequence status");
+            return (res != PM3_SUCCESS) ? res : PM3_EFAILED;
+        }
+        memcpy(&st, resp.data.asBytes, sizeof(st));
+    } while ((st.state == BWM_SEQ_RUNNING) && (msclock() - t0 < 15000));
+
+    PrintAndLogEx(SUCCESS, "Sequence " _YELLOW_("%u") ".......... %s, " _YELLOW_("%u") "/" _YELLOW_("%u") " ok, last status %d",
+                  st.id, bwm_seq_state(st.state), st.ok, st.sent, st.last_status);
+    return (st.state == BWM_SEQ_DONE) ? PM3_SUCCESS : PM3_ESOFT;
+}
+
 static int CmdBwmPowerSave(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "pm5 bwm powersave",
@@ -1651,6 +1724,7 @@ static command_t BwmCommandTable[] = {
     {"info",     CmdBwmInfo,    IfBwm, "Show BWM heap, uptime, UART errors and task stacks"},
     {"name",     CmdBwmName,    IfBwm, "Get/set the BWM BLE advertising name"},
     {"powersave", CmdBwmPowerSave, IfBwm, "Show/set the BWM power-save switch (DFS, light sleep, slow adv)"},
+    {"run",      CmdBwmRun,     IfBwm, "Run a standalone sequence on the BWM (experimental)"},
     {"setcap",   CmdBwmSetCap,  IfBwm, "Set fuel-gauge design capacity (run once after battery change)"},
     {"unplug",   CmdBwmUnplug,  IfBwm, "Show/set power-off when the USB cable is pulled"},
     {"upgrade",  CmdBWMUpgrade, IfBwm, "Reflash BWM (ESP32) firmware over the BWM link, no header"},

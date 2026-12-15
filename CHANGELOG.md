@@ -3,6 +3,7 @@ All notable changes to this project will be documented in this file.
 This project uses the changelog in accordance with [keepchangelog](http://keepachangelog.com/). Please use this to write notable changes, which is not the same as git commit log...
 
 ## [unreleased][unreleased]
+- Added `pm5 bwm run` - experimental: the BWM sends pm3 commands to the PM5 itself, first sequence pings it (@0xMattijs)
 - Changed `pm5 bwm wifi status` - shows the server port in the connect hint (@0xMattijs)
 - Fixed client dropping reply frames over WiFi (TCP/UDP) when the link paused inside a frame (@0xMattijs)
 - Changed `pm5 qc` - says to press the button to pass, and names the failed item (@0xMattijs)
