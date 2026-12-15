@@ -111,6 +111,32 @@
 static bool s_bwm_ota_reboot_pending;
 #endif
 
+#ifdef WITH_BWM_FORWARD
+#define BWM_LOCAL_QUIET_MS  10000
+
+// Clients win: a command from the BWM itself is refused with PM3_EOPABORTED while
+// a client sent anything in the last BWM_LOCAL_QUIET_MS. Starting a sequence hands
+// the device over; status polls don't count.
+static bool bwm_local_refused(const PacketCommandNG *rx) {
+    static bool client_seen = false;
+    static uint32_t client_tick = 0;
+    if ((g_reply_via_fpc && bwm_fwd_reply_is_local()) == false) {
+        if (rx->cmd != CMD_PM5_BWM_RUN) {
+            client_seen = true;
+            client_tick = GetTickCount();
+        } else if ((rx->length >= 1) && (rx->data.asBytes[0] == BWM_RUN_ACTION_START)) {
+            client_seen = false;
+        }
+        return false;
+    }
+    if (client_seen && (GetTickCountDelta(client_tick) < BWM_LOCAL_QUIET_MS)) {
+        reply_ng(rx->cmd, PM3_EOPABORTED, NULL, 0);
+        return true;
+    }
+    return false;
+}
+#endif
+
 #ifdef WITH_PM5_AUTOOFF
 // Automatic power-off, through the same latch release as the long-press shutdown
 // (Gpio_ARM_Power_ON_Low); button power-ON is hardware and unaffected. Two
@@ -5007,6 +5033,28 @@ static void PacketReceived(PacketCommandNG *packet) {
 #endif
             break;
         }
+        case CMD_PM5_BWM_RUN: {
+#ifdef WITH_BWM_FORWARD
+            if (packet->length < 2) {
+                reply_ng(CMD_PM5_BWM_RUN, PM3_EINVARG, NULL, 0);
+                break;
+            }
+            if (bwm_fwd_local() == false) {
+                reply_ng(CMD_PM5_BWM_RUN, PM3_EDEVNOTSUPP, NULL, 0);
+                break;
+            }
+            if (packet->data.asBytes[0] == BWM_RUN_ACTION_START) {
+                reply_ng(CMD_PM5_BWM_RUN, bwm_esp_run_sequence(packet->data.asBytes[1]), NULL, 0);
+            } else {
+                bwm_seq_status_t st;
+                int res = bwm_esp_get_sequence_status(&st);
+                reply_ng(CMD_PM5_BWM_RUN, res, (uint8_t *)&st, (res == PM3_SUCCESS) ? sizeof(st) : 0);
+            }
+#else
+            reply_ng(CMD_PM5_BWM_RUN, PM3_ENOTIMPL, NULL, 0);
+#endif
+            break;
+        }
         case CMD_PM5_BWM_BLE: {
 #ifdef WITH_BWM_FORWARD
             // BLE settings on the module: one action, then a full status snapshot back.
@@ -5368,7 +5416,10 @@ void __attribute__((noreturn)) AppMain(void) {
 #ifdef PM5
             pm5_power_boost();   // commands assume the full 288 MHz clock
 #endif
-            PacketReceived(&rx);
+#ifdef WITH_BWM_FORWARD
+            if (bwm_local_refused(&rx) == false)
+#endif
+                PacketReceived(&rx);
 #ifdef PM5
             pm5_power_unboost();
 #endif

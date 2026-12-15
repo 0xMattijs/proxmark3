@@ -1677,6 +1677,24 @@ typedef struct {
     uint16_t rt_len;   // 0 if the ESP fw lacks runtime stats
 } PACKED bwm_info_t;
 
+// PM5, standalone sequence on the BWM. req: [action u8][id u8]; action 0 starts,
+// 1 reads the status. resp to 1: bwm_seq_status_t.
+#define CMD_PM5_BWM_RUN 0x018E
+#define BWM_RUN_ACTION_START  0
+#define BWM_RUN_ACTION_STATUS 1
+#define BWM_SEQ_IDLE    0
+#define BWM_SEQ_RUNNING 1
+#define BWM_SEQ_DONE    2
+#define BWM_SEQ_BUSY    3   // a client was active, the PM5 refused the next step
+#define BWM_SEQ_FAILED  4
+typedef struct {
+    uint8_t state;
+    uint8_t id;
+    uint8_t sent;
+    uint8_t ok;
+    int8_t  last_status;
+} PACKED bwm_seq_status_t;
+
 #define BWM_OTA_ACTION_BEGIN 0x00
 #define BWM_OTA_ACTION_WRITE 0x01
 #define BWM_OTA_ACTION_END   0x02
