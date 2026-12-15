@@ -426,6 +426,10 @@ static const char *esp_reset_str(uint8_t r) {
     return (r < ARRAYLEN(names)) ? names[r] : "?";
 }
 
+int bwm_esp_get_runtime_stats(uint8_t *buf, uint16_t *len, uint32_t timeout_ms) {
+    return bwm_cmd(BWM_CMD_GET_SYS_RUNTIME_STATS, NULL, 0, buf, len, timeout_ms);
+}
+
 void bwm_esp_print_runtime_stats(void) {
     uint8_t resp[512];
     uint16_t rlen = sizeof(resp);

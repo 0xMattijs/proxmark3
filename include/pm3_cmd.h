@@ -1668,6 +1668,15 @@ typedef struct {
     cep_logic_entry_t entries[CEP_LOGIC_FETCH_MAX];
 } PACKED cep_logic_fetch_resp_t;
 
+// PM5, BWM (ESP32) heap and runtime stats. req: none. resp: bwm_info_t followed by
+// rt_len bytes of the ESP's raw APP_CMD_GET_SYS_RUNTIME_STATS reply (see BWM DEV.md).
+#define CMD_PM5_BWM_INFO 0x018D
+typedef struct {
+    uint8_t  heap_n;   // heap words filled: 3, or 1 on older ESP fw
+    uint32_t heap[3];  // free, lowest since boot, largest free block
+    uint16_t rt_len;   // 0 if the ESP fw lacks runtime stats
+} PACKED bwm_info_t;
+
 #define BWM_OTA_ACTION_BEGIN 0x00
 #define BWM_OTA_ACTION_WRITE 0x01
 #define BWM_OTA_ACTION_END   0x02

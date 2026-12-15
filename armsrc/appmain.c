@@ -4982,6 +4982,31 @@ static void PacketReceived(PacketCommandNG *packet) {
 #endif
             break;
         }
+        case CMD_PM5_BWM_INFO: {
+#ifdef WITH_BWM_FORWARD
+            static uint8_t resp[sizeof(bwm_info_t) + 512];
+            bwm_info_t *info = (bwm_info_t *)resp;
+            memset(resp, 0, sizeof(bwm_info_t));
+            uint32_t heap[3] = {0};
+            uint8_t heap_n = 0;
+            int res = bwm_esp_get_free_heap(heap, &heap_n, 3000);
+            if (res != PM3_SUCCESS) {
+                reply_ng(CMD_PM5_BWM_INFO, res, NULL, 0);
+                break;
+            }
+            uint16_t rlen = sizeof(resp) - sizeof(bwm_info_t);
+            if (bwm_esp_get_runtime_stats(resp + sizeof(bwm_info_t), &rlen, 1000) != PM3_SUCCESS) {
+                rlen = 0;
+            }
+            info->heap_n = heap_n;
+            memcpy(info->heap, heap, sizeof(heap));
+            info->rt_len = rlen;
+            reply_ng(CMD_PM5_BWM_INFO, PM3_SUCCESS, resp, sizeof(bwm_info_t) + rlen);
+#else
+            reply_ng(CMD_PM5_BWM_INFO, PM3_ENOTIMPL, NULL, 0);
+#endif
+            break;
+        }
         case CMD_PM5_BWM_BLE: {
 #ifdef WITH_BWM_FORWARD
             // BLE settings on the module: one action, then a full status snapshot back.

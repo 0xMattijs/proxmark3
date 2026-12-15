@@ -929,6 +929,78 @@ static int bwm_setting_txn(uint16_t cmd, uint8_t action, uint8_t value, bool has
     return PM3_SUCCESS;
 }
 
+static const char *bwm_reset_reason(uint8_t r) {
+    // esp_reset_reason_t
+    static const char *const names[] = {
+        "unknown", "power-on", "external", "software", "panic", "int watchdog", "task watchdog",
+        "watchdog", "deep sleep", "brownout", "sdio", "usb", "jtag", "efuse", "power glitch", "cpu lockup"
+    };
+    return (r < ARRAYLEN(names)) ? names[r] : "?";
+}
+
+static void bwm_print_runtime_stats(const uint8_t *d, uint16_t len) {
+    if (len < 14) {
+        return;
+    }
+    // ESP32-C2: a software restart reads as watchdog, the uptime tells
+    PrintAndLogEx(INFO, "Uptime.............. " _YELLOW_("%u") " s, last reset: %s",
+                  MemLeToUint4byte(d), bwm_reset_reason(d[4]));
+    PrintAndLogEx(INFO, "UART RX errors...... fifo overflow " _YELLOW_("%u") ", ring full " _YELLOW_("%u")
+                  ", crc " _YELLOW_("%u") ", timeout " _YELLOW_("%u"),
+                  MemLeToUint2byte(d + 5), MemLeToUint2byte(d + 7), MemLeToUint2byte(d + 9), MemLeToUint2byte(d + 11));
+
+    uint8_t count = d[13];
+    uint16_t i = 14;
+    if (count) {
+        PrintAndLogEx(INFO, "Task stack never used:");
+    }
+    for (uint8_t t = 0; t < count && i < len; t++) {
+        uint8_t nlen = d[i++];
+        if ((i + nlen + 2) > len) {
+            break;
+        }
+        PrintAndLogEx(INFO, "   %-16.*s " _YELLOW_("%5u") " B", nlen, (const char *)d + i, MemLeToUint2byte(d + i + nlen));
+        i += nlen + 2;
+    }
+}
+
+static int CmdBwmInfo(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "pm5 bwm info",
+                  "Show BWM (ESP32) heap use, uptime, last reset reason, command UART errors\n"
+                  "and the unused stack of each task. PM5 only.",
+                  "pm5 bwm info");
+    void *argtable[] = {
+        arg_param_begin,
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+    CLIParserFree(ctx);
+
+    clearCommandBuffer();
+    SendCommandNG(CMD_PM5_BWM_INFO, NULL, 0);
+    PacketResponseNG resp;
+    if (WaitForResponseTimeout(CMD_PM5_BWM_INFO, &resp, 5000) == false) {
+        PrintAndLogEx(FAILED, "no reply (PM5 firmware too old?)");
+        return PM3_ETIMEOUT;
+    }
+    if (resp.status != PM3_SUCCESS || resp.length < sizeof(bwm_info_t)) {
+        PrintAndLogEx(FAILED, "failed to read BWM info (is a responsive BWM fitted?)");
+        return (resp.status != PM3_SUCCESS) ? resp.status : PM3_EFAILED;
+    }
+
+    bwm_info_t info;
+    memcpy(&info, resp.data.asBytes, sizeof(info));
+    PrintAndLogEx(SUCCESS, "Free heap........... " _YELLOW_("%u") " B", info.heap[0]);
+    if (info.heap_n >= 3) {
+        PrintAndLogEx(SUCCESS, "Lowest since boot... " _YELLOW_("%u") " B", info.heap[1]);
+        PrintAndLogEx(SUCCESS, "Largest free block.. " _YELLOW_("%u") " B", info.heap[2]);
+    }
+    uint16_t rt_len = MIN(info.rt_len, (uint16_t)(resp.length - sizeof(bwm_info_t)));
+    bwm_print_runtime_stats(resp.data.asBytes + sizeof(bwm_info_t), rt_len);
+    return PM3_SUCCESS;
+}
+
 static int CmdBwmPowerSave(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "pm5 bwm powersave",
@@ -1576,6 +1648,7 @@ static command_t BwmCommandTable[] = {
     {"ble",      CmdBwmBle,     IfBwm, "{ BLE: on/off, pairing, bonded devices, TX power... }"},
     {"charge",   CmdBwmCharge,  IfBwm, "Enable/disable battery charging (one-shot)"},
     {"idle",     CmdBwmIdle,    IfBwm, "Show/set power-off after idle on battery"},
+    {"info",     CmdBwmInfo,    IfBwm, "Show BWM heap, uptime, UART errors and task stacks"},
     {"name",     CmdBwmName,    IfBwm, "Get/set the BWM BLE advertising name"},
     {"powersave", CmdBwmPowerSave, IfBwm, "Show/set the BWM power-save switch (DFS, light sleep, slow adv)"},
     {"setcap",   CmdBwmSetCap,  IfBwm, "Set fuel-gauge design capacity (run once after battery change)"},
