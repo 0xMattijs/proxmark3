@@ -145,6 +145,8 @@ int bwm_esp_set_forward_tagged(bool on, uint8_t *applied);
 // Standalone sequences on the ESP (needs the local endpoint). PM3_EFAILED: refused.
 int bwm_esp_run_sequence(uint8_t id);
 int bwm_esp_get_sequence_status(bwm_seq_status_t *st);
+// One piece of the stored dump: [idx][count][BWM_DUMP_CHUNK bytes]
+int bwm_esp_dump_write(const uint8_t *req, uint16_t len);
 // JEDEC manufacturer byte -> flash maker name, "?" if unknown
 const char *bwm_flash_vendor(uint8_t mfr);
 

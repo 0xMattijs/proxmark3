@@ -145,6 +145,10 @@ endif
 ifneq (,$(findstring WITH_STANDALONE_HF_MATTYRUN,$(APP_CFLAGS)))
     SRC_STANDALONE = hf_mattyrun.c
 endif
+# WITH_STANDALONE_HF_BWMSIM
+ifneq (,$(findstring WITH_STANDALONE_HF_BWMSIM,$(APP_CFLAGS)))
+    SRC_STANDALONE = hf_bwmsim.c
+endif
 # WITH_STANDALONE_HF_MFCSIM
 ifneq (,$(findstring WITH_STANDALONE_HF_MFCSIM,$(APP_CFLAGS)))
     SRC_STANDALONE = hf_mfcsim.c

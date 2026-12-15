@@ -497,6 +497,10 @@ int bwm_esp_run_sequence(uint8_t id) {
     return bwm_cmd(BWM_CMD_RUN_SEQUENCE, &id, 1, NULL, NULL, 1000);
 }
 
+int bwm_esp_dump_write(const uint8_t *req, uint16_t len) {
+    return bwm_cmd(BWM_CMD_DUMP_WRITE, req, len, NULL, NULL, 3000);
+}
+
 int bwm_esp_get_sequence_status(bwm_seq_status_t *st) {
     uint16_t rlen = sizeof(*st);
     memset(st, 0, sizeof(*st));

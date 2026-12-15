@@ -85,6 +85,9 @@
 | HF_LEGICSIM     | Simulate Legic Prime tags              |
 | (RDV4 only)     | stored on flashmem                     |
 +----------------------------------------------------------+
+| HF_BWMSIM       | Simulate the MFC 1K dump on the BWM    |
+| (PM5 only)      |                                        |
++----------------------------------------------------------+
 | HF_MATTYRUN     | Mifare sniff/clone                     |
 |                 | - Matías A. Ré Medina                  |
 +----------------------------------------------------------+
@@ -138,7 +141,7 @@ set(STANDALONE_MODES
     LF_HIDBRUTE LF_HIDFCBRUTE LF_ICEHID LF_MULTIHID LF_NEDAP_SIM LF_NEXID
     LF_PROXBRUTE LF_PROX2BRUTE LF_SAMYRUN LF_THAREXDE
     HF_14ASNIFF HF_14BSNIFF HF_15SNIFF HF_15SIM
-    HF_AVEFUL HF_BOG HF_CARDHOPPER HF_COLIN HF_CRAFTBYTE HF_ICECLASS
+    HF_AVEFUL HF_BOG HF_BWMSIM HF_CARDHOPPER HF_COLIN HF_CRAFTBYTE HF_ICECLASS
     HF_LEGIC HF_LEGIC_RDV4 HF_LEGICSIM HF_MATTYRUN HF_MFCSIM HF_MSDSAL HF_REBLAY
     HF_ST25_TEAROFF HF_TCPRST HF_TMUDFORD HF_UNISNIFF HF_YOUNG HF_EMVPNG DANKARMULTI GDB_GATEWAY)
 # List of modes that require bluetooth

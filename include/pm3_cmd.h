@@ -1687,6 +1687,7 @@ typedef struct {
 #define BWM_SEQ_DONE    2
 #define BWM_SEQ_BUSY    3   // a client was active, the PM5 refused the next step
 #define BWM_SEQ_FAILED  4
+#define BWM_SEQ_SIMULATING 5   // sequence 1: simulating until the PM5 button ends it
 typedef struct {
     uint8_t state;
     uint8_t id;
@@ -1694,6 +1695,11 @@ typedef struct {
     uint8_t ok;
     int8_t  last_status;
 } PACKED bwm_seq_status_t;
+
+// PM5, store a MIFARE Classic 1K dump on the BWM for sequence 1, in pieces.
+// req: [idx u8][count u8][BWM_DUMP_CHUNK bytes]; piece 0 replaces the old dump.
+#define CMD_PM5_BWM_DUMP 0x018F
+#define BWM_DUMP_CHUNK   256
 
 #define BWM_OTA_ACTION_BEGIN 0x00
 #define BWM_OTA_ACTION_WRITE 0x01
