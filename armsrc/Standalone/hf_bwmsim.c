@@ -30,9 +30,18 @@ void ModInfo(void) {
 void RunMod(void) {
     StandAloneMode();
 #ifdef WITH_BWM_FORWARD
+    while (BUTTON_PRESS()) {   // a held button would stall the main loop and end the sim
+        WDT_HIT();
+    }
+    for (int i = 0; i < 3; i++) {   // before the start: the sim takes over the LEDs
+        LED_A_ON();
+        SpinDelay(100);
+        LED_A_OFF();
+        SpinDelay(100);
+    }
+    bwm_local_handover();
     if (bwm_fwd_local() && (bwm_esp_run_sequence(1) == PM3_SUCCESS)) {
         Dbprintf("BWM sequence 1 started, the BWM loads the dump and simulates it");
-        LED_A_ON();
         return;   // the main loop serves the BWM's commands
     }
     Dbprintf("BWM can't run sequence 1 (no BWM firmware support, or no stored dump)");

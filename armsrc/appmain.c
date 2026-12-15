@@ -117,9 +117,14 @@ static bool s_bwm_ota_reboot_pending;
 // Clients win: a command from the BWM itself is refused with PM3_EOPABORTED while
 // a client sent anything in the last BWM_LOCAL_QUIET_MS. Starting a sequence hands
 // the device over; status polls don't count.
+static bool client_seen = false;
+static uint32_t client_tick = 0;
+
+void bwm_local_handover(void) {
+    client_seen = false;
+}
+
 static bool bwm_local_refused(const PacketCommandNG *rx) {
-    static bool client_seen = false;
-    static uint32_t client_tick = 0;
     if ((g_reply_via_fpc && bwm_fwd_reply_is_local()) == false) {
         if (rx->cmd != CMD_PM5_BWM_RUN) {
             client_seen = true;
