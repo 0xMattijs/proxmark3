@@ -5033,6 +5033,18 @@ static void PacketReceived(PacketCommandNG *packet) {
 #endif
             break;
         }
+        case CMD_PM5_BWM_DUMP: {
+#ifdef WITH_BWM_FORWARD
+            if (packet->length != 2 + BWM_DUMP_CHUNK) {
+                reply_ng(CMD_PM5_BWM_DUMP, PM3_EINVARG, NULL, 0);
+                break;
+            }
+            reply_ng(CMD_PM5_BWM_DUMP, bwm_esp_dump_write(packet->data.asBytes, packet->length), NULL, 0);
+#else
+            reply_ng(CMD_PM5_BWM_DUMP, PM3_ENOTIMPL, NULL, 0);
+#endif
+            break;
+        }
         case CMD_PM5_BWM_RUN: {
 #ifdef WITH_BWM_FORWARD
             if (packet->length < 2) {

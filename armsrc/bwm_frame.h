@@ -54,6 +54,7 @@
 #define BWM_CMD_SET_FORWARD_TAGGED   5002  // host cmd: u8 0 off, 1 on, 2 on + local endpoint; resp: u8 applied
 #define BWM_CMD_RUN_SEQUENCE         5003  // host cmd: u8 id; starts a standalone sequence on the ESP
 #define BWM_CMD_GET_SEQUENCE_STATUS  5004  // resp: bwm_seq_status_t
+#define BWM_CMD_DUMP_WRITE           5005  // host cmd: [idx u8][count u8][BWM_DUMP_CHUNK bytes]
 #define BWM_CMD_DATA_FORWARD_FROM    8093  // slave bcast: [ep u8][data] came from that endpoint
 #define BWM_EP_BLE                  0
 #define BWM_EP_WIFI                 1
