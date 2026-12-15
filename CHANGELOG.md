@@ -7,6 +7,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 - Fixed client dropping reply frames over WiFi (TCP/UDP) when the link paused inside a frame (@0xMattijs)
 - Changed `pm5 qc` - says to press the button to pass, and names the failed item (@0xMattijs)
 - Fixed PM5 standalone modes started with the button running at the power-save idle clock (@0xMattijs)
+- Fixed client on Linux not connecting over BLE to a PM5 BWM that requires pairing - it now encrypts the link with the stored bond (@0xMattijs)
 - Fixed client dropping reply frames when a TCP link stalls mid frame (@0xMattijs)
 - Changed Windows documentation from the archived ProxSpace to ProxSpace2 (@antiklesys)
 - Added `hf felica seacauth2` - SEAC Authentication2 (@iceman1001)
