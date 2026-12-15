@@ -45,5 +45,8 @@ void ListenReaderField(uint8_t limit);
 void StandAloneMode(void);
 void printStandAloneModes(void);
 void print_stack_usage(void);
+#ifdef WITH_BWM_FORWARD
+void bwm_local_handover(void);   // a standalone mode hands the device to the BWM
+#endif
 
 #endif

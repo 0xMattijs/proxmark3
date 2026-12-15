@@ -30,6 +30,11 @@ void ModInfo(void) {
 void RunMod(void) {
     StandAloneMode();
 #ifdef WITH_BWM_FORWARD
+    while (BUTTON_PRESS()) {   // a held button would stall the main loop and end the sim
+        WDT_HIT();
+    }
+    SpinDelay(50);
+    bwm_local_handover();
     if (bwm_fwd_local() && (bwm_esp_run_sequence(1) == PM3_SUCCESS)) {
         Dbprintf("BWM sequence 1 started, the BWM loads the dump and simulates it");
         LED_A_ON();
