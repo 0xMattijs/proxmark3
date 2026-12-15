@@ -493,8 +493,23 @@ int bwm_esp_set_forward_tagged(bool on, uint8_t *applied) {
     return r;
 }
 
-int bwm_esp_run_sequence(uint8_t id) {
-    return bwm_cmd(BWM_CMD_RUN_SEQUENCE, &id, 1, NULL, NULL, 1000);
+int bwm_esp_run_sequence(uint8_t id, int slot) {
+    uint8_t req[2] = { id, (uint8_t)slot };
+    return bwm_cmd(BWM_CMD_RUN_SEQUENCE, req, (slot < 0) ? 1 : 2, NULL, NULL, 1000);
+}
+
+int bwm_esp_dump_ctl(uint8_t action, uint8_t slot, bwm_dump_info_t *info) {
+    static const uint16_t cmds[] = { BWM_CMD_DUMP_INFO, BWM_CMD_DUMP_SELECT, BWM_CMD_DUMP_ERASE };
+    if (action > BWM_DUMP_ACTION_ERASE) {
+        return PM3_EINVARG;
+    }
+    uint16_t rlen = sizeof(*info);
+    memset(info, 0, sizeof(*info));
+    int r = bwm_cmd(cmds[action], &slot, (action == BWM_DUMP_ACTION_INFO) ? 0 : 1, (uint8_t *)info, &rlen, 3000);
+    if (r != PM3_SUCCESS) {
+        return r;
+    }
+    return (rlen == sizeof(*info)) ? PM3_SUCCESS : PM3_EFAILED;
 }
 
 int bwm_esp_dump_write(const uint8_t *req, uint16_t len) {

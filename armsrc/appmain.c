@@ -5040,13 +5040,27 @@ static void PacketReceived(PacketCommandNG *packet) {
         }
         case CMD_PM5_BWM_DUMP: {
 #ifdef WITH_BWM_FORWARD
-            if (packet->length != 2 + BWM_DUMP_CHUNK) {
+            if (packet->length != 3 + BWM_DUMP_CHUNK) {
                 reply_ng(CMD_PM5_BWM_DUMP, PM3_EINVARG, NULL, 0);
                 break;
             }
             reply_ng(CMD_PM5_BWM_DUMP, bwm_esp_dump_write(packet->data.asBytes, packet->length), NULL, 0);
 #else
             reply_ng(CMD_PM5_BWM_DUMP, PM3_ENOTIMPL, NULL, 0);
+#endif
+            break;
+        }
+        case CMD_PM5_BWM_DUMP_CTL: {
+#ifdef WITH_BWM_FORWARD
+            if (packet->length < 2) {
+                reply_ng(CMD_PM5_BWM_DUMP_CTL, PM3_EINVARG, NULL, 0);
+                break;
+            }
+            bwm_dump_info_t info;
+            int res = bwm_esp_dump_ctl(packet->data.asBytes[0], packet->data.asBytes[1], &info);
+            reply_ng(CMD_PM5_BWM_DUMP_CTL, res, (uint8_t *)&info, (res == PM3_SUCCESS) ? sizeof(info) : 0);
+#else
+            reply_ng(CMD_PM5_BWM_DUMP_CTL, PM3_ENOTIMPL, NULL, 0);
 #endif
             break;
         }
@@ -5061,7 +5075,7 @@ static void PacketReceived(PacketCommandNG *packet) {
                 break;
             }
             if (packet->data.asBytes[0] == BWM_RUN_ACTION_START) {
-                reply_ng(CMD_PM5_BWM_RUN, bwm_esp_run_sequence(packet->data.asBytes[1]), NULL, 0);
+                reply_ng(CMD_PM5_BWM_RUN, bwm_esp_run_sequence(packet->data.asBytes[1], (packet->length >= 3) ? packet->data.asBytes[2] : -1), NULL, 0);
             } else {
                 bwm_seq_status_t st;
                 int res = bwm_esp_get_sequence_status(&st);

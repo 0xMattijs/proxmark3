@@ -52,9 +52,12 @@
 // tags inbound data with its endpoint and sends tagged data to that endpoint only.
 #define BWM_CMD_SEND_FORWARD_DATA_TO 5001  // host cmd: [ep u8][data] -> that endpoint only
 #define BWM_CMD_SET_FORWARD_TAGGED   5002  // host cmd: u8 0 off, 1 on, 2 on + local endpoint; resp: u8 applied
-#define BWM_CMD_RUN_SEQUENCE         5003  // host cmd: u8 id; starts a standalone sequence on the ESP
+#define BWM_CMD_RUN_SEQUENCE         5003  // host cmd: u8 id [u8 slot]; starts a standalone sequence on the ESP
 #define BWM_CMD_GET_SEQUENCE_STATUS  5004  // resp: bwm_seq_status_t
-#define BWM_CMD_DUMP_WRITE           5005  // host cmd: [idx u8][count u8][BWM_DUMP_CHUNK bytes]
+#define BWM_CMD_DUMP_WRITE           5005  // host cmd: [slot u8][idx u8][count u8][BWM_DUMP_CHUNK bytes]
+#define BWM_CMD_DUMP_INFO            5006  // resp: bwm_dump_info_t
+#define BWM_CMD_DUMP_SELECT          5007  // host cmd: u8 slot; resp: bwm_dump_info_t
+#define BWM_CMD_DUMP_ERASE           5008  // host cmd: u8 slot; resp: bwm_dump_info_t
 #define BWM_CMD_DATA_FORWARD_FROM    8093  // slave bcast: [ep u8][data] came from that endpoint
 #define BWM_EP_BLE                  0
 #define BWM_EP_WIFI                 1

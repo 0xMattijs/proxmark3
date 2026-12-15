@@ -3,6 +3,7 @@ All notable changes to this project will be documented in this file.
 This project uses the changelog in accordance with [keepchangelog](http://keepachangelog.com/). Please use this to write notable changes, which is not the same as git commit log...
 
 ## [unreleased][unreleased]
+- Changed `pm5 bwm dump` and `HF_BWMSIM` - experimental: up to 8 dumps in slots, `--select`, `--erase`, list; each button start simulates the next one (@0xMattijs)
 - Added `pm5 bwm dump` and standalone mode `HF_BWMSIM` - experimental: simulate a MIFARE Classic 1K dump stored on the BWM (@0xMattijs)
 - Added `pm5 bwm run` - experimental: the BWM sends pm3 commands to the PM5 itself, first sequence pings it (@0xMattijs)
 - Changed `pm5 bwm wifi status` - shows the server port in the connect hint (@0xMattijs)

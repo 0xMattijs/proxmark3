@@ -1677,8 +1677,9 @@ typedef struct {
     uint16_t rt_len;   // 0 if the ESP fw lacks runtime stats
 } PACKED bwm_info_t;
 
-// PM5, standalone sequence on the BWM. req: [action u8][id u8]; action 0 starts,
-// 1 reads the status. resp to 1: bwm_seq_status_t.
+// PM5, standalone sequence on the BWM. req: [action u8][id u8][slot u8, optional];
+// action 0 starts, 1 reads the status. resp to 1: bwm_seq_status_t.
+// slot: the dump sequence 1 simulates; none = the active slot.
 #define CMD_PM5_BWM_RUN 0x018E
 #define BWM_RUN_ACTION_START  0
 #define BWM_RUN_ACTION_STATUS 1
@@ -1697,9 +1698,21 @@ typedef struct {
 } PACKED bwm_seq_status_t;
 
 // PM5, store a MIFARE Classic 1K dump on the BWM for sequence 1, in pieces.
-// req: [idx u8][count u8][BWM_DUMP_CHUNK bytes]; piece 0 replaces the old dump.
+// req: [slot u8][idx u8][count u8][BWM_DUMP_CHUNK bytes]; piece 0 replaces the slot's dump.
 #define CMD_PM5_BWM_DUMP 0x018F
 #define BWM_DUMP_CHUNK   256
+#define BWM_DUMP_SLOTS   8
+#define BWM_SLOT_NEXT    0xFF   // run: the active slot, then make the next stored one active
+
+// PM5, stored dumps on the BWM. req: [action u8][slot u8]; resp: bwm_dump_info_t.
+#define CMD_PM5_BWM_DUMP_CTL 0x0190
+#define BWM_DUMP_ACTION_INFO   0
+#define BWM_DUMP_ACTION_SELECT 1
+#define BWM_DUMP_ACTION_ERASE  2
+typedef struct {
+    uint8_t active;   // slot the next button start simulates
+    uint8_t stored;   // bit n: slot n holds a dump
+} PACKED bwm_dump_info_t;
 
 #define BWM_OTA_ACTION_BEGIN 0x00
 #define BWM_OTA_ACTION_WRITE 0x01

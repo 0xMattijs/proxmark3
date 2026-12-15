@@ -24,7 +24,7 @@
 #endif
 
 void ModInfo(void) {
-    DbpString("  HF - simulate the MIFARE Classic 1K dump stored on the BWM (PM5)");
+    DbpString("  HF - simulate the MIFARE Classic 1K dumps stored on the BWM, one per press (PM5)");
 }
 
 void RunMod(void) {
@@ -33,16 +33,19 @@ void RunMod(void) {
     while (BUTTON_PRESS()) {   // a held button would stall the main loop and end the sim
         WDT_HIT();
     }
-    for (int i = 0; i < 3; i++) {   // before the start: the sim takes over the LEDs
-        LED_A_ON();
-        SpinDelay(100);
-        LED_A_OFF();
-        SpinDelay(100);
-    }
-    bwm_local_handover();
-    if (bwm_fwd_local() && (bwm_esp_run_sequence(1) == PM3_SUCCESS)) {
-        Dbprintf("BWM sequence 1 started, the BWM loads the dump and simulates it");
-        return;   // the main loop serves the BWM's commands
+    bwm_dump_info_t info;
+    if (bwm_fwd_local() && (bwm_esp_dump_ctl(BWM_DUMP_ACTION_INFO, 0, &info) == PM3_SUCCESS) && info.stored) {
+        for (int i = 0; i <= info.active; i++) {   // slot + 1 blinks; before the start, the sim takes over the LEDs
+            LED_A_ON();
+            SpinDelay(150);
+            LED_A_OFF();
+            SpinDelay(150);
+        }
+        bwm_local_handover();
+        if (bwm_esp_run_sequence(1, BWM_SLOT_NEXT) == PM3_SUCCESS) {
+            Dbprintf("BWM sequence 1 started on slot %u", info.active);
+            return;   // the main loop serves the BWM's commands
+        }
     }
     Dbprintf("BWM can't run sequence 1 (no BWM firmware support, or no stored dump)");
 #else
