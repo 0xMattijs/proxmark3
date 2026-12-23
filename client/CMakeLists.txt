@@ -562,6 +562,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/parsers/parsebanapass.c
         ${PM3_ROOT}/client/src/parsers/parsebilheteunico.c
         ${PM3_ROOT}/client/src/parsers/parsebip.c
+        ${PM3_ROOT}/client/src/parsers/parsebmwkey.c
         ${PM3_ROOT}/client/src/parsers/parsebonobus.c
         ${PM3_ROOT}/client/src/parsers/parsecalypso.c
         ${PM3_ROOT}/client/src/parsers/parsecharlie.c
@@ -576,6 +577,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/parsers/parseezlink.c
         ${PM3_ROOT}/client/src/parsers/parsegautrain.c
         ${PM3_ROOT}/client/src/parsers/parsehi.c
+        ${PM3_ROOT}/client/src/parsers/parseholo.c
         ${PM3_ROOT}/client/src/parsers/parsehotel.c
         ${PM3_ROOT}/client/src/parsers/parsehworld.c
         ${PM3_ROOT}/client/src/parsers/parsehsl.c
@@ -586,6 +588,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/parsers/parseitso.c
         ${PM3_ROOT}/client/src/parsers/parsekazan.c
         ${PM3_ROOT}/client/src/parsers/parsekmt.c
+        ${PM3_ROOT}/client/src/parsers/parseksx6924.c
         ${PM3_ROOT}/client/src/parsers/parsekyiv.c
         ${PM3_ROOT}/client/src/parsers/parseleap.c
         ${PM3_ROOT}/client/src/parsers/parselisboaviva.c
@@ -1056,12 +1059,32 @@ if (MINGW)
     set(ADDITIONAL_LNK ws2_32 ${ADDITIONAL_LNK})
 endif (MINGW)
 
+# bundled deps, always linked. Their headers go before ADDITIONAL_DIRS,
+# so e.g. libcbor's cbor.h in a system prefix can't shadow tinycbor's
+set(PM3_BUNDLED_DEPS
+        pm3rrg_rdv4_mbedtls
+        pm3rrg_rdv4_cliparser
+        pm3rrg_rdv4_lua
+        pm3rrg_rdv4_tinycbor
+        pm3rrg_rdv4_amiibo
+        pm3rrg_rdv4_reveng
+        pm3rrg_rdv4_hardnested
+        pm3rrg_rdv4_id48
+        pm3rrg_rdv4_mqtt
+        pm3rrg_rdv4_vec
+)
+set(PM3_BUNDLED_INCLUDE_DIRS "")
+foreach (dep IN LISTS PM3_BUNDLED_DEPS)
+    list(APPEND PM3_BUNDLED_INCLUDE_DIRS $<TARGET_PROPERTY:${dep},INTERFACE_INCLUDE_DIRECTORIES>)
+endforeach()
+
 target_include_directories(proxmark3 PRIVATE
         ${PM3_ROOT}/common
         ${PM3_ROOT}/common_fpga
         ${PM3_ROOT}/include
         ${PM3_ROOT}/client/src
         ${PM3_ROOT}/client/include
+        ${PM3_BUNDLED_INCLUDE_DIRS}
         ${ADDITIONAL_DIRS}
 )
 
@@ -1090,16 +1113,7 @@ endif (NOT WHEREAMI_FOUND)
 
 target_link_libraries(proxmark3 PRIVATE
         m
-        pm3rrg_rdv4_mbedtls
-        pm3rrg_rdv4_cliparser
-        pm3rrg_rdv4_lua
-        pm3rrg_rdv4_tinycbor
-        pm3rrg_rdv4_amiibo
-        pm3rrg_rdv4_reveng
-        pm3rrg_rdv4_hardnested
-        pm3rrg_rdv4_id48
-        pm3rrg_rdv4_mqtt
-        pm3rrg_rdv4_vec
+        ${PM3_BUNDLED_DEPS}
         ${ADDITIONAL_LNK})
 
 if (NOT SKIPPTHREAD EQUAL 1)

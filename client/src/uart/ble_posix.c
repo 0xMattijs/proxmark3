@@ -24,6 +24,7 @@
 #include <time.h>
 #include <sys/socket.h>
 #include <sys/select.h>
+#include <poll.h>
 #include <bluetooth/bluetooth.h>
 #include <bluetooth/l2cap.h>
 #include <bluetooth/hci.h>
@@ -62,6 +63,9 @@
 // ---- small endian helpers ----
 static inline void put16(uint8_t *p, uint16_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; }
 static inline uint16_t get16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+
+// errno of the last failed socket call, kept from later libc calls
+static int ble_sock_errno;
 
 // Blocking send of one ATT PDU (one L2CAP SDU).
 static int att_write_pdu(int fd, const uint8_t *pdu, size_t len) {
@@ -135,7 +139,7 @@ static int att_txn(int fd, const uint8_t *req, size_t reqlen, uint8_t want_op,
         int n = att_read_pdu(fd, rsp, rspmax, 3000);
         if (n <= 0) return -1;
         if (rsp[0] == want_op) return n;
-        if (rsp[0] == ATT_OP_ERROR) return -1;   // caller decides meaning
+        if (rsp[0] == ATT_OP_ERROR) return (n >= 5) ? -2 : -1;   // -2: full error PDU in rsp
         att_handle_server_pdu(fd, rsp, n);
         // ignore anything unexpected and keep reading
     }
@@ -235,7 +239,7 @@ static int att_subscribe(int fd, uint16_t cccd_handle) {
     if (n >= 1) {
         return 0;
     }
-    return (rsp[0] == ATT_OP_ERROR) ? rsp[4] : -1;
+    return ((n == -2) && (rsp[4] != 0)) ? rsp[4] : -1;
 }
 
 static bool att_needs_security(int err) {
@@ -245,21 +249,40 @@ static bool att_needs_security(int err) {
 #define BLE_ENCRYPT_WAIT_MS      5000
 #define BLE_ENCRYPT_RETRY_MS     250
 
+#define BLE_SUB_NO_SECURITY      -3
+
 // A device that requires pairing refuses the subscription on a plain link.
 // Ask the kernel to encrypt with the stored bond, then retry until it has.
 static int ble_subscribe_encrypted(int fd, uint16_t cccd_handle) {
     struct bt_security sec = { .level = BT_SECURITY_MEDIUM };
     if (setsockopt(fd, SOL_BLUETOOTH, BT_SECURITY, &sec, sizeof(sec)) < 0) {
-        PrintAndLogEx(DEBUG, "BLE: cannot raise link security (%s)", strerror(errno));
+        ble_sock_errno = errno;
+        return BLE_SUB_NO_SECURITY;
+    }
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    // writable once the link is encrypted; without a bond this times out
+    struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+    int r = poll(&pfd, 1, BLE_ENCRYPT_WAIT_MS);
+    if (r == 0) {
         return ATT_ECODE_AUTHENTICATION;
     }
-    int err = ATT_ECODE_AUTHENTICATION;
-    for (int waited = 0; waited < BLE_ENCRYPT_WAIT_MS; waited += BLE_ENCRYPT_RETRY_MS) {
-        usleep(BLE_ENCRYPT_RETRY_MS * 1000);
+    if ((r < 0) || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+        ble_sock_errno = (r < 0) ? errno : ENOTCONN;
+        return -1;
+    }
+    int err;
+    for (;;) {
         err = att_subscribe(fd, cccd_handle);
-        if ((err == 0) || ((err > 0) && !att_needs_security(err))) {
+        // only retry on an answered security error, so no write is still pending
+        if (!att_needs_security(err)) {
             break;
         }
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000) >= BLE_ENCRYPT_WAIT_MS) {
+            break;
+        }
+        usleep(BLE_ENCRYPT_RETRY_MS * 1000);
     }
     return err;
 }
@@ -513,6 +536,7 @@ typedef enum {
     BLE_SETUP_CHAR,
     BLE_SETUP_CCCD,
     BLE_SETUP_PAIRING,
+    BLE_SETUP_NO_SECURITY,
     BLE_SETUP_NOTIFY,
 } ble_setup_t;
 
@@ -535,6 +559,9 @@ static ble_setup_t ble_setup(int fd, uint16_t chr_uuid16, ble_conn_t *conn) {
     }
     if (sub == 0) {
         return BLE_SETUP_OK;
+    }
+    if (sub == BLE_SUB_NO_SECURITY) {
+        return BLE_SETUP_NO_SECURITY;
     }
     return secured ? BLE_SETUP_PAIRING : BLE_SETUP_NOTIFY;
 }
@@ -598,6 +625,9 @@ int ble_connect(const char *mac, uint16_t chr_uuid16, ble_conn_t *conn) {
                 break;
             case BLE_SETUP_PAIRING:
                 PrintAndLogEx(ERR, "BLE: the device requires pairing. Pair it once, for example with " _YELLOW_("bluetoothctl --agent KeyboardOnly") ", then " _YELLOW_("pair %s"), mac);
+                break;
+            case BLE_SETUP_NO_SECURITY:
+                PrintAndLogEx(ERR, "BLE: cannot raise link security (%s)", strerror(ble_sock_errno));
                 break;
             case BLE_SETUP_NOTIFY:
             case BLE_SETUP_OK:
