@@ -919,10 +919,9 @@ void SetConfigWithBlock0Ex(uint32_t block0, uint8_t offset, bool Q5) {
     config.bitrate = dbr;
 
     // FSK1, FSK2a: 0 is the higher frequency, which the fsk demod reads as 1
-    if (datamod == DEMOD_FSK1 || datamod == DEMOD_FSK2a || datamod ==  DEMOD_BIa)
-        config.inverted = 1;
-    else
-        config.inverted = inv;
+    // inverse data flips the polarity again
+    const bool base_inv = (datamod == DEMOD_FSK1 || datamod == DEMOD_FSK2a || datamod == DEMOD_BIa);
+    config.inverted = base_inv ^ inv;
 
     config.Q5 = Q5;
     config.ST = sst;
@@ -1085,12 +1084,6 @@ static int CmdT55xxSetConfig(const char *Cmd) {
         }
     }
 
-    // validate user specific invert
-    // In theory this should also be set in the config block 0; butit requries the extend mode config, which will change other things.
-    // as such, leave in user config for decoding the data until a full fix can be added.
-    // use the flag to toggle if invert is on or off.
-    config.inverted ^= invert;
-
     // validate user specific downlink mode
     uint8_t downlink_mode = config.downlink_mode;
     if (r0)
@@ -1136,6 +1129,13 @@ static int CmdT55xxSetConfig(const char *Cmd) {
         config.modulation = DEMOD_BIa;
         config.inverted = 1;
     }
+
+    // validate user specific invert
+    // In theory this should also be set in the config block 0; butit requries the extend mode config, which will change other things.
+    // as such, leave in user config for decoding the data until a full fix can be added.
+    // use the flag to toggle if invert is on or off.
+    // after the modulation, which sets the polarity its variant is defined by
+    config.inverted ^= invert;
 
     if (config.Q5) {
         config.block0 = t55xx_q5_block0_mod(config.block0, config.modulation, config.inverted);
