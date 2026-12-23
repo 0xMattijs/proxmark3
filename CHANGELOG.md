@@ -4,6 +4,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 
 ## [unreleased][unreleased]
 - Added Python `pm3.send_command_ng()` / `pm3.wait_for_response_timeout()` bindings and `hf_14a_simapdu.py` - host-driven ISO 14443-4 emulation from Python, same as the Lua script (@0xMattijs)
+- Added `hf_14a_relay.py` / `relay_transport.py` / `relay_udp.py` - ISO 14443-4 APDU relay between two Proxmarks over a socket (ghost emulates to a reader, leech drives the card), direct TCP or hole-punched UDP with a stop-and-wait reliability shim and a rendezvous server; offline self-test (@0xMattijs)
 - Fixed `CMD_SET_FPGAMODE` - a successful FPGA bitstream switch also sent a PM3_EINVARG reply (@antiklesys)
 - Fixed `hf cryptorf dump` sending the pointer instead of the read command, and `hf_14b_calypso.lua` / `hf_14b_mobib.lua` never seeing a reply, sending 8 extra bytes per APDU and misparsing the response (@0xMattijs)
 - Changed PM5 commands moved from `hw` to a new top-level `pm5`: `hw bwm`, `hw cep`, `hw fpga`, `hw pm5 icsd/factory`, `hw powersave`, `hw rtttl`, `hw ant_pm5` -> `pm5 ant`, `hw qc_pm5` -> `pm5 qc`. No aliases (@iceman1001)
