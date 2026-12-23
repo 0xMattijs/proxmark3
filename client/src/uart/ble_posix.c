@@ -537,6 +537,7 @@ typedef enum {
     BLE_SETUP_CCCD,
     BLE_SETUP_PAIRING,
     BLE_SETUP_NO_SECURITY,
+    BLE_SETUP_ENCRYPT,
     BLE_SETUP_NOTIFY,
 } ble_setup_t;
 
@@ -563,7 +564,11 @@ static ble_setup_t ble_setup(int fd, uint16_t chr_uuid16, ble_conn_t *conn) {
     if (sub == BLE_SUB_NO_SECURITY) {
         return BLE_SETUP_NO_SECURITY;
     }
-    return secured ? BLE_SETUP_PAIRING : BLE_SETUP_NOTIFY;
+    if (att_needs_security(sub)) {
+        return BLE_SETUP_PAIRING;
+    }
+    // no answer at all: the link broke, which says nothing about pairing
+    return (secured && (sub < 0)) ? BLE_SETUP_ENCRYPT : BLE_SETUP_NOTIFY;
 }
 
 // The peer can miss the start of a connection (HCI reason 0x3E): the link
@@ -605,7 +610,7 @@ int ble_connect(const char *mac, uint16_t chr_uuid16, ble_conn_t *conn) {
             return 0;
         }
 
-        bool lost = ble_link_lost(setup_errno);
+        bool lost = ble_link_lost(setup_errno) || (st == BLE_SETUP_ENCRYPT);
         close(fd);
         if (lost && (st != BLE_SETUP_PAIRING) && (setup_try < BLE_SETUP_TRIES)) {
             PrintAndLogEx(DEBUG, "BLE: link dropped during setup, reconnecting");
@@ -628,6 +633,9 @@ int ble_connect(const char *mac, uint16_t chr_uuid16, ble_conn_t *conn) {
                 break;
             case BLE_SETUP_NO_SECURITY:
                 PrintAndLogEx(ERR, "BLE: cannot raise link security (%s)", strerror(ble_sock_errno));
+                break;
+            case BLE_SETUP_ENCRYPT:
+                PrintAndLogEx(ERR, "BLE: the link broke while encrypting it. Try again, or pair again if it keeps failing");
                 break;
             case BLE_SETUP_NOTIFY:
             case BLE_SETUP_OK:
