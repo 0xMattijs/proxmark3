@@ -170,8 +170,10 @@ typedef struct {
     int8_t forcerats;                               // 0:auto 1:force executing RATS 2:force skipping RATS
     int8_t magsafe;                                 // 0:disabled 1:enabled
     iso14a_polling_frame_t polling_loop_annotation; // Polling loop annotation
+    int8_t target_uidlen;                           // 0:select any card 4,7,10:select only target_uid
+    uint8_t target_uid[10];
 } PACKED hf14a_config_t;
-PM3_STATIC_ASSERT(sizeof(hf14a_config_t) == 34, hf14a_config_t);
+PM3_STATIC_ASSERT(sizeof(hf14a_config_t) == 45, hf14a_config_t);
 
 // For CMD_HF_ISO14443A_SET_THRESHOLDS
 typedef struct {

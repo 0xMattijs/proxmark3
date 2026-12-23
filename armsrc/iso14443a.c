@@ -185,8 +185,9 @@ Default HF 14a config is set to:
     forcerats = 0 (auto)
     magsafe = 0 (disabled)
     polling_loop_annotation = {{0}, 0, 0, 0} (disabled)
+    target_uidlen = 0 (select any card)
 */
-static hf14a_config_t hf14aconfig = { 0, 0, 0, 0, 0, 0, {{0}, 0, 0, 0} };
+static hf14a_config_t hf14aconfig = { 0, 0, 0, 0, 0, 0, {{0}, 0, 0, 0}, 0, {0} };
 
 static iso14a_polling_parameters_t hf14a_polling_parameters = {
     .frames = { {{ ISO14443A_CMD_WUPA }, 1, 7, 0 }},
@@ -245,6 +246,12 @@ void printHf14aConfig(void) {
                  ""
                 );
     }
+
+    if (hf14aconfig.target_uidlen <= 0) {
+        Dbprintf("  [u] Target UID................. %s", _GREEN_("any"));
+    } else {
+        Dbprintf("  [u] Target UID................. " _YELLOW_("%*D"), hf14aconfig.target_uidlen, hf14aconfig.target_uid, "");
+    }
 }
 
 /**
@@ -282,6 +289,11 @@ void setHf14aConfig(const hf14a_config_t *hc) {
 
     if (hc->polling_loop_annotation.frame_length >= 0) {
         memcpy(&hf14aconfig.polling_loop_annotation, &hc->polling_loop_annotation, sizeof(iso14a_polling_frame_t));
+    }
+
+    if ((hc->target_uidlen == 0) || (hc->target_uidlen == 4) || (hc->target_uidlen == 7) || (hc->target_uidlen == 10)) {
+        hf14aconfig.target_uidlen = hc->target_uidlen;
+        memcpy(hf14aconfig.target_uid, hc->target_uid, sizeof(hf14aconfig.target_uid));
     }
 
     // iceman:  Somehow I think we should memcpy WUPA_CMD and all other hf14a_polling_parameters.frames[xxx] assignments
@@ -4498,6 +4510,24 @@ int iso14443a_select_card_for_magic(uint8_t *uid_ptr, iso14a_card_select_t *p_ca
     return iso14443a_select_cardEx(uid_ptr, p_card, cuid_ptr, anticollision, num_cascades, false, NULL, true);
 }
 
+// UID CLn + BCC of the target UID, false if it has no such cascade level
+static bool target_uid_cln(int cascade_level, uint8_t *uid_cln) {
+    int last_level = (hf14aconfig.target_uidlen - 4) / 3;
+    if (cascade_level > last_level) {
+        return false;
+    }
+
+    const uint8_t *uid = hf14aconfig.target_uid + (cascade_level * 3);
+    if (cascade_level < last_level) {
+        uid_cln[0] = MIFARE_SELECT_CT;
+        memcpy(uid_cln + 1, uid, 3);
+    } else {
+        memcpy(uid_cln, uid, 4);
+    }
+    uid_cln[4] = uid_cln[0] ^ uid_cln[1] ^ uid_cln[2] ^ uid_cln[3];
+    return true;
+}
+
 // performs iso14443a anticollision (optional) and card select procedure
 // fills the uid and cuid pointer unless NULL
 // fills the card info record unless NULL
@@ -4513,6 +4543,10 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
     uint8_t sak = 0; // cascade uid
     bool do_cascade = 1;
     int cascade_level = 0;
+
+    // callers that bring their own UID keep it
+    bool use_target = anticollision && (hf14aconfig.target_uidlen > 0);
+    bool target_retry = use_target;
 
     if (p_card) {
         p_card->uidlen = 0;
@@ -4545,7 +4579,7 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
     }
 
     // 11RF005SH or 11RF005M, Read UID again
-    if (p_card && p_card->atqa[1] == 0x00) {
+    if (p_card && p_card->atqa[1] == 0x00 && use_target == false) {
 
         if ((p_card->atqa[0] == 0x03) || (p_card->atqa[0] == 0x05)) {
 
@@ -4581,7 +4615,9 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
         }
     }
 
-    if (hf14aconfig.forceanticol == 0) {
+    if (use_target) {
+        // SELECT decides, the ATQA can be from another card
+    } else if (hf14aconfig.forceanticol == 0) {
         // check for proprietary anticollision:
         if ((resp[0] & 0x1F) == 0) {
             return 3;
@@ -4601,7 +4637,14 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
         uint8_t uid_resp[5] = {0}; // UID + original BCC
         sel_uid[0] = sel_all[0] = 0x93 + cascade_level * 2;
 
-        if (anticollision) {
+        if (use_target) {
+
+            if (target_uid_cln(cascade_level, uid_resp) == false) {
+                if (g_dbglevel >= DBG_ERROR) Dbprintf("Card UID is longer than the target UID");
+                return 0;
+            }
+
+        } else if (anticollision) {
 
             // SELECT_ALL
             ReaderTransmit(sel_all, sizeof(sel_all), NULL);
@@ -4694,6 +4737,22 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
 
         // Receive the SAK
         if (ReaderReceive(resp, sizeof(resp), parity_array) == 0) {
+            // an active target goes idle on the first WUPA, while another card answers it
+            if (target_retry) {
+                target_retry = false;
+                if (GetATQA(resp, sizeof(resp), parity_array, polling_parameters)) {
+                    if (p_card) {
+                        p_card->atqa[0] = resp[0];
+                        p_card->atqa[1] = resp[1];
+                        p_card->uidlen = 0;
+                    }
+                    // start over at CL1
+                    cascade_level = -1;
+                    do_cascade = true;
+                    continue;
+                }
+            }
+            if (use_target && g_dbglevel >= DBG_ERROR) Dbprintf("Target UID didn't answer, see " _YELLOW_("hf 14a config"));
             if (g_dbglevel >= DBG_INFO) Dbprintf("Card didn't answer to select");
             return 0;
         }
@@ -4733,6 +4792,11 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
             memcpy(p_card->uid + (cascade_level * 3), uid_resp, uid_resp_len);
             p_card->uidlen += uid_resp_len;
         }
+    }
+
+    if (use_target && (cascade_level != (hf14aconfig.target_uidlen - 4) / 3 + 1)) {
+        if (g_dbglevel >= DBG_ERROR) Dbprintf("Card UID is shorter than the target UID");
+        return 0;
     }
 
     if (p_card) {
