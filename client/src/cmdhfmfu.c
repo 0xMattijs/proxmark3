@@ -6380,6 +6380,12 @@ static int CmdHF14AMfUCSetUid(const char *Cmd) {
         return PM3_ETIMEOUT;
     }
     memcpy(&config, resp.data.asBytes, sizeof(hf14a_config_t));
+    // the UID changes between the writes, the target would be lost halfway
+    if (config.target_uidlen > 0) {
+        PrintAndLogEx(FAILED, "Can't change the UID with a target UID set");
+        PrintAndLogEx(HINT, "Hint: Leave one card on the antenna and run `" _YELLOW_("hf 14a config --uid off") "`");
+        return PM3_ESOFT;
+    }
     int8_t oldconfig_bcc = config.forcebcc;
     if (oldconfig_bcc != 2) {
         config.forcebcc = 2;

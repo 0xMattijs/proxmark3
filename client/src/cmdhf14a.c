@@ -390,6 +390,10 @@ int hf14a_getconfig(hf14a_config_t *config) {
         PrintAndLogEx(WARNING, "command execution time out");
         return PM3_ETIMEOUT;
     }
+    if (resp.length != sizeof(hf14a_config_t)) {
+        PrintAndLogEx(FAILED, "invalid reply length %u, client and firmware versions differ?", resp.length);
+        return PM3_ESOFT;
+    }
     memcpy(config, resp.data.asBytes, sizeof(hf14a_config_t));
     return PM3_SUCCESS;
 }
@@ -489,7 +493,11 @@ static int CmdHf14AConfig(const char *Cmd) {
                   "hf 14a config --pla ecp.access.[tci]                         -> ECP Access (default TCI: ffff)\n"
                   "hf 14a config --pla ecp.transit.[tci/name]                   -> ECP Transit (emv/tfl/navigo or hex TCI)\n"
                   "hf 14a config --pla ecp.(vasorpay/vasandpay/vasonly/payonly) -> ECP VAS\n"
-                  "hf 14a config --pla ecp.gymkit                               -> ECP GymKit\n");
+                  "hf 14a config --pla ecp.gymkit                               -> ECP GymKit\n"
+                  "hf 14a config --uid 11223344                                 -> Select only the card with this UID (see `hf 14a enum`)\n"
+                  "hf 14a config --uid off                                      -> Select any card\n"
+                  "\n"
+                  "The target UID stays set until `--uid off`, `--std` or a restart. Magic gen1 and GDM wakeups ignore it.");
     void *argtable[] = {
         arg_param_begin,
         arg_str0(NULL, "atqa", "<std|force|skip>", "Configure ATQA<>anticollision behavior"),
@@ -499,13 +507,14 @@ static int CmdHf14AConfig(const char *Cmd) {
         arg_str0(NULL, "rats", "<std|force|skip>", "Configure RATS behavior"),
         arg_str0(NULL, "mag", "<on|off>", "Configure Apple MagSafe polling"),
         arg_str0(NULL, "pla", "<hex|off|ecp>", "Configure polling loop annotation"),
+        arg_str0(NULL, "uid", "<hex|off>", "Select only the card with this UID (4, 7 or 10 hex bytes)"),
         arg_lit0(NULL, "std", "Reset default configuration: follow all standard"),
         arg_lit0("v", "verbose", "verbose output"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
-    bool defaults = arg_get_lit(ctx, 8);
-    bool verbose = arg_get_lit(ctx, 9);
+    bool defaults = arg_get_lit(ctx, 9);
+    bool verbose = arg_get_lit(ctx, 10);
 
     int vlen = 0;
     char value[64];
@@ -641,6 +650,20 @@ static int CmdHf14AConfig(const char *Cmd) {
         }
     }
 
+    int uidlen = defaults ? 0 : -1;
+    uint8_t uid[10] = {0};
+    CLIParamStrToBuf(arg_get_str(ctx, 8), (uint8_t *)value, sizeof(value), &vlen);
+    if (vlen > 0) {
+        if (strcmp(value, "off") == 0) {
+            uidlen = 0;
+        } else if (param_gethex_to_eol(value, 0, uid, sizeof(uid), &uidlen) != 0 ||
+                   (uidlen != 4 && uidlen != 7 && uidlen != 10)) {
+            PrintAndLogEx(ERR, "uid argument must be 'off' or 4, 7 or 10 hex bytes");
+            CLIParserFree(ctx);
+            return PM3_EINVARG;
+        }
+    }
+
     CLIParserFree(ctx);
 
     // Handle empty command
@@ -660,10 +683,25 @@ static int CmdHf14AConfig(const char *Cmd) {
         .forcecl3 = cl3,
         .forcerats = rats,
         .magsafe = magsafe,
-        .polling_loop_annotation = pla
+        .polling_loop_annotation = pla,
+        .target_uidlen = uidlen
     };
+    memcpy(config.target_uid, uid, sizeof(config.target_uid));
 
-    return hf14a_setconfig(&config, verbose);
+    int res = hf14a_setconfig(&config, verbose);
+    if (res != PM3_SUCCESS || uidlen <= 0) {
+        return res;
+    }
+
+    // SET_CONFIG has no reply, make sure the target is in use
+    hf14a_config_t check;
+    res = hf14a_getconfig(&check);
+    if (res != PM3_SUCCESS || check.target_uidlen != uidlen || memcmp(check.target_uid, uid, uidlen) != 0) {
+        PrintAndLogEx(FAILED, "Target UID ( " _RED_("not set") " )");
+        return (res != PM3_SUCCESS) ? res : PM3_ESOFT;
+    }
+    PrintAndLogEx(SUCCESS, "Target UID... " _GREEN_("%s"), sprint_hex(uid, uidlen));
+    return PM3_SUCCESS;
 }
 
 static const char *get_uid_type(iso14a_card_select_t *card) {
@@ -923,6 +961,9 @@ static int CmdHF14AEnum(const char *Cmd) {
         iso14a_enum_card_t *c = &r->cards[i];
         PrintAndLogEx(SUCCESS, "  %u | UID " _GREEN_("%s") " | SAK " _GREEN_("%02X"),
                       i + 1, sprint_hex(c->uid, c->uidlen), c->sak);
+    }
+    if (r->count > 1) {
+        PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf 14a config --uid <hex>") "` to work with one of them");
     }
 
     if (r->flags & ISO14A_ENUM_TRUNCATED) {

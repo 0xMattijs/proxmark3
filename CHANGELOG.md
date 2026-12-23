@@ -5,6 +5,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 ## [unreleased][unreleased]
 - Changed `lf em` - all commands print the same `No tag found ( fail )` when no tag answers, em4x50/em4x70 firmware reports no tag (@iceman1001)
 - Changed `hf mf gdmsetcfg` - `--force` is now required to disable magic access, enable a UID personality etc (@0x6r1an0y)
+- Added `hf 14a config --uid` - select only the card with this UID when several are in the field (@0xMattijs)
 - Changed `hf mf csetblk` - accepts blocks 64-255 for 2K/4K magic cards (@0x6r1an0y)
 - Fixed `hf seos pacs`, `hf seos adf` - a data length past the decrypted answer was read anyway, now refused (@iceman1001)
 - Fixed `hf seos sim` - data over 77 bytes (101 with `--legacy`) never reached the reader, now up to 128 bytes do (@matrix)
