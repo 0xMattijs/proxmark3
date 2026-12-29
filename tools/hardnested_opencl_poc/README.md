@@ -61,8 +61,17 @@ directly.
 before building, so the shared body works on ICDs that do not resolve
 `#include` from a program-source string.
 
+On AMD GPUs through Mesa's rusticl, enable the driver explicitly:
+
+```
+RUSTICL_ENABLE=radeonsi ./hn_poc
+```
+
 Expected output ends with:
 
 ```
 RESULT: PASS
 ```
+
+Verified on an AMD Radeon 680M (gfx1035, rusticl / Mesa 25.2) and on pocl's CPU
+device; both produce identical survivor masks.
