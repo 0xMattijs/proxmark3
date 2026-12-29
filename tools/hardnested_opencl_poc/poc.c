@@ -656,6 +656,189 @@ static int bench_crack_lane32(cl_context ctx, cl_device_id dev) {
     return 0;
 }
 
+// Work-group size sweep on the lane32 kernel: same work, varying local size.
+static int bench_wg_sweep(cl_context ctx, cl_device_id dev) {
+    const cl_uint ng = BENCH_GROUPS * 2;
+    uint32_t *in = calloc((size_t)ng * 48, sizeof(uint32_t));
+    for (size_t i = 0; i < (size_t)ng * 48; i++) in[i] = rnd();
+    uint32_t bnonce[24], bpar[4];
+    for (int i = 0; i < 24; i++) bnonce[i] = rnd();
+    for (int i = 0; i < 4;  i++) bpar[i]   = rnd();
+    cl_int e;
+    cl_command_queue q = clCreateCommandQueue(ctx, dev, CL_QUEUE_PROFILING_ENABLE, &e); CK(e);
+    char *ksrc = load_kernel("hn_crack_lane32.cl");
+    cl_program prog = build(ctx, dev, ksrc);
+    cl_kernel k = clCreateKernel(prog, "hn_crack_lane32", &e); CK(e);
+    size_t kmax = 0;
+    clGetKernelWorkGroupInfo(k, dev, CL_KERNEL_WORK_GROUP_SIZE, sizeof(kmax), &kmax, NULL);
+    size_t in_sz = (size_t)ng * 48 * sizeof(uint32_t), out_sz = (size_t)ng * sizeof(uint32_t);
+    cl_mem b_in = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, in_sz, in, &e); CK(e);
+    cl_mem b_no = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bnonce), bnonce, &e); CK(e);
+    cl_mem b_pa = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bpar), bpar, &e); CK(e);
+    cl_mem b_rs = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_in));
+    CK(clSetKernelArg(k, 1, sizeof(cl_uint), &ng));
+    CK(clSetKernelArg(k, 2, sizeof(cl_mem), &b_no));
+    CK(clSetKernelArg(k, 3, sizeof(cl_mem), &b_pa));
+    CK(clSetKernelArg(k, 4, sizeof(cl_mem), &b_rs));
+    size_t gsz = ng;
+    double states = (double)ng * LANES32;
+    size_t locals[] = {0, 16, 32, 64, 128, 256};
+    printf("[wg] lane32 work-group sweep (kernel max WG = %zu), %.2fM states/launch:\n", kmax, states / 1e6);
+    for (unsigned li = 0; li < sizeof(locals)/sizeof(locals[0]); li++) {
+        size_t ls = locals[li];
+        if (ls != 0 && (ls > kmax || ng % ls != 0)) { printf("        local %4zu : skipped\n", ls); continue; }
+        const size_t *lp = ls ? &ls : NULL;
+        CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, lp, 0, NULL, NULL));  // warm-up
+        CK(clFinish(q));
+        cl_ulong dev_ns = 0;
+        for (int it = 0; it < BENCH_ITERS; it++) {
+            cl_event ev;
+            CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, lp, 0, NULL, &ev));
+            CK(clWaitForEvents(1, &ev));
+            cl_ulong t0, t1;
+            clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_START, sizeof(t0), &t0, NULL);
+            clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_END,   sizeof(t1), &t1, NULL);
+            dev_ns += (t1 - t0); clReleaseEvent(ev);
+        }
+        double dps = (dev_ns * 1e-9) / BENCH_ITERS;
+        if (ls == 0) printf("        local auto : %.3f ms, %.1f M states/s\n", dps * 1e3, states / dps / 1e6);
+        else         printf("        local %4zu : %.3f ms, %.1f M states/s\n", ls, dps * 1e3, states / dps / 1e6);
+    }
+    clReleaseMemObject(b_in); clReleaseMemObject(b_no); clReleaseMemObject(b_pa); clReleaseMemObject(b_rs);
+    clReleaseKernel(k); clReleaseProgram(prog); clReleaseCommandQueue(q);
+    free(in); free(ksrc);
+    return 0;
+}
+
+#define MN_NONCES 8          // nonces per state for the multi-nonce correctness test
+
+// Correctness: multi-nonce gauntlet - a state survives iff it passes every
+// nonce. Also checks early-abort on/off give identical masks.
+static int test_crack_multinonce(cl_context ctx, cl_device_id dev, cl_command_queue q) {
+    const cl_uint ng = GROUPS * 2;
+    unsigned nonce[MN_NONCES][24];
+    unsigned epar[MN_NONCES][4];
+    for (int t = 0; t < MN_NONCES; t++) {
+        for (int i = 0; i < 24; i++) nonce[t][i] = rnd() & 1u;
+        for (int i = 0; i < 4;  i++) epar[t][i] = 0;
+    }
+    uint32_t *in  = calloc((size_t)ng * 48, sizeof(uint32_t));
+    uint32_t *exp = calloc(ng, sizeof(uint32_t));
+    uint64_t plant = rnd() & ((1ull << 48) - 1);
+    unsigned pa[48];
+    for (int p = 0; p < 48; p++) pa[p] = (plant >> p) & 1u;
+    for (int t = 0; t < MN_NONCES; t++) gen_par(pa, nonce[t], epar[t]);  // planted state passes every nonce
+    for (cl_uint gg = 0; gg < ng; gg++)
+        for (int L = 0; L < LANES32; L++) {
+            uint64_t st = (gg == 0 && L == 0) ? plant : (rnd() & ((1ull << 48) - 1));
+            for (int p = 0; p < 48; p++) if ((st >> p) & 1) in[(size_t)p * ng + gg] |= (1u << L);
+            unsigned a[48];
+            for (int p = 0; p < 48; p++) a[p] = (st >> p) & 1u;
+            unsigned pass = 1;
+            for (int t = 0; t < MN_NONCES && pass; t++) pass = crack_ref(a, nonce[t], epar[t]);
+            if (pass) exp[gg] |= (1u << L);
+        }
+    uint32_t bnonce[MN_NONCES * 24], bpar[MN_NONCES * 4];
+    for (int t = 0; t < MN_NONCES; t++) {
+        for (int i = 0; i < 24; i++) bnonce[t * 24 + i] = nonce[t][i] ? ~0u : 0u;
+        for (int i = 0; i < 4;  i++) bpar[t * 4 + i]    = epar[t][i]  ? ~0u : 0u;
+    }
+    cl_int e;
+    char *ksrc = load_kernel("hn_crack_multinonce.cl");
+    cl_program prog = build(ctx, dev, ksrc);
+    cl_kernel k = clCreateKernel(prog, "hn_crack_multinonce", &e); CK(e);
+    size_t in_sz = (size_t)ng * 48 * sizeof(uint32_t), out_sz = (size_t)ng * sizeof(uint32_t);
+    cl_mem b_in = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, in_sz, in, &e); CK(e);
+    cl_mem b_no = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bnonce), bnonce, &e); CK(e);
+    cl_mem b_pa = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bpar), bpar, &e); CK(e);
+    cl_mem b_rs = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    cl_uint nn = MN_NONCES;
+    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_in));
+    CK(clSetKernelArg(k, 1, sizeof(cl_uint), &ng));
+    CK(clSetKernelArg(k, 2, sizeof(cl_uint), &nn));
+    CK(clSetKernelArg(k, 4, sizeof(cl_mem), &b_no));
+    CK(clSetKernelArg(k, 5, sizeof(cl_mem), &b_pa));
+    CK(clSetKernelArg(k, 6, sizeof(cl_mem), &b_rs));
+    size_t gsz = ng;
+    uint32_t *got0 = malloc(out_sz), *got1 = malloc(out_sz);
+    for (int early = 0; early <= 1; early++) {
+        cl_uint ea = early;
+        CK(clSetKernelArg(k, 3, sizeof(cl_uint), &ea));
+        CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, NULL));
+        CK(clFinish(q));
+        CK(clEnqueueReadBuffer(q, b_rs, CL_TRUE, 0, out_sz, early ? got1 : got0, 0, NULL, NULL));
+    }
+    long bad = 0, ea_diff = 0;
+    for (cl_uint gg = 0; gg < ng; gg++) {
+        if (got0[gg] != exp[gg]) { if (bad < 5) printf("  mn mismatch grp %u: got %08x exp %08x\n", gg, got0[gg], exp[gg]); bad++; }
+        if (got0[gg] != got1[gg]) ea_diff++;
+    }
+    int planted_ok = (got0[0] & 1u) && (exp[0] & 1u);
+    printf("[7] multi : %ld states x %d nonces, planted survivor %s, mask vs ref: %s, early-abort==full: %s (%ld mism, %ld ea-diff)\n",
+           (long)ng * LANES32, MN_NONCES, planted_ok ? "kept" : "LOST",
+           (bad || !planted_ok) ? "FAIL" : "PASS", ea_diff ? "FAIL" : "PASS", bad, ea_diff);
+    clReleaseMemObject(b_in); clReleaseMemObject(b_no); clReleaseMemObject(b_pa); clReleaseMemObject(b_rs);
+    clReleaseKernel(k); clReleaseProgram(prog);
+    free(in); free(exp); free(got0); free(got1); free(ksrc);
+    return bad != 0 || !planted_ok || ea_diff != 0;
+}
+
+#define BENCH_NONCES 32      // nonces per state in the multi-nonce bench
+
+static int bench_crack_multinonce(cl_context ctx, cl_device_id dev) {
+    const cl_uint ng = BENCH_GROUPS;   // fewer groups: each does BENCH_NONCES passes
+    uint32_t *in = calloc((size_t)ng * 48, sizeof(uint32_t));
+    for (size_t i = 0; i < (size_t)ng * 48; i++) in[i] = rnd();
+    uint32_t *bnonce = malloc(BENCH_NONCES * 24 * sizeof(uint32_t));
+    uint32_t *bpar   = malloc(BENCH_NONCES * 4  * sizeof(uint32_t));
+    for (size_t i = 0; i < BENCH_NONCES * 24; i++) bnonce[i] = rnd();
+    for (size_t i = 0; i < BENCH_NONCES * 4;  i++) bpar[i]   = rnd();
+    cl_int e;
+    cl_command_queue q = clCreateCommandQueue(ctx, dev, CL_QUEUE_PROFILING_ENABLE, &e); CK(e);
+    char *ksrc = load_kernel("hn_crack_multinonce.cl");
+    cl_program prog = build(ctx, dev, ksrc);
+    cl_kernel k = clCreateKernel(prog, "hn_crack_multinonce", &e); CK(e);
+    size_t in_sz = (size_t)ng * 48 * sizeof(uint32_t), out_sz = (size_t)ng * sizeof(uint32_t);
+    cl_mem b_in = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, in_sz, in, &e); CK(e);
+    cl_mem b_no = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, BENCH_NONCES * 24 * sizeof(uint32_t), bnonce, &e); CK(e);
+    cl_mem b_pa = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, BENCH_NONCES * 4 * sizeof(uint32_t), bpar, &e); CK(e);
+    cl_mem b_rs = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    cl_uint nn = BENCH_NONCES;
+    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_in));
+    CK(clSetKernelArg(k, 1, sizeof(cl_uint), &ng));
+    CK(clSetKernelArg(k, 2, sizeof(cl_uint), &nn));
+    CK(clSetKernelArg(k, 4, sizeof(cl_mem), &b_no));
+    CK(clSetKernelArg(k, 5, sizeof(cl_mem), &b_pa));
+    CK(clSetKernelArg(k, 6, sizeof(cl_mem), &b_rs));
+    size_t gsz = ng;
+    double states = (double)ng * LANES32;
+    printf("[bench] MULTINONCE kernel, %.2fM states x %d nonces/launch x %d launches\n", states / 1e6, BENCH_NONCES, BENCH_ITERS);
+    for (int early = 0; early <= 1; early++) {
+        cl_uint ea = early;
+        CK(clSetKernelArg(k, 3, sizeof(cl_uint), &ea));
+        CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, NULL));
+        CK(clFinish(q));
+        cl_ulong dev_ns = 0;
+        for (int it = 0; it < BENCH_ITERS; it++) {
+            cl_event ev;
+            CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, &ev));
+            CK(clWaitForEvents(1, &ev));
+            cl_ulong t0, t1;
+            clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_START, sizeof(t0), &t0, NULL);
+            clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_END,   sizeof(t1), &t1, NULL);
+            dev_ns += (t1 - t0); clReleaseEvent(ev);
+        }
+        double dps = (dev_ns * 1e-9) / BENCH_ITERS;
+        printf("        early-abort %s: %.3f ms/launch, %.1f M states/s (%.1f M state-nonce/s)\n",
+               early ? "ON " : "OFF", dps * 1e3, states / dps / 1e6, states * BENCH_NONCES / dps / 1e6);
+    }
+    clReleaseMemObject(b_in); clReleaseMemObject(b_no); clReleaseMemObject(b_pa); clReleaseMemObject(b_rs);
+    clReleaseKernel(k); clReleaseProgram(prog); clReleaseCommandQueue(q);
+    free(in); free(bnonce); free(bpar); free(ksrc);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     cl_platform_id plat; cl_device_id dev;
     cl_device_type dtype = pick_device(&plat, &dev);
@@ -671,10 +854,16 @@ int main(int argc, char **argv) {
     cl_context ctx = clCreateContext(NULL, 1, &dev, NULL, NULL, &e); CK(e);
     cl_command_queue cq = clCreateCommandQueue(ctx, dev, 0, &e); CK(e);
 
+    if (argc > 1 && strcmp(argv[1], "wg") == 0) {
+        int brc = bench_wg_sweep(ctx, dev);
+        clReleaseCommandQueue(cq); clReleaseContext(ctx);
+        return brc;
+    }
     if (argc > 1 && strcmp(argv[1], "bench") == 0) {
         int brc = bench_crack(ctx, dev);
         brc |= bench_crack_tuned(ctx, dev);
         brc |= bench_crack_lane32(ctx, dev);
+        brc |= bench_crack_multinonce(ctx, dev);
         clReleaseCommandQueue(cq); clReleaseContext(ctx);
         return brc;
     }
@@ -686,6 +875,7 @@ int main(int argc, char **argv) {
     rc |= test_crapto1(ctx, dev, cq);
     rc |= test_crack_tuned(ctx, dev, cq);
     rc |= test_crack_lane32(ctx, dev, cq);
+    rc |= test_crack_multinonce(ctx, dev, cq);
 
     clReleaseCommandQueue(cq); clReleaseContext(ctx);
     printf("%s\n", rc ? "RESULT: FAIL" : "RESULT: PASS");

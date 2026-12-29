@@ -83,8 +83,8 @@ device; both produce identical survivor masks.
 ## Benchmark
 
 `./hn_poc bench` times the un-tuned (`hn_crack`), tuned (`hn_crack_tuned`) and
-32-bit-lane (`hn_crack_lane32`) crack kernels on the selected device with OpenCL
-profiling, over ~4.19M states/launch. The tuned kernel adds coalesced input, a
+32-bit-lane (`hn_crack_lane32`) and multi-nonce (`hn_crack_multinonce`) crack
+kernels on the selected device with OpenCL profiling, over ~4.19M states/launch. The tuned kernel adds coalesced input, a
 fully unrolled loop, and bf_core's f20b subfunction cache. The lane32 kernel is
 the tuned kernel with 32-bit `uint` lanes (32 states/work-item) instead of
 64-bit `ulong` (64 states/work-item), launching twice the work-items.
@@ -120,5 +120,31 @@ Reading it honestly:
   wins; a discrete GPU is where the OpenCL path would pay off.
 - "states/s" counts candidate states fed through the 24-round parity loop.
 
-Not explored: work-group sizing, the multi-nonce common-bits reuse, and
-non-pocl/non-rusticl ICDs.
+### Multi-nonce gauntlet + early-abort
+
+The real crack tests each candidate state against *many* nonces and keeps it
+only if it passes every one. `hn_crack_multinonce.cl` models this, with
+bf_core's early-abort: once all 32 lanes of a work-item are eliminated, the
+remaining nonces are skipped. Survival drops ~1/8 per nonce (three parity
+bytes), so most work-items die after 2-3 nonces. At 32 nonces/state, one run:
+
+| Device                | early-abort off | early-abort on | speedup |
+|-----------------------|-----------------|----------------|---------|
+| Radeon 680M (rusticl) | ~35 M states/s  | ~260 M states/s| ~7.5x   |
+| pocl CPU              | ~48 M states/s  | ~175 M states/s| ~3.6x   |
+
+Early-abort is the dominant multi-nonce optimisation and is the structural win
+bf_core's common-bits reuse sits on top of. The common-bits reuse itself (skip
+recomputing low bits shared between consecutive sorted nonces) is **not**
+ported: it needs data-dependent loop bounds that defeat the full unroll the GPU
+benefits from, and with early-abort cutting executed nonces to ~2-3 its window
+shrinks to a few percent - likely a wash or a loss on this GPU.
+
+### Work-group size
+
+Sweeping the local work-group size on the lane32 kernel (`./hn_poc wg`): the
+driver's automatic choice (~727 M/s) is within ~5% of the best explicit size
+(256 -> ~764 M/s); only tiny sizes hurt (16 -> ~399, half-empty wavefronts). Not
+a meaningful lever here - left to the driver.
+
+Not explored: non-pocl/non-rusticl ICDs (NVIDIA/ROCm/Intel).
