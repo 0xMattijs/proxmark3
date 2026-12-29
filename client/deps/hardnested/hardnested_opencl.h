@@ -27,6 +27,13 @@
 // True if an OpenCL platform/device is present and the kernel built.
 bool hardnested_opencl_available(void);
 
+// Opt-in switch (set by the 'hf mf hardnested --gpu' flag). When off, or when no
+// device is available, the CPU backend is used.
+void hardnested_set_opencl(bool on);
+
+// True if the GPU backend was requested AND is usable.
+bool hardnested_opencl_enabled(void);
+
 // Same contract as crack_states_bitsliced(), but takes the full test nonces
 // (bf_test_nonce + parity) rather than only their 2nd byte. Returns the found
 // key, or (uint64_t)-1 if no key in this bucket. Sets *keys_found on success.

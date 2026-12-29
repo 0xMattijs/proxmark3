@@ -25,6 +25,8 @@
 #ifndef HARDNESTED_OPENCL
 
 bool hardnested_opencl_available(void) { return false; }
+void hardnested_set_opencl(bool on) { (void)on; }
+bool hardnested_opencl_enabled(void) { return false; }
 
 uint64_t crack_states_bitsliced_opencl(uint32_t cuid, const uint8_t *best_first_bytes, statelist_t *p,
                                        uint32_t *keys_found, uint64_t *num_keys_tested,
@@ -38,10 +40,11 @@ uint64_t crack_states_bitsliced_opencl(uint32_t cuid, const uint8_t *best_first_
 #else // HARDNESTED_OPENCL
 
 #include <stdio.h>
-#include "crapto1.h"            // struct Crypto1State, lfsr_rollback_byte, crypto1_get_lfsr
+#include "crapto1/crapto1.h"    // struct Crypto1State, lfsr_rollback_byte, crypto1_get_lfsr
 
 #define CL_TARGET_OPENCL_VERSION 120
 #include <CL/cl.h>
+#include <pthread.h>
 
 #define EVEN_STATE 0           // matches odd_even_t in hardnested_bf_core.c
 #define ODD_STATE 1
@@ -113,6 +116,11 @@ static const char *kernel_src =
 
 static bool ocl_init_done = false;
 static bool ocl_ok = false;
+static bool opencl_requested = false;
+static pthread_mutex_t ocl_lock = PTHREAD_MUTEX_INITIALIZER;   // one GPU, serialize bucket threads
+
+void hardnested_set_opencl(bool on) { opencl_requested = on; }
+bool hardnested_opencl_enabled(void) { return opencl_requested && hardnested_opencl_available(); }
 static cl_context ctx;
 static cl_command_queue queue;
 static cl_program program;
@@ -177,6 +185,7 @@ uint64_t crack_states_bitsliced_opencl(uint32_t cuid, const uint8_t *best_first_
                                        const uint8_t *bf_test_nonce_par, noncelist_t *nonces) {
     if (!hardnested_opencl_available()) return (uint64_t) - 1;
     if (nonces_to_bruteforce > MAX_NONCES) nonces_to_bruteforce = MAX_NONCES;
+    pthread_mutex_lock(&ocl_lock);
 
     const uint32_t len_even = p->len[EVEN_STATE];
     const uint32_t len_odd  = p->len[ODD_STATE];
@@ -254,6 +263,7 @@ uint64_t crack_states_bitsliced_opencl(uint32_t cuid, const uint8_t *best_first_
     clReleaseMemObject(b_even); clReleaseMemObject(b_no); clReleaseMemObject(b_pa);
     clReleaseMemObject(b_odd);  clReleaseMemObject(b_rs);
     free(enc_nonce); free(enc_par); free(even_packed); free(results);
+    pthread_mutex_unlock(&ocl_lock);
     return key;
 }
 
