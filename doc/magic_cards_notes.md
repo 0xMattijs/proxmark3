@@ -1159,7 +1159,7 @@ To enable an option, set it to 5A.
   | `00`   | Gen1a            | `40` (7 bit frame), then `43` | `--gen1a`   |
   | `85`   | GDM / alt / Gen4 | `20` (7 bit frame), then `23` | `--gdm`     |
 
-  Using the wrong style for a tag returns a `wupC1` / `wupGDM1` error - that means style mismatch, not a broken command.
+  Using the wrong style for a tag returns a `wupC1` / `wupGDM1` error - that means style mismatch, not a broken command. The `hf mf c*` commands only use the Gen1a style.
 
 * Block use of Key B if readable by ACL: Per the MF1ICS50 datasheet, if Key B is readable by the ACL, using it shall give a Cmd Error 04. This option controls whether it happens or not.
 * CUID mode:                             Allow direct write to block 0, instead of giving Cmd Error 04.
@@ -1209,9 +1209,17 @@ Sectors 2-15
 | `gdmsetblk` | Write a public block |
 | `gdmgethidblk` | Read hidden block |
 | `gdmsethidblk` | Write a hidden block |
+| `gdmload` | Load a 1K, 1K+, 2K or 4K dump from file or emulator memory, needs a gen1a/gdm wakeup |
 | `gdmsetuid` | Set 4-byte / 7-byte UID, or F3 perso (`--f3d`) |
 | `gdmwipe` | Wipe to a known clean 4-byte template (`-a` for 4K) |
 | `gdmsetsig` | Write EV1 signature (hidden blocks 5/6), enable sigsec, write default signature key sector |
+| `gdmgetsc` | Read one sector (0-15, 17), with `--2k` / `--4k` 0-31 / 0-39 |
+| `gdmview` | View card memory, 1K, 1K+, 2K or 4K |
+| `gdmsave` | Save card memory to a dump file (bin/json) or emulator memory, 1K, 1K+, 2K or 4K |
+
+`gdmview` and `gdmsave` read 1K+ (72 blocks) when `sigsec` is enabled in the config and the tag has hidden blocks, otherwise 1K. With `--2k` / `--4k` they read 128 / 256 blocks and no signature sector. Tested GDM tags have no sector 16, so blocks 64-67 are filled with MFC EV1 defaults. Sector 17 (blocks 68-71) is read from hidden blocks 4-7. `gdmsave` stores the UID the card selects with in block 0, which can differ from the block 0 on the card in 7-byte and F3 mode. The config block is not part of the dump. Magic Auth returns key A as 0 and can't read hidden blocks on tested tags, so `gdmsave` needs a magic wakeup there.
+
+`gdmload` reads back every block it writes, then switches the UID mode (4 or 7 byte, from block 0 of the dump) and enables or disables `sigsec`. It also turns shadow mode off and sets the config SAK to `08`, `18` for 4K, `19` for a MIFARE Classic 2K dump. Other config bytes are kept. GDM tags have no sector 16, so blocks 64-67 of a 1K+ dump are not written. Before a 2K or 4K load it checks that the card has that many blocks.
 
 ### libnfc commands
 

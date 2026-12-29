@@ -33,6 +33,7 @@
 #include "parseaic.h"
 #include "parseaime.h"
 #include "parsebanapass.h"
+#include "parsebangkokmrt.h"
 #include "parsebambu.h"
 #include "parsedisneyinfinity.h"
 #include "parseskylanders.h"
@@ -56,6 +57,7 @@
 #include "parsehotel.h"
 #include "parsehworld.h"
 #include "parsehi.h"
+#include "parseicash.h"
 #include "parseintercard.h"
 #include "parsekazan.h"
 #include "parsekyiv.h"
@@ -66,7 +68,16 @@
 #include "parsetouchngo.h"
 #include "parseyargor.h"
 #include "parseedy.h"
+#include "parsefcf.h"
+#include "parseunivcoop.h"
+#include "parsedocard.h"
+#include "parsejpbus.h"
 #include "parsekmt.h"
+#include "parsenanaco.h"
+#include "parsentasu.h"
+#include "parseokica.h"
+#include "parserapica.h"
+#include "parsewaon.h"
 #include "parselisboaviva.h"
 #include "parsemagnacarta.h"
 #include "parsemetromoney.h"
@@ -76,6 +87,7 @@
 #include "parsemobib.h"
 #include "parsemrtul.h"
 #include "parsemyki.h"
+#include "parsenatbieb.h"
 #include "parsenextfare.h"
 #include "parsenextfareul.h"
 #include "parsenol.h"
@@ -725,12 +737,14 @@ static const transit_mfc_parser_t mfc_parsers[] = {
     {"Aime", "SEGA arcade card", is_valid_aime_card, aime_parser_parse, aime_selftest, &aime_keyset, NULL},
     {"Andalucia", "Consorcio de Transportes, Andalucia, Spain", is_valid_andalucia_card, andalucia_parser_parse, andalucia_selftest, &andalucia_keyset, NULL},
     {"Banapass", "Bandai Namco arcade card", is_valid_banapass_card, banapass_parser_parse, banapass_selftest, &banapass_keyset, NULL},
+    {"Bangkok MRT", "Bangkok, Thailand", is_valid_bangkokmrt_card, bangkokmrt_parser_parse, bangkokmrt_selftest, &bangkokmrt_keyset, NULL},
     {"Bambu Lab", "Filament spool tag", is_valid_bambu_card, bambu_parser_parse, bambu_selftest, NULL, NULL},
     {"Bilhete Unico", "Sao Paulo, Brazil", is_valid_bilhete_card, bilhete_parser_parse, bilhete_selftest, NULL, NULL},
     {"Bip!", "Santiago, Chile", is_valid_bip_card, bip_parser_parse, bip_selftest, &bip_keyset, NULL},
     {"Bonobus", "Cadiz, Spain", is_valid_bonobus_card, bonobus_parser_parse, bonobus_selftest, &bonobus_keyset, NULL},
     {"Disney Infinity", "Toy figure", is_valid_disneyinfinity_card, disneyinfinity_parser_parse, disneyinfinity_selftest, NULL, NULL},
     {"CharlieCard", "MBTA, Boston", is_valid_charlie_card, charlie_parser_parse, charlie_selftest, &charlie_keyset, NULL},
+    {"Dutch library pass", "public libraries, Netherlands", is_valid_natbieb_card, natbieb_parser_parse, natbieb_selftest, &natbieb_keyset, NULL},
     {"EasyCard", "Taipei, Taiwan", is_valid_easycard_card, easycard_parser_parse, easycard_selftest, NULL, easycard_identify},
     {"ERG", "Christchurch Metrocard / Manly Fast Ferry", is_valid_erg_card, erg_parser_parse, erg_selftest, NULL, erg_identify},
     {"Gautrain", "Gauteng, South Africa", is_valid_gautrain_card, gautrain_parser_parse, gautrain_selftest, NULL, gautrain_identify},
@@ -791,6 +805,7 @@ static const transit_mfdes_file_t hsl_summary[] = {
     {HSL_AID_WALTTI, HSL_FID_INFO}, {HSL_AID_WALTTI, HSL_FID_PURSE},
 };
 static const transit_mfdes_file_t intercard_summary[] = { {INTERCARD_AID, INTERCARD_FID_BALANCE} };
+static const transit_mfdes_file_t icash_summary[] = { {ICASH_AID, ICASH_FID_NUMBER}, {ICASH_AID, ICASH_FID_BALANCE} };
 
 static const transit_mfdes_parser_t mfdes_parsers[] = {
     {"Clipper", "San Francisco Bay Area", TRANSIT_HINT_MFDES, is_valid_clipper_card, clipper_parser_parse, clipper_selftest, clipper_identify, clipper_summary, ARRAYLEN(clipper_summary)},
@@ -798,6 +813,7 @@ static const transit_mfdes_parser_t mfdes_parsers[] = {
     // everything decoded is in file 00, which info already reads
     {"HOLO", "Honolulu, Hawaii", TRANSIT_HINT_MFDES_INFO, is_valid_holo_card, holo_parser_parse, holo_selftest, holo_identify, holo_summary, ARRAYLEN(holo_summary)},
     {"HSL", "Helsinki / Waltti, Finland", TRANSIT_HINT_MFDES, is_valid_hsl_card, hsl_parser_parse, hsl_selftest, hsl_identify, hsl_summary, ARRAYLEN(hsl_summary)},
+    {"iCash 2.0", "Taiwan", TRANSIT_HINT_MFDES, is_valid_icash_card, icash_parser_parse, icash_selftest, icash_identify, icash_summary, ARRAYLEN(icash_summary)},
     {"Intercard", "Germany / Switzerland", TRANSIT_HINT_MFDES, is_valid_intercard_card, intercard_parser_parse, intercard_selftest, intercard_identify, intercard_summary, ARRAYLEN(intercard_summary)},
     {"ITSO", "United Kingdom", TRANSIT_HINT_MFDES, is_valid_itso_card, itso_parser_parse, itso_selftest, itso_identify, itso_summary, ARRAYLEN(itso_summary)},
     {"Leap", "Dublin, Ireland", TRANSIT_HINT_MFDES, is_valid_leap_card, leap_parser_parse, leap_selftest, leap_identify, NULL, 0},
@@ -837,11 +853,20 @@ static const transit_st25tb_parser_t st25tb_parsers[] = {
 
 static const transit_felica_parser_t felica_parsers[] = {
     {"Japan IC", "Suica / PASMO / ICOCA ..., Japan", is_valid_suica_card, suica_parser_parse, suica_selftest, suica_identify},
+    {"Japan regional bus", "RYUTO / NorucA / NicoPa / emica / CI-CA, Japan", is_valid_jpbus_card, jpbus_parser_parse, jpbus_selftest, jpbus_identify},
     {"Octopus", "Hong Kong", is_valid_octopus_card, octopus_parser_parse, octopus_selftest, octopus_identify},
     {"Shenzhen Tong", "Shenzhen, China", NULL, NULL, NULL, szt_identify},
     {"Kartu Multi Trip", "KRL Commuterline, Jakarta", is_valid_kmt_card, kmt_parser_parse, kmt_selftest, kmt_identify},
+    {"nanaco", "Seven & i e-money, Japan", is_valid_nanaco_card, nanaco_parser_parse, nanaco_selftest, nanaco_identify},
+    {"WAON", "AEON e-money, Japan", is_valid_waon_card, waon_parser_parse, waon_selftest, waon_identify},
+    {"N+ Card", "Nagasaki, Japan", is_valid_ntasu_card, ntasu_parser_parse, ntasu_selftest, ntasu_identify},
+    {"Rapica", "Kagoshima, Japan", is_valid_rapica_card, rapica_parser_parse, rapica_selftest, rapica_identify},
+    {"DO! card", "Asahikawa, Japan", is_valid_docard_card, docard_parser_parse, docard_selftest, docard_identify},
+    {"OKICA", "Okinawa, Japan", is_valid_okica_card, okica_parser_parse, okica_selftest, okica_identify},
     {"Edy", "Japan", is_valid_edy_card, edy_parser_parse, edy_selftest, edy_identify},
     {"Amusement IC", "Arcade card, Japan", is_valid_aic_card, aic_parser_parse, aic_selftest, aic_identify},
+    {"FCF Campus Card", "University student ID, Japan", is_valid_fcf_card, fcf_parser_parse, fcf_selftest, fcf_identify},
+    {"University CO-OP", "Campus e-money, Japan", is_valid_univcoop_card, univcoop_parser_parse, univcoop_selftest, univcoop_identify},
     {NULL, NULL, NULL, NULL, NULL, NULL}
 };
 

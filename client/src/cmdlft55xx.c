@@ -375,6 +375,7 @@ static int CmdT55xxCloneHelp(const char *Cmd) {
     CLIExecWithReturn(ctx, Cmd, argtable, true);
     CLIParserFree(ctx);
     PrintAndLogEx(NORMAL, "For cloning specific techs on T55xx tags, see commands available in corresponding LF sub-menus, e.g.:");
+    PrintAndLogEx(NORMAL, _GREEN_("lf avid clone"));
     PrintAndLogEx(NORMAL, _GREEN_("lf awid clone"));
     PrintAndLogEx(NORMAL, _GREEN_("lf destron clone"));
     PrintAndLogEx(NORMAL, _GREEN_("lf em 410x clone"));
@@ -747,10 +748,10 @@ int t55xxWrite(uint8_t block, bool page1, bool usepwd, bool testMode, uint32_t p
     }
 
     uint8_t flags;
-    flags  = (usepwd)   ? 0x1 : 0;
-    flags |= (page1)    ? 0x2 : 0;
-    flags |= (testMode) ? 0x4 : 0;
-    flags |= (downlink_mode << 3);
+    flags  = (usepwd)   ? T55XX_FLAG_PWD : 0;
+    flags |= (page1)    ? T55XX_FLAG_PAGE1 : 0;
+    flags |= (testMode) ? T55XX_FLAG_TESTMODE : 0;
+    flags |= (downlink_mode << T55XX_FLAG_DLMODE_SHIFT);
 
     /*
         OLD style
@@ -1733,7 +1734,7 @@ static int CmdT55xxWakeUp(const char *Cmd) {
     t55xx_wakeup_t payload;
 
     payload.password = password;
-    payload.flags = (downlink_mode << 3);
+    payload.flags = (downlink_mode << T55XX_FLAG_DLMODE_SHIFT);
 
     clearCommandBuffer();
     SendCommandNG(CMD_LF_T55XX_WAKEUP, (uint8_t *)&payload, sizeof(payload));
@@ -2718,6 +2719,35 @@ static void t55xx_nrz_sweep(t55xx_conf_block_t *tests, uint8_t *hits, uint8_t do
     }
 }
 
+// Most tags have master key 0, or 6 or 9 for extended mode.  Any other key counts as rare.
+static bool block0_has_rare_key(uint32_t word) {
+    const uint8_t key = (word >> 28) & 0x0F;
+    return (key != 0x0 && key != 0x6 && key != 0x9);
+}
+
+// Detect tries one capture inverted and as PSK2 too, and such a try can find a word with a rare key.  If another
+// try found a Q5, or a T5577 with key 0, 6 or 9, this drops the rare key hits, except one equal to wanted_conf.
+static uint8_t t55xx_drop_rare_key_hits(t55xx_conf_block_t *tests, uint8_t hits, uint32_t wanted_conf) {
+
+    bool ordinary = false;
+    for (uint8_t i = 0; i < hits; i++) {
+        ordinary |= (tests[i].Q5 || block0_has_rare_key(tests[i].block0) == false);
+    }
+
+    if (ordinary == false) {
+        return hits;
+    }
+
+    uint8_t kept = 0;
+    for (uint8_t i = 0; i < hits; i++) {
+        const bool wanted = (wanted_conf > 0 && tests[i].block0 == wanted_conf);
+        if (tests[i].Q5 || wanted || block0_has_rare_key(tests[i].block0) == false) {
+            tests[kept++] = tests[i];
+        }
+    }
+    return kept;
+}
+
 bool t55xxTryDetectModulationEx(uint8_t downlink_mode, bool print_config, uint32_t wanted_conf, uint64_t pwd) {
 
     // A hit replaces config.pwd, so the safety check skip could apply to a password lf t55xx detect never confirmed.
@@ -2927,6 +2957,8 @@ bool t55xxTryDetectModulationEx(uint8_t downlink_mode, bool print_config, uint32
     for (int i = 0; i < hits; i++) {
         t55xx_hit_block0_biphase(&tests[i]);
     }
+
+    hits = t55xx_drop_rare_key_hits(tests, hits, wanted_conf);
 
     if (hits == 1) {
         config.modulation = tests[0].modulation;
@@ -3463,10 +3495,7 @@ static bool t55xx_block0_plausible(uint32_t block0, uint8_t mode, uint8_t clk, i
         return false;
     }
 
-    // The master key is 0, or 6 or 9 to select extended mode
-    if (safer != 0x0 && safer != 0x6 && safer != 0x9) {
-        return false;
-    }
+    // Any master key is valid. Keys 6 and 9 allow extended mode, and every other key selects basic mode.
 
     int bitRate      = (block0 >> 18) & 0x3F;   //bit rate (includes extended mode part of rate)
     uint8_t extend   = (block0 >> 17) & 0x01;   //bit 15 extended mode
@@ -3616,9 +3645,31 @@ static bool t55xx_resolve_block0_rotation(uint8_t nblk) {
     return true;
 }
 
+// Words from a regular read's data blocks can pass every other check.  A word with a rare key therefore needs a copy
+// 32 bits before or after it, or 33 to 36 bits away if its ST bit is set.
+static bool block0_rare_key_repeats(const t55_windows_t *w, uint16_t idx) {
+
+    const uint32_t word = w->val[idx];
+
+    if (w->stride[idx]) {
+        return true;
+    }
+
+    // in a short capture the first copy the scan reaches may have its partner only behind it
+    if (idx >= 32 && w->val[idx - 32] == word) {
+        return true;
+    }
+
+    if ((word & T55x7_ST_TERMINATOR) == 0) {
+        return false;
+    }
+
+    return (block0_st_copy((uint8_t)idx, 1) == 1 || block0_st_copy((uint8_t)idx, -1) == 1);
+}
+
 static bool test_scan(uint8_t mode, uint8_t *offset, int *fndBitRate, uint8_t clk,
                       uint16_t start, uint16_t end, const t55_windows_t *w,
-                      uint16_t need, bool need_stride) {
+                      uint16_t need, bool need_stride, bool rare_key) {
 
     for (uint16_t idx = start; idx <= end; idx++) {
 
@@ -3629,6 +3680,14 @@ static bool test_scan(uint8_t mode, uint8_t *offset, int *fndBitRate, uint8_t cl
         }
 
         if (w->count[idx] < need || (need_stride && w->stride[idx] == false)) {
+            continue;
+        }
+
+        if (block0_has_rare_key(w->val[idx]) != rare_key) {
+            continue;
+        }
+
+        if (rare_key && block0_rare_key_repeats(w, idx) == false) {
             continue;
         }
 
@@ -3706,7 +3765,7 @@ bool test(uint8_t mode, uint8_t *offset, int *fndBitRate, uint8_t clk, bool *Q5)
     const bool stride_pass[2] = { true, false };
 
     for (uint8_t r = 0; r < 2; r++) {
-        if (test_scan(mode, offset, fndBitRate, clk, start, limit, &w, need, stride_pass[r])) {
+        if (test_scan(mode, offset, fndBitRate, clk, start, limit, &w, need, stride_pass[r], false)) {
 
             // basic mode keeps bits 24, 30 and 31 at 0 (ATA5577C Figure 4-2). A reading that sets one
             // is a rotation of a Q5 block 0 when one fits the same stream
@@ -3736,6 +3795,14 @@ bool test(uint8_t mode, uint8_t *offset, int *fndBitRate, uint8_t clk, bool *Q5)
     if (testQ5(mode, offset, fndBitRate, clk)) {
         *Q5 = true;
         return true;
+    }
+
+    // Last, because a rotation of a block 0 with key 0, 6 or 9, or of a Q5 block 0, can read as one with a rare key
+    for (uint8_t r = 0; r < 2; r++) {
+        if (test_scan(mode, offset, fndBitRate, clk, start, limit, &w, need, stride_pass[r], true)) {
+            *Q5 = false;
+            return true;
+        }
     }
     return false;
 }
@@ -5376,12 +5443,11 @@ static int CmdResetRead(const char *Cmd) {
                   "lf t55xx resetread"
                  );
 
-    // 1 (help) + 0(one user specified params) + (5 T55XX_DLMODE_SINGLE)
-    void *argtable[2 + 5] = {
+    // 1 (help) + (5 T55XX_DLMODE_SINGLE)
+    void *argtable[1 + 5] = {
         arg_param_begin,
-        arg_lit0("1", NULL, "extract using data from graphbuffer"),
     };
-    uint8_t idx = 2;
+    uint8_t idx = 1;
     arg_add_t55xx_downloadlink(argtable, &idx, T55XX_DLMODE_SINGLE, config.downlink_mode);
     CLIExecWithReturn(ctx, Cmd, argtable, true);
 
@@ -5406,7 +5472,7 @@ static int CmdResetRead(const char *Cmd) {
     else if (r3)
         downlink_mode = ref1of4;
 
-    uint8_t flags = downlink_mode << 3;
+    uint8_t flags = downlink_mode << T55XX_FLAG_DLMODE_SHIFT;
 
     PrintAndLogEx(INFO, "Sending reset command...");
 
@@ -5506,7 +5572,26 @@ static int CmdT55xxWipe(const char *Cmd) {
     }
 
     bool Q5 = arg_get_lit(ctx, 3);
+    bool r0 = arg_get_lit(ctx, 4);
+    bool r1 = arg_get_lit(ctx, 5);
+    bool r2 = arg_get_lit(ctx, 6);
+    bool r3 = arg_get_lit(ctx, 7);
     CLIParserFree(ctx);
+
+    if ((r0 + r1 + r2 + r3) > 1) {
+        PrintAndLogEx(FAILED, "Error multiple downlink encoding");
+        return PM3_EINVARG;
+    }
+
+    uint8_t downlink_mode = config.downlink_mode;
+    if (r0)
+        downlink_mode = refFixedBit;
+    else if (r1)
+        downlink_mode = refLongLeading;
+    else if (r2)
+        downlink_mode = refLeading0;
+    else if (r3)
+        downlink_mode = ref1of4;
 
     PrintAndLogEx(INFO, "Target " _YELLOW_("%s")" tag", (Q5) ? "Q5/T5555" : "T55x7");
 
@@ -5537,14 +5622,14 @@ static int CmdT55xxWipe(const char *Cmd) {
     if (usepwd) {
         snprintf(pwcmd + strlen(wcmd), sizeof(wcmd) - strlen(wcmd), "-p %08x ", password);
     }
-    snprintf(pwcmd + strlen(wcmd), sizeof(wcmd) - strlen(wcmd), "-d %08X", block0);
+    snprintf(pwcmd + strlen(wcmd), sizeof(wcmd) - strlen(wcmd), "-d %08X --r%u", block0, downlink_mode);
 
     if (CmdT55xxWriteBlock(pwcmd) != PM3_SUCCESS)
         PrintAndLogEx(WARNING, "Warning: error writing blk 0");
 
     for (uint8_t blk = 1; blk < 8; blk++) {
 
-        snprintf(pwcmd, sizeof(wcmd), "-b %d -d 00000000", blk);
+        snprintf(pwcmd, sizeof(wcmd), "-b %d -d 00000000 --r%u", blk, downlink_mode);
 
         if (CmdT55xxWriteBlock(pwcmd) != PM3_SUCCESS)
             PrintAndLogEx(WARNING, "Warning: error writing blk %d", blk);
@@ -5553,8 +5638,8 @@ static int CmdT55xxWipe(const char *Cmd) {
     }
 
     // Check and rest t55xx downlink mode.
-    if (config.downlink_mode != T55XX_DLMODE_FIXED) { // Detect found a different mode so card must support
-        snprintf(pwcmd, sizeof(wcmd), "-b 3 --pg1 -d 00000000");
+    if (downlink_mode != T55XX_DLMODE_FIXED) { // Detect found a different mode so card must support
+        snprintf(pwcmd, sizeof(wcmd), "-b 3 --pg1 -d 00000000 --r%u", downlink_mode);
         if (CmdT55xxWriteBlock(pwcmd) != PM3_SUCCESS) {
             PrintAndLogEx(WARNING, "Warning: failed writing block 3 page 1 (config)");
         }
@@ -5966,7 +6051,7 @@ static int CmdT55xxChkPwds(const char *Cmd) {
     bool found = false;
 
     uint64_t t1 = msclock();
-    uint8_t flags = downlink_mode << 3;
+    uint8_t flags = downlink_mode << T55XX_FLAG_DLMODE_SHIFT;
 
     if (from_flash) {
         use_pwd_file = false; // turn of local password file since we are checking from flash.
@@ -7338,19 +7423,23 @@ static int CmdT55xxView(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "lf t55xx view",
                   "Print a T55xx dump file (bin/eml/json)\n",
-                  "lf t55xx view -f lf-t55xx-00000000-11111111-22222222-33333333-dump.bin"
+                  "lf t55xx view -f lf-t55xx-00000000-11111111-22222222-33333333-dump.bin\n"
+                  "lf t55xx view -f lf-t55xx-00000000-11111111-22222222-33333333-dump.bin -v\n"
+                  "lf t55xx view -f lf-t55xx-6001805A-11111111-22222222-33333333-dump.bin -v --q5"
                  );
     void *argtable[] = {
         arg_param_begin,
         arg_str1("f", "file", "<fn>", "Specify a filename for dump file"),
-        arg_lit0("v", "verbose", "verbose output"),
+        arg_lit0("v", "verbose", "verbose output, decode the configuration block"),
+        arg_lit0(NULL, "q5", "with -v, decode block 0 as T5555/Q5 config"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
     int fnlen = 0;
     char filename[FILE_PATH_SIZE];
     CLIParamStrToBuf(arg_get_str(ctx, 1), (uint8_t *)filename, FILE_PATH_SIZE, &fnlen);
-    // bool verbose = arg_get_lit(ctx, 2);
+    bool verbose = arg_get_lit(ctx, 2);
+    bool q5 = arg_get_lit(ctx, 3);
     CLIParserFree(ctx);
 
     if (fnlen == 0) {
@@ -7397,6 +7486,13 @@ static int CmdT55xxView(const char *Cmd) {
         pd++;
     }
     PrintAndLogEx(NORMAL, "");
+
+    if (verbose) {
+        char cmd[32] = {0};
+        snprintf(cmd, sizeof(cmd), "-c %08X%s", MemBeToUint4byte((const uint8_t *)dump), (q5) ? " --q5" : "");
+        CmdT55xxInfo(cmd);
+    }
+
     free(dump);
     return PM3_SUCCESS;
 }

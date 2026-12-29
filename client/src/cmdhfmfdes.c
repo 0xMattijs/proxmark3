@@ -894,6 +894,23 @@ static int CmdHF14ADesDefault(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+// DESFire EV3 software 3.0, not from a public spec
+static const char *getFactoryStr(const mfdes_info_res_t *info, nxp_cardtype_t cardtype) {
+    if (cardtype != DESFIRE_EV3 || info->versionHW[1] != 0x01 || info->versionSW[3] != 0x03 || info->versionSW[4] != 0x00) {
+        return "";
+    }
+
+    uint8_t fabkey = ((info->details[11] & 0x0F) << 1) | (info->details[12] >> 7);
+    switch (fabkey) {
+        case 0x00:
+            return ", GlobalFoundries Fab 7, Singapore";
+        case 0x01:
+            return ", GlobalFoundries Fab 1, Dresden";
+        default:
+            return "";
+    }
+}
+
 static bool DesfirePrintVersionInfo(const mfdes_info_res_t *info, nxp_cardtype_t *cardtype) {
     if (info == NULL) {
         return false;
@@ -929,8 +946,8 @@ static bool DesfirePrintVersionInfo(const mfdes_info_res_t *info, nxp_cardtype_t
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "---------------------------------- " _CYAN_("Tag Information") " ----------------------------------");
     PrintAndLogEx(SUCCESS, "              UID: " _GREEN_("%s"), sprint_hex(info->uid, info->uidlen));
-    PrintAndLogEx(SUCCESS, "     Batch number: " _GREEN_("%s"), sprint_hex(info->details + 7, 5));
-    PrintAndLogEx(SUCCESS, "  Production date: week " _GREEN_("%02x") " / " _GREEN_("20%02x"), info->details[12], info->details[13]);
+    PrintAndLogEx(SUCCESS, "     Batch number: " _GREEN_("%s"), mifare_prime_get_batch_str(info->details + 7));
+    PrintAndLogEx(SUCCESS, "  Production date: week " _GREEN_("%02x") " / " _GREEN_("20%02x") "%s", info->details[12] & 0x7F, info->details[13], getFactoryStr(info, local_cardtype)); // bit 7 is FabKey
 
     if (prodtype != DESFIRE_UNKNOWN_PROD) {
         PrintAndLogEx(SUCCESS, "     Product type: %s", getProductTypeStr(info->versionHW));
@@ -963,33 +980,50 @@ static bool DesfirePrintVersionInfo(const mfdes_info_res_t *info, nxp_cardtype_t
     uint8_t major = info->versionSW[3];
     uint8_t minor = info->versionSW[4];
 
-    if (major == 0 && minor == 2)
-        PrintAndLogEx(INFO, "\t0.2 - DESFire Light, Originality check, ");
-
-    if (major == 0 && minor == 4)
-        PrintAndLogEx(INFO, "\t0.4 - DESFire MF3ICD40, No support for APDU (only native commands)");
-    if (major == 0 && minor == 5)
-        PrintAndLogEx(INFO, "\t0.5 - DESFire MF3ICD40, Support for wrapping commands inside ISO 7816 style APDUs");
-    if (major == 0 && minor == 6)
-        PrintAndLogEx(INFO, "\t0.6 - DESFire MF3ICD40, Add ISO/IEC 7816 command set compatibility");
-
-    if (major == 1 && minor == 0)
-        PrintAndLogEx(INFO, "\t1.0 - DESFire Ev1 MF3ICDQ1/MF3ICDHQ1, EAL4+");
-    if (major == 1 && minor == 3)
-        PrintAndLogEx(INFO, "\t1.3 - DESFire Ev1 MF3ICD21/41/81, Support extended APDU commands, EAL4+");
-    if (major == 1 && minor == 4)
-        PrintAndLogEx(INFO, "\t1.4 - DESFire Ev1 MF3ICD21/41/81, EAL4+");
-
-    if (major == 2 && minor == 0)
-        PrintAndLogEx(INFO, "\t2.0 - DESFire Ev2, Originality check, proximity check, EAL5");
-    if (major == 2 && minor == 2)
-        PrintAndLogEx(INFO, "\t2.2 - DESFire Ev2 XL, Originality check, proximity check, EAL5");
-
-    if (major == 3 && minor == 0)
-        PrintAndLogEx(INFO, "\t3.0 - DESFire Ev3, Originality check, proximity check, badass EAL6");
-
-    if (major == 0xA0 && minor == 0)
-        PrintAndLogEx(INFO, "\tx.x - DUOX, Originality check, proximity check, EAL6++");
+    switch (major << 8 | minor) {
+        case 0x0002:
+            PrintAndLogEx(INFO, "\t0.2 - DESFire Light, Originality check, ");
+            break;
+        case 0x0004:
+            PrintAndLogEx(INFO, "\t0.4 - DESFire MF3ICD40, No support for APDU (only native commands)");
+            break;
+        case 0x0005:
+            PrintAndLogEx(INFO, "\t0.5 - DESFire MF3ICD40, Support for wrapping commands inside ISO 7816 style APDUs");
+            break;
+        case 0x0006:
+            PrintAndLogEx(INFO, "\t0.6 - DESFire MF3ICD40, Add ISO/IEC 7816 command set compatibility");
+            break;
+        case 0x0100:
+            PrintAndLogEx(INFO, "\t1.0 - DESFire Ev1 MF3ICDQ1/MF3ICDHQ1, EAL4+");
+            break;
+        case 0x0103:
+            PrintAndLogEx(INFO, "\t1.3 - DESFire Ev1 MF3ICD21/41/81, Support extended APDU commands, EAL4+");
+            break;
+        case 0x0104:
+            PrintAndLogEx(INFO, "\t1.4 - DESFire Ev1 MF3ICD21/41/81, EAL4+");
+            break;
+        case 0x0200:
+            PrintAndLogEx(INFO, "\t2.0 - DESFire Ev2, Originality check, proximity check, EAL5");
+            break;
+        case 0x0201:
+            PrintAndLogEx(INFO, "\t2.1 - DESFire Ev2, Originality check, proximity check, EAL5");
+            break;
+        case 0x0202:
+            PrintAndLogEx(INFO, "\t2.2 - DESFire Ev2 XL, Originality check, proximity check, EAL5");
+            break;
+        case 0x0300:
+            PrintAndLogEx(INFO, "\t3.0 - DESFire Ev3, Originality check, proximity check, badass EAL6");
+            break;
+        case 0x03FE:
+            PrintAndLogEx(INFO, "\t3.254 - DESFire Ev3 sample, Originality check");
+            break;
+        case 0xA000:
+            PrintAndLogEx(INFO, "\tx.x - DUOX, Originality check, proximity check, EAL6++");
+            break;
+        default:
+            PrintAndLogEx(WARNING, "\t%u.%u - software version not in our list. Report to Iceman!", major, minor);
+            break;
+    }
 
     return true;
 }
@@ -1142,10 +1176,7 @@ static int CmdHF14ADesInfo(const char *Cmd) {
 
     uint8_t aidbuf[250] = {0};
     size_t aidbuflen = 0;
-    res = DesfireGetAIDList(&dctx, aidbuf, &aidbuflen);
-    if (res == PM3_SUCCESS) {
-        PICCInfo.appCount = aidbuflen / 3;
-    }
+    DesfireReadAIDList(&dctx, &PICCInfo, aidbuf, &aidbuflen);
 
     if (aidbuflen > 2) {
 
@@ -2797,16 +2828,31 @@ static int CmdHF14aDesMAD(const char *Cmd) {
     AppListS AppList = {{0}};
     DesfireFillAppList(&dctx, &PICCInfo, AppList, false, false, false); // no deep scan, no scan files
 
-    PrintAndLogEx(SUCCESS, "# Applications.... " _GREEN_("%zu"), PICCInfo.appCount);
+    if (PICCInfo.appListRead) {
+        PrintAndLogEx(SUCCESS, "# Applications.... " _GREEN_("%zu"), PICCInfo.appCount);
+    } else {
+        PrintAndLogEx(SUCCESS, "# Applications.... " _YELLOW_("n/a"));
+    }
+
     if (PICCInfo.freemem == 0xffffffff) {
         PrintAndLogEx(SUCCESS, "Free memory...... " _YELLOW_("n/a"));
     } else {
         PrintAndLogEx(SUCCESS, "Free memory...... " _GREEN_("%d") " bytes", PICCInfo.freemem);
     }
 
-    if ((PICCInfo.keySettings & (1 << 1)) == 0) {
+    bool need_cmk = (PICCInfo.keySettingsRead && (PICCInfo.keySettings & (1 << 1)) == 0);
+    if (need_cmk) {
         PrintAndLogEx(WARNING, "Directory list access with CMK... ( " _RED_("Enabled") " )");
+    }
+
+    if (need_cmk || PICCInfo.appListStatus == MFDES_E_AUTHENTICATION_ERROR) {
         PrintAndLogEx(HINT, "Hint: Try to read MAD with Card Master Key (CMK)");
+    }
+
+    if (PICCInfo.appListRead == false) {
+        PrintAndLogEx(WARNING, "Can't get list of applications on tag, MAD not read");
+        DropField();
+        return PM3_ESOFT;
     }
 
     PrintAndLogEx(SUCCESS, "----------------------------------------- " _CYAN_("MAD") " ------------------------------------------");
@@ -6822,7 +6868,7 @@ static int CmdHF14ADesDeleteFile(const char *Cmd) {
 // option bit makes GetValue free whatever the rights say.
 // Measured on DESFire EV2 hw, `ev1` and `ev2` secure channels.
 static DesfireCommunicationMode DesfireValueOpCommMode(DesfireContext_t *dctx, const FileSettings_t *fsettings, uint8_t vop) {
-    if (vop == MFDES_GET_VALUE && (fsettings->limitedCredit & 0x02) != 0)
+    if (vop == MFDES_GET_VALUE && (fsettings->limitedCredit & MFDES_VALUE_OPT_FREE_GETVALUE) != 0)
         return DCMPlain;
 
     if (vop == MFDES_CREDIT) {
@@ -8468,7 +8514,11 @@ static int CmdHF14ADesWriteData(const char *Cmd) {
         if (verbose) {
             if (readeridpushed)
                 PrintAndLogEx(INFO, "TMC and TMV[%zu]: %s", resplen, sprint_hex(resp, resplen));
-            PrintAndLogEx(INFO, "Commit ( " _GREEN_("ok") " )");
+
+            if (dctx.lastRespCode == MFDES_S_NO_CHANGES)
+                PrintAndLogEx(INFO, "Commit ( " _YELLOW_("nothing to commit") " )");
+            else
+                PrintAndLogEx(INFO, "Commit ( " _GREEN_("ok") " )");
         }
 
         if (resplen == 4 + 8) {
@@ -9214,6 +9264,15 @@ static int CmdHF14ADesDump(const char *Cmd) {
     AppListS AppList = {{0}};
     DesfireFillAppList(&dctx, &PICCInfo, AppList, false, false, true);
 
+    // no answer, don't save it as an empty card
+    if (PICCInfo.appListRead == false && PICCInfo.appListRefused == false) {
+        PrintAndLogEx(ERR, "Lost the card while reading the application list, nothing saved");
+        DropField();
+        free(keyfile);
+        free(dump);
+        return PM3_ECARDEXCHANGE;
+    }
+
     // DesfireFillPICCInfo() reports a refused GetFreeMem as 0xffffffff
     dump->freemem_ok = (PICCInfo.freemem != 0xffffffff);
     if (dump->freemem_ok) {
@@ -9223,11 +9282,12 @@ static int CmdHF14ADesDump(const char *Cmd) {
     dump->picc.keysettings = PICCInfo.keySettings;
     dump->picc.numkeysraw = PICCInfo.numKeysRaw;
     dump->picc.numkeys = PICCInfo.numberOfKeys;
-    dump->picc.settings_ok = true;
+    dump->picc.settings_ok = PICCInfo.keySettingsRead;
+    dump->applist_refused = PICCInfo.appListRefused;
 
     // the PICC only hands out the version of key 0
     dump->picc.keys.version[0] = PICCInfo.keyVersion0;
-    dump->picc.keys.versionknown[0] = 1;
+    dump->picc.keys.versionknown[0] = PICCInfo.keyVersion0Read;
 
     PrintAndLogEx(NORMAL, "");
     DesfirePrintPICCInfo(&dctx, &PICCInfo);
@@ -9275,7 +9335,9 @@ static int CmdHF14ADesDump(const char *Cmd) {
 
         dump->appcount = appcount;
 
-        if (appcount == 0) {
+        if (PICCInfo.appListRead == false) {
+            PrintAndLogEx(WARNING, "Can't get list of applications on tag, only PICC level data to dump");
+        } else if (appcount == 0) {
             PrintAndLogEx(INFO, "No applications on the card, only PICC level data to dump");
         }
 
@@ -10202,7 +10264,13 @@ static int CmdHF14ADesView(const char *Cmd) {
 
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "--- " _CYAN_("Applications") " ------------------------------");
-    PrintAndLogEx(SUCCESS, "%u application(s) plus the PICC level", dump->appcount);
+
+    if (dump->applist_refused) {
+        PrintAndLogEx(SUCCESS, _YELLOW_("n/a") " application(s) plus the PICC level");
+        PrintAndLogEx(WARNING, "The card did not give its application list, there may be more");
+    } else {
+        PrintAndLogEx(SUCCESS, "%u application(s) plus the PICC level", dump->appcount);
+    }
 
     DesfireViewPrintApp(&dump->picc);
 

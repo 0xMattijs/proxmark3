@@ -224,7 +224,8 @@ static int CmdSecurakeyReader(const char *Cmd) {
     }
 
     do {
-        lf_read(false, 8000);
+        // room for two preambles
+        lf_read(false, 9000);
         demodSecurakey(!cm);
     } while (cm && (kbd_enter_pressed() == false));
 

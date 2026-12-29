@@ -37,6 +37,7 @@
 #include "graph.h"          // for graph data
 #include "cmddata.h"        // for `lf search`
 #include "cmdhw.h"          // for setting FPGA image
+#include "cmdlfavid.h"      // for AVID menu
 #include "cmdlfawid.h"      // for awid menu
 #include "cmdlfem.h"        // for em menu
 #include "cmdlfem410x.h"    // for em4x menu
@@ -1142,7 +1143,7 @@ int lfsim_upload_gb(uint16_t *samples) {
     // flag =
     //    b0  0
     //        1 clear bigbuff
-    payload_up.flag = 0x1;
+    payload_up.flag = LF_UPLOAD_SIM_CLEAR;
 
     // No fast-push here: this upload is NG + synchronous WaitForResponse per chunk,
     // and the block_after_ACK handshake (comms.c) desyncs over the higher-latency
@@ -2182,7 +2183,7 @@ static void lf_search_probe(lf_sweep_t *sw) {
 static bool lf_search_next_carrier(lf_sweep_t *sw) {
     if (sw->checked == false) {
         sw->checked = true;
-        if (sw->online && IfPm5StdAnt() && lf_search_ant_present() &&
+        if (sw->online && lf_search_sweeps_carriers() &&
                 (lf_getconfig(&sw->orig) == PM3_SUCCESS)) {
             sw->orig.verbose = false;
             sw->probed = true;
@@ -2200,6 +2201,11 @@ static bool lf_search_next_carrier(lf_sweep_t *sw) {
 
     lf_search_restore(sw);
     return false;
+}
+
+// true when `lf search` tries the other carriers itself
+bool lf_search_sweeps_carriers(void) {
+    return (IfPm5StdAnt() && lf_search_ant_present());
 }
 
 int CmdLFfind(const char *Cmd) {
@@ -2356,6 +2362,14 @@ search_graph:
             goto out;
         }
     }
+    if (demodAvid(true) == PM3_SUCCESS) {
+        PrintAndLogEx(SUCCESS, "\nValid " _GREEN_("AVID ID") " found!");
+        if (search_cont) {
+            found++;
+        } else {
+            goto out;
+        }
+    }
     if (demodDestron(true) == PM3_SUCCESS) { // to do before HID
         PrintAndLogEx(SUCCESS, "\nValid " _GREEN_("FDX-A FECAVA Destron ID") " found!");
         if (search_cont) {
@@ -2506,7 +2520,7 @@ search_graph:
             goto out;
         }
     }
-    // paradox only checks its preamble, a CRC error still decodes
+    // paradox prints a card with a CRC error, so WatchNET and ICT come first
     if (demodParadox(true, false) == PM3_SUCCESS) {
         PrintAndLogEx(SUCCESS, "\nValid " _GREEN_("Paradox ID") " found!");
         if (search_cont) {
@@ -2734,6 +2748,7 @@ out:
 static command_t CommandTable[] = {
     {"help",        CmdHelp,            AlwaysAvailable, "This help"},
     {"-----------", CmdHelp,            AlwaysAvailable, "-------------- " _CYAN_("Low Frequency") " --------------"},
+    {"avid",        CmdLFAvid,          AlwaysAvailable, "{ AVID pet tags...           }"},
     {"awid",        CmdLFAWID,          AlwaysAvailable, "{ AWID RFIDs...              }"},
     {"cotag",       CmdLFCOTAG,         AlwaysAvailable, "{ COTAG CHIPs...             }"},
     {"destron",     CmdLFDestron,       AlwaysAvailable, "{ FDX-A Destron RFIDs...     }"},

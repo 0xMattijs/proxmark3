@@ -64,6 +64,8 @@ typedef enum {
     MTULTRALIGHT_C = 2048,
     MTDUOX = 4096,
     MTNTAG = 8192,
+    MTPIV = 16384,
+    MTEMRTD = 32768,
 } nxp_mifare_type_t;
 
 void SendIso14aReaderEx(uint32_t flags, const uint8_t *data, uint16_t datalen, uint16_t len,
@@ -91,7 +93,8 @@ int detect_nxp_card(uint8_t sak, uint16_t atqa, uint64_t select_status,
 
 int hf14a_getconfig(hf14a_config_t *config);
 int hf14a_setconfig(hf14a_config_t *config, bool verbose);
-int infoHF14A(bool verbose, bool do_nack_test, bool do_aid_search, bool info_hints);
+int infoHF14A(bool verbose, bool do_nack_test, bool do_aid_search, bool info_hints, bool app_hints);
+void hf14a_print_held_hints(void);
 int infoHF14A4Applications(bool verbose);
 int hf14a_last_info_types(void);
 int hf14a_aid_search(bool verbose, bool *emv_found);

@@ -9,6 +9,7 @@
 
 |filename                                 |description|
 |-----------------------------------------|-----------|
+|lf_AVID_046794110.pm3                    |AVID encrypted pet tag (ID: 046*794*110)|
 |lf_AWID-15-259.pm3                       |AWID FSK RF/50 FC: 15 Card: 259 |
 |lf_Casi-12ed825c29.pm3                   |casi rusco 40 bit (EM410x ID: 12ed825c29)|
 |lf_cotag_220_8331.pm3                    |COTAG Card number 2350967, needs `lf cotag demod -c 272`|
@@ -57,6 +58,7 @@
 |lf_Q5_mod-*                              |Q5 configured to emit `00 01 02 03 04 05 06 07 08 09 0A 0B` under various modulation schemes|
 |lf_ATA5577_*                             |ATA5577 configured to emulate various techs as suggested in the Proxmark3 clone commands|
 |lf_ATA5577.txt                           |Description on how lf_ATA5577_* were generated|
+|lf_ATA5577_page1_blk1_fsk2a_rf50.pm3     |T5577 page 1 block 1 `E03900D0`, FSK2a, RF/50. starts in the last few waves of a bit. must not decode with an extra bit in front|
 |lf_NRZ_RF64_fc2-ripple_synthetic.pm3     |synthetic, no tag: random NRZ RF/64 at +-40 with first-order settling, a +-1.5 fc/2 alternation and 0.3 rms noise. must not decode as PSK|
 
 ## LF sniffed traces
@@ -68,6 +70,10 @@
 |lf_sniff_ht2-BC3B8810-frosch-reader.pm3  |Sniffing of Hitag2 being read by a Frosch Hitag reader|
 |lf_sniff_ht2-BC3B8810-rfidler-reader.pm3 |Sniffing of Hitag2 being read by a RFIDler|
 |lf_ht2_pwd_sniff.trace                   |Sniffing of a genuine Hitag2 in password mode being read by a Paxton reader|
+|lf_sniff_t55xx_resetread_r0.pm3          |`lf t55xx resetread --r0` downlink sniffed by a second RDV4, no tag. Fixed bit length (#4219)|
+|lf_sniff_t55xx_resetread_r1.pm3          |`lf t55xx resetread --r1` downlink, long leading reference|
+|lf_sniff_t55xx_resetread_r2.pm3          |`lf t55xx resetread --r2` downlink, leading zero|
+|lf_sniff_t55xx_resetread_r3.pm3          |`lf t55xx resetread --r3` downlink, 1 of 4. same pulses as r0 for the reset opcode|
 
 ## COTAG traces
 
@@ -76,6 +82,7 @@
 |cotag/lf_cotag_active_*_700000.pm3       |Active COTAG tags, card number in name, 700000 samples|
 |cotag/lf_cotag_passive_*_700000.pm3      |Passive COTAG tags, card number in name, 700000 samples|
 |cotag/lf_cotag_passive_bewator_*_700000.pm3|Passive Bewator COTAG tags, card number in name, 700000 samples|
+|cotag/test/lf_cotag_*.pm3                |Low quality COTAG traces for `lf cotag demod` tests (low values, noise, spikes), card number in name|
 |cotag/lf_cotag_reader_3361_act_seq.pm3   |COTAG 3361 reader activation sequences, no tag|
 |cotag/lf_cotag_reader_HD500_act_seq.pm3  |COTAG HD500 reader activation sequences, no tag|
 |cotag/lf_cotag_reader_HD500_with_tag.pm3 |COTAG HD500 reader with a tag present, not decoded by `lf cotag demod` yet|

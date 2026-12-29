@@ -99,6 +99,9 @@
 // ISO15693_READER_TIMEOUT (1558us) to speed up empty slots. Bump up if tags get missed.
 #define ISO15693_INVENTORY_SLOT_TIMEOUT    160  // 160/212kHz = 755us (~2.3x t1)
 
+// simulation: the field is lost after 14 low readings, one per 16 DMA bytes (302us), 4.2 ms
+#define ISO15693_SIM_NO_FIELD              14
+
 // iceman: This defines below exists in the header file,  just here for my easy reading
 // Delays in SSP_CLK ticks.
 // SSP_CLK runs at 13,56MHz / 32 = 423.75kHz when simulating a tag
@@ -334,6 +337,54 @@ void CodeIso15693AsTag(const uint8_t *cmd, size_t len) {
     ts->max++;
 }
 
+// An answer of the simulated tag that is coded while it is sent: coding a long
+// one first takes longer than the reader waits
+typedef struct {
+    uint8_t *buf;           // the answer, room for the CRC after it
+    uint16_t len;           // without the CRC
+    uint16_t ready;         // bytes already in buf, the others come from data
+    const uint8_t *data;
+    const uint8_t *locks;   // one byte in front of each block, or NULL
+    uint8_t block_len;
+    uint16_t crc;
+} iso15_answer_t;
+
+#define ISO15_ANSWER_CODED_LEN(len) (2 * ((len) + 2) + 2)
+
+// Byte c of what CodeIso15693AsTag() makes of the answer and its CRC. Call it in order
+static uint8_t iso15_answer_coded(iso15_answer_t *a, size_t c) {
+    if (c == 0) {
+        return 0x1D; // SOF
+    }
+
+    size_t i = (c - 1) / 2;
+    if (i >= a->len + 2) {
+        return 0xB8; // EOF
+    }
+
+    if (((c - 1) & 1) == 1) {
+        return encode_4bits[a->buf[i] >> 4];
+    }
+
+    if (i >= a->len) {
+        a->buf[i] = (i == a->len) ? (~a->crc & 0xFF) : ((~a->crc >> 8) & 0xFF);
+        return encode_4bits[a->buf[i] & 0xF];
+    }
+
+    if (i >= a->ready) {
+        size_t n = i - a->ready;
+        if (a->locks == NULL) {
+            a->buf[i] = a->data[n];
+        } else {
+            size_t block = n / (a->block_len + 1);
+            size_t pos = n - (block * (a->block_len + 1));
+            a->buf[i] = (pos == 0) ? a->locks[block] : a->data[(block * a->block_len) + pos - 1];
+        }
+    }
+    a->crc = update_crc16_ex(a->crc, a->buf[i], CRC16_POLY_KERMIT);
+    return encode_4bits[a->buf[i] & 0xF];
+}
+
 // Transmit the command (to the tag) that was placed in cmd[].
 void TransmitTo15693Tag(const uint8_t *cmd, int len, uint32_t *start_time, bool shallow_mod) {
 
@@ -381,10 +432,8 @@ void TransmitTo15693Tag(const uint8_t *cmd, int len, uint32_t *start_time, bool 
     FpgaDisableTracing();
 }
 
-//-----------------------------------------------------------------------------
-// Transmit the tag response (to the reader) that was placed in cmd[].
-//-----------------------------------------------------------------------------
-void TransmitTo15693Reader(const uint8_t *cmd, size_t len, uint32_t *start_time, uint32_t slot_time, bool slow) {
+// Transmit a coded tag response (cmd), or an answer that is coded on the way
+static void transmit_to_reader(const uint8_t *cmd, iso15_answer_t *answer, size_t len, uint32_t *start_time, uint32_t slot_time, bool slow) {
 
     // don't use the FPGA_HF_SIMULATOR_MODULATE_424K_8BIT minor mode. It would spoil GetCountSspClk()
     FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_SIMULATOR | FPGA_HF_SIMULATOR_MODULATE_424K);
@@ -411,9 +460,10 @@ void TransmitTo15693Reader(const uint8_t *cmd, size_t len, uint32_t *start_time,
     uint8_t bits_to_send = 0x00;
 
     for (size_t c = 0; c < len; c++) {
+        uint8_t coded = (answer != NULL) ? iso15_answer_coded(answer, c) : cmd[c];
         for (int i = (c == 0 ? 4 : 7); i >= 0; i--) {
 
-            uint8_t cmd_bits = ((cmd[c] >> i) & 0x01) ? 0xff : 0x00;
+            uint8_t cmd_bits = ((coded >> i) & 0x01) ? 0xff : 0x00;
 
             for (int j = 0; j < (slow ? 4 : 1);) {
                 if (FPGA_SSC_TX_Ready()) {
@@ -443,6 +493,13 @@ void TransmitTo15693Reader(const uint8_t *cmd, size_t len, uint32_t *start_time,
     while (!FPGA_SSC_TX_Ready()) {};
 #endif
     LED_C_OFF();
+}
+
+//-----------------------------------------------------------------------------
+// Transmit the tag response (to the reader) that was placed in cmd[].
+//-----------------------------------------------------------------------------
+void TransmitTo15693Reader(const uint8_t *cmd, size_t len, uint32_t *start_time, uint32_t slot_time, bool slow) {
+    transmit_to_reader(cmd, NULL, len, start_time, slot_time, slow);
 }
 
 //=============================================================================
@@ -1328,7 +1385,7 @@ static int RAMFUNC Handle15693SampleFromReader(bool bit, DecodeReader_t *reader)
                 } else {
                     reader->posCount = 1;
                     if (reader->Coding == CODING_1_OUT_OF_256) {
-                        reader->bitCount = 1;
+                        reader->bitCount = 0;
                         reader->byteCount = 0;
                         reader->sum1 = 1;
                         LED_B_ON();
@@ -1569,6 +1626,7 @@ static int RAMFUNC Handle15693SampleFromReader(bool bit, DecodeReader_t *reader)
 // spinning, waiting for a well-framed command, until either we get one
 // (returns len) or someone presses the pushbutton on the board (returns -1).
 // -2 on host data (allow_usb_interrupt), -4 when the DMA cannot start.
+// field_lost (may be NULL) is set when the field was gone for 4 ms, it keeps waiting.
 //
 // Assume that we're called with the SSC (to the FPGA) and ADC path set
 // correctly.
@@ -1576,8 +1634,10 @@ static int RAMFUNC Handle15693SampleFromReader(bool bit, DecodeReader_t *reader)
 // RAMFUNC: from flash it needs ~24 us per DMA byte, the FPGA sends one every 18.9 us
 //-----------------------------------------------------------------------------
 
-int RAMFUNC GetIso15693CommandFromReader(uint8_t *received, size_t max_len, uint32_t *eof_time, bool allow_usb_interrupt) {
+int RAMFUNC GetIso15693CommandFromReader(uint8_t *received, size_t max_len, uint32_t *eof_time, bool allow_usb_interrupt, bool *field_lost) {
     int samples = 0;
+    uint8_t idle = 0;
+    uint8_t no_field = 0;
     bool gotFrame = false;
 
     // the decoder data structure — use stack, not BigBuf, to avoid a per-call
@@ -1591,6 +1651,10 @@ int RAMFUNC GetIso15693CommandFromReader(uint8_t *received, size_t max_len, uint
 
     LED_D_OFF();
     FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_SIMULATOR | FPGA_HF_SIMULATOR_NO_MODULATION);
+
+    if (field_lost != NULL) {
+        AdcSetupRssiChannel(ADC_RSSI_CH_HF);
+    }
 
     // clear receive register and wait for next transfer
     uint32_t temp = FPGA_SSC_RX_Value();
@@ -1655,6 +1719,19 @@ int RAMFUNC GetIso15693CommandFromReader(uint8_t *received, size_t max_len, uint
             // samples of 1 only move UNSYNCD to AWAIT_1ST_FALLING_EDGE_OF_SOF
             dr->state = STATE_READER_AWAIT_1ST_FALLING_EDGE_OF_SOF;
             samples += 8;
+
+            // the samples look the same without a field, its voltage does not
+            if (field_lost != NULL && (++idle & 0x0F) == 0 && AdcRssiDataReady(ADC_RSSI_CH_HF)) {
+                uint32_t field_mv = AdcRssiDataToMilliVolt(AdcRssiDataRead(ADC_RSSI_CH_HF), ADC_RSSI_CH_HF);
+                AdcRssiConversionStart();
+
+                if (field_mv >= MF_NOFIELDV) {
+                    no_field = 0;
+                } else if (++no_field >= ISO15693_SIM_NO_FIELD) {
+                    no_field = 0;
+                    *field_lost = true;
+                }
+            }
         } else if (b == 0x00 && dr->state <= STATE_READER_AWAIT_1ST_FALLING_EDGE_OF_SOF) {
             // no carrier: eight samples of 0 end in UNSYNCD from both states
             dr->state = STATE_READER_UNSYNCD;
@@ -2300,6 +2377,17 @@ void Iso15693InitTag(void) {
     set_tracing(true);
 
     StartCountSspClk();
+
+#if defined PM5
+    // An answer starts when the counter is a multiple of 8. Here the counter is not
+    // lined up with the frames: put that in the middle of one, as on the other devices.
+    // At the end of the frame pulse the answer gets garbled
+    while (Gpio_SSC_FRAME_Read()) {};
+    while (Gpio_SSC_FRAME_Read() == false) {};
+    uint32_t pulse = GetCountSspClk();
+    while (GetCountSspClk() - pulse < 6) {};
+    ResetSspClk();
+#endif
 }
 
 // Simulate an ISO15693 TAG, perform anti-collision and then print any reader commands
@@ -2359,6 +2447,9 @@ void SimTagIso15693(const uint8_t *uid, uint8_t block_size) {
         reply_ng(CMD_HF_ISO15693_SIMULATE, PM3_EINVARG, NULL, 0);
         return;
     }
+
+    // emulator memory keeps the state of the last simulation
+    tag->state = TAG_STATE_NO_FIELD;
 
     LED_A_ON();
 
@@ -2421,24 +2512,29 @@ void SimTagIso15693(const uint8_t *uid, uint8_t block_size) {
 
         // Listen to reader
         uint32_t reader_eof_time = 0;
-        int cmd_len = GetIso15693CommandFromReader(cmd, sizeof(cmd), &reader_eof_time, true);
+        bool field_lost = false;
+        int cmd_len = GetIso15693CommandFromReader(cmd, sizeof(cmd), &reader_eof_time, true, &field_lost);
+
+        // a card without power forgets quiet and selected
+        if (field_lost) {
+            tag->state = TAG_STATE_READY;
+        }
+
         if (cmd_len < 0) {
             // -2: host command while waiting for the reader
             button_pressed = (cmd_len != -2);
             break;
         }
 
-        if ((cmd_len <= 3) || (cmd_len > sizeof(cmd) - 1)) {
+        if ((cmd_len <= 3) || (cmd_len > sizeof(cmd))) {
             continue;
         }
 
         // Shorten 0 terminated msgs
         // (Some times received commands are prolonged with a random number of 0 bytes...)
-        while (cmd[cmd_len - 1] == 0) {
+        // a good CRC can end in 00 too
+        while (cmd_len > 3 && cmd[cmd_len - 1] == 0 && CheckCrc15(cmd, cmd_len) == false) {
             cmd_len--;
-            if (cmd_len <= 3) {
-                break;
-            }
         }
 
         if (g_dbglevel >= DBG_DEBUG) {
@@ -2467,6 +2563,7 @@ void SimTagIso15693(const uint8_t *uid, uint8_t block_size) {
         cmd_len -= 2;
         recvLen = 0;
         error = 0; // inventory mask mismatch left it set
+        iso15_answer_t answer = { .buf = recv, .crc = 0xFFFF };
 
         tag->expectFast = ((cmd[0] & ISO15_REQ_DATARATE_HIGH) == ISO15_REQ_DATARATE_HIGH);
         tag->expectFsk = ((cmd[0] & ISO15_REQ_SUBCARRIER_TWO) == ISO15_REQ_SUBCARRIER_TWO);
@@ -2562,8 +2659,6 @@ void SimTagIso15693(const uint8_t *uid, uint8_t block_size) {
                     // drop selected request if not selected
                     continue;
                 }
-                // Select flag set if already selected : unselect
-                tag->state = TAG_STATE_READY;
             }
 
             cmdCpt = 2;
@@ -2665,6 +2760,8 @@ void SimTagIso15693(const uint8_t *uid, uint8_t block_size) {
                     pageNum = cmd[cmdCpt++];
                     if (pageNum >= tag->pagesCount) {
                         error = ISO15_ERROR_BLOCK_UNAVAILABLE;
+                    } else if (tag->locks[pageNum]) {
+                        error = ISO15_ERROR_BLOCK_LOCKED;
                     } else {
 
                         for (uint8_t i = 0 ; i < tag->bytesPerPage ; i++) {
@@ -2705,14 +2802,13 @@ void SimTagIso15693(const uint8_t *uid, uint8_t block_size) {
                         error = ISO15_ERROR_BLOCK_UNAVAILABLE;
                     } else {
                         recv[0] = ISO15_NOERROR;
-                        recvLen = 1;
+                        recvLen = 1 + ((nbPages + 1) * tag->bytesPerPage);
 
-                        for (int i = 0 ; i < (nbPages + 1) * tag->bytesPerPage && recvLen + 3 < ISO15693_MAX_RESPONSE_LENGTH ; i++) {
-
-                            if ((i % tag->bytesPerPage) == 0 && (cmd[0] & ISO15_REQ_OPTION)) {
-                                recv[recvLen++] = tag->locks[pageNum + (i / tag->bytesPerPage)];
-                            }
-                            recv[recvLen++] = tag->data[(pageNum * tag->bytesPerPage) + i];
+                        answer.data = tag->data + (pageNum * tag->bytesPerPage);
+                        answer.block_len = tag->bytesPerPage;
+                        if (cmd[0] & ISO15_REQ_OPTION) {
+                            answer.locks = tag->locks + pageNum;
+                            recvLen += nbPages + 1;
                         }
 
                         if (recvLen + 3 > ISO15693_MAX_RESPONSE_LENGTH) { // limit response size
@@ -2826,10 +2922,8 @@ void SimTagIso15693(const uint8_t *uid, uint8_t block_size) {
                         error = ISO15_ERROR_BLOCK_UNAVAILABLE;
                     } else {
                         recv[0] = ISO15_NOERROR;
-                        recvLen = 1;
-                        for (uint16_t i = 0 ; i < nbPages + 1 ; i++) {
-                            recv[recvLen++] = tag->locks[pageNum + i];
-                        }
+                        recvLen = 1 + nbPages + 1;
+                        answer.data = tag->locks + pageNum;
                     }
                     break;
                 }
@@ -2906,10 +3000,9 @@ void SimTagIso15693(const uint8_t *uid, uint8_t block_size) {
 
         // We need to answer
         if (recvLen > 0) {
-            AddCrc15(recv, recvLen);
-            recvLen += 2;
-            CodeIso15693AsTag(recv, recvLen);
-            const tosend_t *ts = get_tosend();
+            answer.len = recvLen;
+            answer.ready = (answer.data != NULL) ? 1 : recvLen;
+            size_t coded_len = ISO15_ANSWER_CODED_LEN(recvLen);
             uint32_t response_time = reader_eof_time + DELAY_ISO15693_VCD_TO_VICC_SIM;
 
             // Not suppoted yet
@@ -2919,10 +3012,9 @@ void SimTagIso15693(const uint8_t *uid, uint8_t block_size) {
                 }
                 //TransmitTo15693ReaderFSK(ts->buf,ts->max, &response_time, 0, !tag->expectFast);
             } else {
-                TransmitTo15693Reader(ts->buf, ts->max, &response_time, 0, !tag->expectFast);
+                transmit_to_reader(NULL, &answer, coded_len, &response_time, 0, !tag->expectFast);
+                LogTrace_ISO15693(recv, recvLen + 2, response_time * 32, (response_time * 32) + (coded_len * 32 * 64), NULL, false);
             }
-
-            LogTrace_ISO15693(recv, recvLen, response_time * 32, (response_time * 32) + (ts->max * 32 * 64), NULL, false);
         }
     }
 

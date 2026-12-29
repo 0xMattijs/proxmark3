@@ -127,6 +127,8 @@ int demodParadox(bool verbose, bool oldChksum) {
             PrintAndLogEx(DEBUG, "DEBUG: Error - Paradox problem during FSK demod");
         else if (idx == -4)
             PrintAndLogEx(DEBUG, "DEBUG: Error - Paradox preamble not found");
+        else if (idx == -5)
+            PrintAndLogEx(DEBUG, "DEBUG: Error - Paradox frame is cut off");
         else
             PrintAndLogEx(DEBUG, "DEBUG: Error - Paradox error demoding fsk %d", idx);
 
@@ -174,6 +176,8 @@ int demodParadox(bool verbose, bool oldChksum) {
 
     if (errors) {
         PrintAndLogEx(DEBUG, "Total Manchester Errors... %u", errors);
+        free(bits);
+        return PM3_ESOFT;
     }
 
     setDemodBuff(bits, size, idx);
@@ -217,16 +221,17 @@ int demodParadox(bool verbose, bool oldChksum) {
 
     uint32_t blocks[4] = {0};
     uint8_t crc = GetParadoxBits(fc, cardnum, blocks);
-    if (chksum != crc)
-        PrintAndLogEx(ERR, "CRC Error! Calculated CRC is " _GREEN_("%d") " but card CRC is " _RED_("%d") ".", crc, chksum);
+    if (chksum != crc) {
+        PrintAndLogEx(DEBUG, "DEBUG: Paradox checksum %02x, expected %02x", chksum, crc);
+    }
 
-
-    PrintAndLogEx(SUCCESS, "Paradox - ID: " _GREEN_("%x%08x") " FC: " _GREEN_("%d") " Card: " _GREEN_("%d") ", Checksum: %02x, Raw: %08x%08x%08x",
+    PrintAndLogEx((chksum == crc) ? SUCCESS : WARNING, "Paradox - ID: " _GREEN_("%x%08x") " FC: " _GREEN_("%d") " Card: " _GREEN_("%d") ", Checksum: %02x ( %s ), Raw: %08x%08x%08x",
                   hi >> 10,
                   (hi & 0x3) << 26 | (lo >> 10),
                   fc,
                   cardnum,
                   chksum,
+                  (chksum == crc) ? _GREEN_("ok") : _RED_("fail"),
                   rawHi2,
                   rawHi,
                   rawLo
@@ -238,7 +243,8 @@ int demodParadox(bool verbose, bool oldChksum) {
     }
 
     free(bits);
-    return PM3_SUCCESS;
+    // the card is printed, but a CRC error is not a valid read
+    return (chksum == crc) ? PM3_SUCCESS : PM3_ESOFT;
 }
 
 static int CmdParadoxDemod(const char *Cmd) {
@@ -282,12 +288,15 @@ static int CmdParadoxReader(const char *Cmd) {
         PrintAndLogEx(INFO, "Press " _GREEN_("<Enter>") " to exit");
     }
 
+    int ret;
     do {
-        lf_read(false, 10000);
-        demodParadox(!cm, old);
+        ret = lf_read(false, 10000);
+        if (ret == PM3_SUCCESS) {
+            ret = demodParadox(!cm, old);
+        }
     } while (cm && (kbd_enter_pressed() == false));
 
-    return PM3_SUCCESS;
+    return cm ? PM3_SUCCESS : ret;
 }
 
 static int CmdParadoxClone(const char *Cmd) {
@@ -500,10 +509,14 @@ int detectParadox(uint8_t *dest, size_t *size, int *wave_start_idx) {
     if (*size < 96) return -3;
 
     // 00001111 bit pattern represent start of frame, 01 pattern represents a 0 and 10 represents a 1
+    size_t orig_size = *size;
     size_t idx = 0;
     uint8_t preamble[] = {0, 0, 0, 0, 1, 1, 1, 1};
     if (!preambleSearch(dest, preamble, sizeof(preamble), size, &idx))
         return -4; //preamble not found
+
+    // whole frame in the demodulated bits?
+    if (idx + 96 > orig_size) return -5;
 
     return (int)idx;
 }

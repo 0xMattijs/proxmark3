@@ -52,6 +52,11 @@
 #define NDEF_ANDROID_PROVISION   "application/com.android.managedprovisioning"
 #define NDEF_IMAGE               "image/"
 
+#define NDEF_NXP_KLL                "nxp.com:kll"
+#define NDEF_NXP_KLL_MIN_LEN        22
+#define NDEF_NXP_MYPROFILE          "nxp.com:myprofile"
+#define NDEF_NXP_MYPROFILE_MIN_LEN  476
+
 
 static const char *TypeNameFormat_s[] = {
     "Empty Record",
@@ -125,7 +130,7 @@ static const char *URI_s[] = {
     "urn:nfc:"                    // 0x23
 };
 
-static int ndefRecordDecodeAndPrint(uint8_t *ndefRecord, size_t ndefRecordLen, bool verbose);
+static int ndefRecordDecodeAndPrint(uint8_t *ndefRecord, size_t ndefRecordLen, uint8_t *signedData, size_t signedLen, bool verbose);
 static int ndefDecodePayload(NDEFHeader_t *ndef, bool verbose);
 
 // the length of the TLV whose L field starts at ndef[*indx], *indx moved past the L field.
@@ -156,13 +161,15 @@ static int ndefDecodeHeader(uint8_t *data, size_t datalen, NDEFHeader_t *header)
     header->Type = NULL;
     header->Payload = NULL;
     header->ID = NULL;
+    header->SignedData = NULL;
+    header->SignedLen = 0;
 
-    header->MessageBegin    = data[0] & 0x80;
-    header->MessageEnd      = data[0] & 0x40;
-    header->ChunkFlag       = data[0] & 0x20;
-    header->ShortRecordBit  = data[0] & 0x10;
-    header->IDLenPresent    = data[0] & 0x08;
-    header->TypeNameFormat  = data[0] & 0x07;
+    header->MessageBegin    = data[0] & NDEF_HDR_MB;
+    header->MessageEnd      = data[0] & NDEF_HDR_ME;
+    header->ChunkFlag       = data[0] & NDEF_HDR_CF;
+    header->ShortRecordBit  = data[0] & NDEF_HDR_SR;
+    header->IDLenPresent    = data[0] & NDEF_HDR_IL;
+    header->TypeNameFormat  = data[0] & NDEF_HDR_TNF_MASK;
     header->len             = 1 + 1 + (header->ShortRecordBit ? 1 : 4) + (header->IDLenPresent ? 1 : 0); // header + typelen + payloadlen + idlen
     if (header->len > datalen)
         return PM3_ESOFT;
@@ -256,7 +263,7 @@ typedef struct {
     const char *value;
 } ndef_publickey_t;
 
-static int ndef_print_signature(uint8_t *data, uint8_t data_len, uint8_t *signature, uint8_t sign_len) {
+static int ndef_print_signature(uint8_t *data, size_t data_len, uint8_t *signature, uint8_t sign_len) {
 
     const ndef_publickey_t ndef_public_keys[] = {
         { MBEDTLS_ECP_DP_SECP256R1, 65, "Minecraft Earth", "04760200b60315f31ff7951d0892b87930c34967dfbf57763afc775fc56a22b601f7b8fd9e47519524505322435b07d0782463f39400a39a9dbc06bab2225c082a"},
@@ -291,7 +298,8 @@ static int ndef_print_signature(uint8_t *data, uint8_t data_len, uint8_t *signat
     PrintAndLogEx(INFO, "--- " _CYAN_("NDEF Signature"));
     if (is_valid == false || i == ARRAYLEN(ndef_public_keys)) {
         PrintAndLogEx(INFO, "               NDEF Signature: %s", sprint_hex_inrow(signature, 32));
-        PrintAndLogEx(SUCCESS, "       Signature verification: " _RED_("failed"));
+        // no known key matches, a changed record looks the same as an unknown signer
+        PrintAndLogEx(INFO, "       Signature verification: n/a");
         return PM3_ESOFT;
     }
 
@@ -311,6 +319,24 @@ static int ndef_print_signature(uint8_t *data, uint8_t data_len, uint8_t *signat
     return PM3_SUCCESS;
 }
 
+// Reads a 2 byte length, false when the record ends before the data it announces
+static bool ndef_sig_get_len(const uint8_t *sig, size_t siglen, size_t *indx, uint16_t *len) {
+
+    if (*indx + 2 > siglen) {
+        PrintAndLogEx(FAILED, "\tSignature record is cut short");
+        return false;
+    }
+
+    *len = MemBeToUint2byte(sig + *indx);
+    *indx += 2;
+
+    if (*len > siglen - *indx) {
+        PrintAndLogEx(FAILED, "\tSignature record is cut short");
+        return false;
+    }
+    return true;
+}
+
 static int ndefDecodeSig1(uint8_t *sig, size_t siglen) {
 
     size_t indx = 1;
@@ -323,13 +349,18 @@ static int ndefDecodeSig1(uint8_t *sig, size_t siglen) {
 
     if (sigType == 0 && sigURI == false) {
         PrintAndLogEx(INFO, "\tRecord should be considered a start marker");
+        if (indx == siglen) {
+            return PM3_SUCCESS;
+        }
     }
     if (sigType == 0 && sigURI) {
         PrintAndLogEx(INFO, _RED_("\tSignature record is invalid"));
     }
 
-    uint16_t intsiglen = MemBeToUint2byte(sig + indx);
-    indx += 2;
+    uint16_t intsiglen = 0;
+    if (ndef_sig_get_len(sig, siglen, &indx, &intsiglen) == false) {
+        return PM3_ESOFT;
+    }
 
     // ecdsa 0x04
     if (sigType == stECDSA_P192 || sigType == stECDSA_P256) {
@@ -358,11 +389,18 @@ static int ndefDecodeSig1(uint8_t *sig, size_t siglen) {
 
     if (sigURI) {
 
-        uint16_t intsigurilen = MemBeToUint2byte(sig + indx);
-        indx += 2;
+        uint16_t intsigurilen = 0;
+        if (ndef_sig_get_len(sig, siglen, &indx, &intsigurilen) == false) {
+            return PM3_ESOFT;
+        }
 
         PrintAndLogEx(SUCCESS, "\tSignature URI... " _YELLOW_("%.*s"), (int)intsigurilen, &sig[indx]);
         indx += intsigurilen;
+    }
+
+    if (indx == siglen) {
+        PrintAndLogEx(FAILED, "\tSignature record is cut short");
+        return PM3_ESOFT;
     }
 
     // CERTIFICATE SECTION
@@ -381,8 +419,10 @@ static int ndefDecodeSig1(uint8_t *sig, size_t siglen) {
 
     // print certificates
     for (uint8_t i = 0; i < certCount; i++) {
-        uint16_t intcertlen = MemBeToUint2byte(sig + indx);
-        indx += 2;
+        uint16_t intcertlen = 0;
+        if (ndef_sig_get_len(sig, siglen, &indx, &intcertlen) == false) {
+            return PM3_ESOFT;
+        }
 
         PrintAndLogEx(INFO, "");
         PrintAndLogEx(SUCCESS, "\tCertificate %u [%u]...", i + 1, intcertlen);
@@ -392,9 +432,11 @@ static int ndefDecodeSig1(uint8_t *sig, size_t siglen) {
     }
 
     // print certificate uri
-    if ((indx <= siglen) && certURI) {
-        uint16_t inturilen = MemBeToUint2byte(sig + indx);
-        indx += 2;
+    if (certURI) {
+        uint16_t inturilen = 0;
+        if (ndef_sig_get_len(sig, siglen, &indx, &inturilen) == false) {
+            return PM3_ESOFT;
+        }
         PrintAndLogEx(SUCCESS, "\tCertificate URI... " _YELLOW_("%.*s"), (int)inturilen, &sig[indx]);
     }
 
@@ -402,7 +444,7 @@ static int ndefDecodeSig1(uint8_t *sig, size_t siglen) {
 }
 
 // https://github.com/nfcpy/ndeflib/blob/master/src/ndef/signature.py#L292
-static int ndefDecodeSig2(uint8_t *sig, size_t siglen) {
+static int ndefDecodeSig2(uint8_t *sig, size_t siglen, uint8_t *data, size_t datalen) {
     size_t indx = 1;
 
     uint8_t sigType = sig[indx] & 0x7f;
@@ -416,15 +458,16 @@ static int ndefDecodeSig2(uint8_t *sig, size_t siglen) {
     PrintAndLogEx(SUCCESS, "\tsignature uri :\t\t%s", (sigURI ? "present" : "not present"));
     PrintAndLogEx(SUCCESS, "\thash type :\t\t%s", ((hashType == 0x02) ? _GREEN_("SHA-256") : _RED_("unknown")));
 
-    size_t intsiglen = (sig[indx] << 8) + sig[indx + 1];
-    indx += 2;
+    uint16_t intsiglen = 0;
+    if (ndef_sig_get_len(sig, siglen, &indx, &intsiglen) == false) {
+        return PM3_ESOFT;
+    }
 
     if (sigURI) {
-        indx += 2;
-        PrintAndLogEx(SUCCESS, "\tsignature uri [%zu]: %.*s", intsiglen, (int)intsiglen, &sig[indx]);
+        PrintAndLogEx(SUCCESS, "\tsignature uri [%u]: %.*s", intsiglen, (int)intsiglen, &sig[indx]);
         indx += intsiglen;
     } else {
-        PrintAndLogEx(SUCCESS, "\tsignature [%zu]: %s", intsiglen, sprint_hex_inrow(&sig[indx], intsiglen));
+        PrintAndLogEx(SUCCESS, "\tsignature [%u]: %s", intsiglen, sprint_hex_inrow(&sig[indx], intsiglen));
         if (sigType == stECDSA_P192 || sigType == stECDSA_P256) {
             int slen = intsiglen / 2;
             if (slen == 24 || slen == 32) {
@@ -432,12 +475,17 @@ static int ndefDecodeSig2(uint8_t *sig, size_t siglen) {
                 PrintAndLogEx(SUCCESS, "\t\tr: %s", sprint_hex(&sig[indx], slen));
                 PrintAndLogEx(SUCCESS, "\t\ts: %s", sprint_hex(&sig[indx + slen], slen));
 
-                ndef_print_signature(NULL, 0, NULL, 0);
+                ndef_print_signature(data, datalen, &sig[indx], intsiglen);
             }
         } else {
             PrintAndLogEx(INFO, "\tsignature: unknown type");
         }
         indx += intsiglen;
+    }
+
+    if (indx == siglen) {
+        PrintAndLogEx(FAILED, "\tSignature record is cut short");
+        return PM3_ESOFT;
     }
 
     uint8_t certFormat = (sig[indx] >> 4) & 0x07;
@@ -450,24 +498,34 @@ static int ndefDecodeSig2(uint8_t *sig, size_t siglen) {
     // print certificates
     indx++;
     for (int i = 0; i < certCount; i++) {
-        size_t intcertlen = (sig[indx + 1] << 8) + sig[indx + 2];
-        indx += 2;
+        uint16_t intcertlen = 0;
+        if (ndef_sig_get_len(sig, siglen, &indx, &intcertlen) == false) {
+            return PM3_ESOFT;
+        }
 
-        PrintAndLogEx(SUCCESS, "\tcertificate %d [%zu]: %s", i + 1, intcertlen, sprint_hex_inrow(&sig[indx], intcertlen));
+        PrintAndLogEx(SUCCESS, "\tcertificate %d [%u]: %s", i + 1, intcertlen, sprint_hex_inrow(&sig[indx], intcertlen));
         indx += intcertlen;
     }
 
     // have certificate uri
-    if ((indx <= siglen) && certURI) {
-        size_t inturilen = (sig[indx] << 8) + sig[indx + 1];
-        indx += 2;
-        PrintAndLogEx(SUCCESS, "\tcertificate uri [%zu]: %.*s", inturilen, (int)inturilen, &sig[indx]);
+    if (certURI) {
+        uint16_t inturilen = 0;
+        if (ndef_sig_get_len(sig, siglen, &indx, &inturilen) == false) {
+            return PM3_ESOFT;
+        }
+        PrintAndLogEx(SUCCESS, "\tcertificate uri [%u]: %.*s", inturilen, (int)inturilen, &sig[indx]);
     }
 
     return PM3_SUCCESS;
 }
 
-static int ndefDecodeSig(uint8_t *sig, size_t siglen) {
+static int ndefDecodeSig(uint8_t *sig, size_t siglen, uint8_t *data, size_t datalen) {
+    // version and type, version 2 also has the hash type
+    if (siglen < 2 || (sig[0] == 0x20 && siglen < 3)) {
+        PrintAndLogEx(FAILED, "\tSignature record is cut short");
+        return PM3_ESOFT;
+    }
+
     PrintAndLogEx(SUCCESS, "\tVersion... " _GREEN_("0x%02x"), sig[0]);
     if (sig[0] != 0x01 && sig[0] != 0x20) {
         PrintAndLogEx(ERR, _RED_("Version unknown"));
@@ -478,7 +536,7 @@ static int ndefDecodeSig(uint8_t *sig, size_t siglen) {
         return ndefDecodeSig1(sig, siglen);
 
     if (sig[0] == 0x20)
-        return ndefDecodeSig2(sig, siglen);
+        return ndefDecodeSig2(sig, siglen, data, datalen);
 
     return PM3_ESOFT;
 }
@@ -1578,6 +1636,90 @@ static int ndefDecodeMime_image(NDEFHeader_t *ndef) {
     return PM3_SUCCESS;
 }
 
+static void ndef_print_position(double lat, double lon) {
+    // written so that NaN is rejected too
+    if ((lat >= -90.0 && lat <= 90.0) && (lon >= -180.0 && lon <= 180.0)) {
+        PrintAndLogEx(INFO, "    Position........ " _GREEN_("%.6f, %.6f"), lat, lon);
+    } else {
+        PrintAndLogEx(INFO, "    Position........ " _RED_("invalid"));
+    }
+}
+
+static double ndef_le_double(const uint8_t *d) {
+    uint64_t raw = MemLeToUint8byte(d);
+    double val = 0;
+    memcpy(&val, &raw, sizeof(val));
+    return val;
+}
+
+// NXP KEyLink Lite car key. Layout not from a public spec, seen in a vendor app
+static void ndefDecodeNxpKll(const NDEFHeader_t *ndef) {
+    if (ndef->PayloadLen < NDEF_NXP_KLL_MIN_LEN) {
+        PrintAndLogEx(WARNING, "payload too short for a car key record");
+        return;
+    }
+
+    const uint8_t *p = ndef->Payload;
+    PrintAndLogEx(NORMAL, "");
+    PrintAndLogEx(INFO, _CYAN_("NXP KEyLink Lite car key"));
+    PrintAndLogEx(INFO, "    Mileage......... " _GREEN_("%u") " km", MemLeToUint4byte(p));
+    ndef_print_position(ndef_le_double(p + 4), ndef_le_double(p + 12));
+
+    switch (p[20]) {
+        case 0:
+            PrintAndLogEx(INFO, "    Lock status..... " _GREEN_("unlocked"));
+            break;
+        case 1:
+            PrintAndLogEx(INFO, "    Lock status..... " _GREEN_("locked"));
+            break;
+        default:
+            PrintAndLogEx(INFO, "    Lock status..... unknown ( 0x%02X )", p[20]);
+            break;
+    }
+
+    if (p[21] <= 100) {
+        PrintAndLogEx(INFO, "    Tank level...... " _GREEN_("%u") " %%", p[21]);
+    } else {
+        PrintAndLogEx(INFO, "    Tank level...... unknown ( 0x%02X )", p[21]);
+    }
+}
+
+// NXP car key profile. Layout not from a public spec, seen in a vendor app
+static void ndefDecodeNxpMyProfile(const NDEFHeader_t *ndef) {
+    if (ndef->PayloadLen < NDEF_NXP_MYPROFILE_MIN_LEN) {
+        PrintAndLogEx(WARNING, "payload too short for a car key record");
+        return;
+    }
+
+    static const char *doors_s[] = {"locked", "unlocked", "trunk", "special function"};
+
+    const uint8_t *p = ndef->Payload;
+    PrintAndLogEx(NORMAL, "");
+    PrintAndLogEx(INFO, _CYAN_("NXP car key profile"));
+    PrintAndLogEx(INFO, "    Mileage......... " _GREEN_("%u") " km", MemBeToUint3byte(p + 40));
+    PrintAndLogEx(INFO, "    Tank level...... " _GREEN_("%u") " l", p[43]);
+    // 15 mV units
+    PrintAndLogEx(INFO, "    Battery......... " _GREEN_("%.2f") " V", MemBeToUint2byte(p + 44) * 0.015);
+
+    uint8_t month = p[51] & 0x0F;
+    if (p[48] < 60 && p[49] < 24 && p[50] >= 1 && p[50] <= 31 && month >= 1 && month <= 12) {
+        PrintAndLogEx(INFO, "    Date............ " _GREEN_("%04u-%02u-%02u %02u:%02u"), MemBeToUint2byte(p + 52), month, p[50], p[49], p[48]);
+    } else {
+        PrintAndLogEx(INFO, "    Date............ " _RED_("invalid"));
+    }
+
+    if (p[451] < ARRAYLEN(doors_s)) {
+        PrintAndLogEx(INFO, "    Doors........... " _GREEN_("%s"), doors_s[p[451]]);
+    } else {
+        PrintAndLogEx(INFO, "    Doors........... unknown ( 0x%02X )", p[451]);
+    }
+
+    // signed, 2^31 is 180 degrees
+    double lon = (int32_t)MemLeToUint4byte(p + 468) * 180.0 / 2147483648.0;
+    double lat = (int32_t)MemLeToUint4byte(p + 472) * 180.0 / 2147483648.0;
+    ndef_print_position(lat, lon);
+}
+
 // https://raw.githubusercontent.com/haldean/ndef/master/docs/NFCForum-TS-RTD_1.0.pdf
 static int ndefDecodeExternal_record(NDEFHeader_t *ndef) {
 
@@ -1617,6 +1759,12 @@ static int ndefDecodeExternal_record(NDEFHeader_t *ndef) {
         PrintAndLogEx(NORMAL, "");
         PrintAndLogEx(SUCCESS, _GREEN_("Ekaart detected") " - Trying ASN1 decode...");
         asn1_print(ndef->Payload, ndef->PayloadLen, " ");
+    }
+
+    if (ndef_type_is(ndef, NDEF_NXP_KLL)) {
+        ndefDecodeNxpKll(ndef);
+    } else if (ndef_type_is(ndef, NDEF_NXP_MYPROFILE)) {
+        ndefDecodeNxpMyProfile(ndef);
     }
     return PM3_SUCCESS;
 }
@@ -1685,7 +1833,7 @@ static int ndefDecodePayload(NDEFHeader_t *ndef, bool verbose) {
                              );
             } else if (ndef_type_is(ndef, "Sig")) {
                 PrintAndLogEx(INFO, _CYAN_("Signature"));
-                ndefDecodeSig(ndef->Payload, ndef->PayloadLen);
+                ndefDecodeSig(ndef->Payload, ndef->PayloadLen, ndef->SignedData, ndef->SignedLen);
             } else if (ndef_type_is(ndef, "Sp")) {
                 ndefDecodePayloadSmartPoster(ndef->Payload, ndef->PayloadLen, true, verbose);
             } else if (ndef_type_is(ndef, "act") || ndef_type_is(ndef, "s") || ndef_type_is(ndef, "t")) {
@@ -1792,11 +1940,14 @@ static int ndefDecodePayload(NDEFHeader_t *ndef, bool verbose) {
     return PM3_SUCCESS;
 }
 
-static int ndefRecordDecodeAndPrint(uint8_t *ndefRecord, size_t ndefRecordLen, bool verbose) {
+static int ndefRecordDecodeAndPrint(uint8_t *ndefRecord, size_t ndefRecordLen, uint8_t *signedData, size_t signedLen, bool verbose) {
     NDEFHeader_t NDEFHeader = {0};
     int res = ndefDecodeHeader(ndefRecord, ndefRecordLen, &NDEFHeader);
     if (res != PM3_SUCCESS)
         return res;
+
+    NDEFHeader.SignedData = signedData;
+    NDEFHeader.SignedLen = signedLen;
 
     ndefPrintHeader(&NDEFHeader, verbose);
 
@@ -1828,6 +1979,7 @@ static int ndefRecordDecodeAndPrint(uint8_t *ndefRecord, size_t ndefRecordLen, b
 int NDEFRecordsDecodeAndPrint(uint8_t *ndefRecord, size_t ndefRecordLen, bool verbose) {
     bool firstRec = true;
     size_t len = 0;
+    size_t signedStart = 0;
     size_t counter = 0;
 
     while (len < ndefRecordLen) {
@@ -1854,9 +2006,14 @@ int NDEFRecordsDecodeAndPrint(uint8_t *ndefRecord, size_t ndefRecordLen, bool ve
         PrintAndLogEx(NORMAL, "");
         PrintAndLogEx(SUCCESS, _CYAN_("Record") " " _YELLOW_("%zu"), counter);
         PrintAndLogEx(INFO, "-----------------------------------------------------");
-        ndefRecordDecodeAndPrint(&ndefRecord[len], NDEFHeader.RecLen, verbose);
+        ndefRecordDecodeAndPrint(&ndefRecord[len], NDEFHeader.RecLen, &ndefRecord[signedStart], len - signedStart, verbose);
 
         len += NDEFHeader.RecLen;
+
+        // a signature covers the records since the previous signature record
+        if (NDEFHeader.TypeNameFormat == tnfWellKnownRecord && ndef_type_is(&NDEFHeader, "Sig")) {
+            signedStart = len;
+        }
 
         if (NDEFHeader.MessageEnd)
             break;

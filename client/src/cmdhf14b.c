@@ -40,6 +40,7 @@
 #include "iclass_cmd.h"         // picopass defines
 #include "cmdhficlass.h"        // print_iclass_info
 #include "cmdhf.h"              // handle HF plot
+#include "cmdhfemrtd.h"         // detect_emrtd
 #include "atrs.h"               // atqbToEmulatedAtr
 #include "pla.h"                // ECP parsing
 #include "parsers/parsemykey.h" // MyKey / COGES
@@ -74,7 +75,7 @@
 static uint16_t apdu_frame_length = 0;
 static uint8_t prime_vt_addr = ISO14443B_PRIME_VT_ADDR_DEFAULT;
 static uint8_t prime_frame_seq = ISO14443B_PRIME_SEQUENCE_START;
-//static uint16_t ats_fsc[] = {16, 24, 32, 40, 48, 64, 96, 128, 256};
+static const uint16_t atqb_fsc[] = {16, 24, 32, 40, 48, 64, 96, 128, 256};
 static bool apdu_in_framing_enable = true;
 
 static int CmdHelp(const char *Cmd);
@@ -1382,6 +1383,15 @@ static int CmdHF14BRaw(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+// ATQB says if the card supports ISO14443-4
+static void hf14b_print_emrtd_hint(const uint8_t *atqb) {
+    if ((atqb[5] & 0x01) && detect_emrtd(true, false)) {
+        PrintAndLogEx(SUCCESS, "Possible types:");
+        PrintAndLogEx(SUCCESS, "   " _YELLOW_("eMRTD, passport or ID card"));
+        PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf emrtd info") "`");
+    }
+}
+
 // 14b get and print Full Info (as much as we know)
 static bool HF14B_Std_Info(bool verbose, bool do_aid_search) {
     // 14b get and print UID only (general info)
@@ -1414,6 +1424,7 @@ static bool HF14B_Std_Info(bool verbose, bool do_aid_search) {
             PrintAndLogEx(SUCCESS, " ATQB   : %s", sprint_hex(card.atqb, sizeof(card.atqb)));
             PrintAndLogEx(SUCCESS, " CHIPID : %02X", card.chipid);
             print_atqb_resp(card.atqb, card.cid);
+            hf14b_print_emrtd_hint(card.atqb);
 
             if (do_aid_search) {
                 hf14b_aid_search(verbose);
@@ -1813,7 +1824,7 @@ static bool HF14B_st_reader(bool verbose, uint32_t field) {
     return false;
 }
 
-static bool HF14B_std_reader(bool verbose, uint32_t field) {
+static bool HF14B_std_reader(bool verbose, uint32_t field, uint8_t *atqb) {
     iso14b_raw_cmd_t packet = {
         .flags = (field | ISO14B_SELECT_STD),
         .timeout = 0,
@@ -1845,6 +1856,7 @@ static bool HF14B_std_reader(bool verbose, uint32_t field) {
             PrintAndLogEx(SUCCESS, " ATQB   : %s", sprint_hex(card.atqb, sizeof(card.atqb)));
             PrintAndLogEx(SUCCESS, " CHIPID : %02X", card.chipid);
             print_atqb_resp(card.atqb, card.cid);
+            memcpy(atqb, card.atqb, sizeof(card.atqb));
             return true;
         }
         case PM3_ELENGTH: {
@@ -1902,7 +1914,7 @@ static bool HF14B_ask_ct_reader(bool verbose, uint32_t field) {
     return false;
 }
 
-static bool HF14B_picopass_reader(bool verbose, uint32_t field) {
+static bool HF14B_picopass_reader(bool loop, bool verbose, uint32_t field) {
 
     iso14b_raw_cmd_t packet = {
         .flags = (field | ISO14B_SELECT_PICOPASS),
@@ -1928,7 +1940,9 @@ static bool HF14B_picopass_reader(bool verbose, uint32_t field) {
                 return false;
             }
             memcpy(card, resp.data.asBytes, sizeof(picopass_hdr_t));
-            PrintAndLogEx(NORMAL, "");
+            if (loop == false) {
+                PrintAndLogEx(NORMAL, "");
+            }
             PrintAndLogEx(SUCCESS, "iCLASS / Picopass CSN: " _GREEN_("%s"), sprint_hex(card->csn, sizeof(card->csn)));
             free(card);
             return true;
@@ -2752,9 +2766,11 @@ int select_card_14443b_4(bool disconnect, iso14b_card_select_t *card) {
     };
     // Anticollision + SELECT STD card
     PacketResponseNG resp;
+    bool is_std = true;
     SendCommandNG(CMD_HF_ISO14443B_COMMAND, (uint8_t *)&packet, sizeof(iso14b_raw_cmd_t));
     if (WaitForResponseTimeout(CMD_HF_ISO14443B_COMMAND, &resp, TIMEOUT) == false) {
 
+        is_std = false;
         PrintAndLogEx(INFO, "Trying 14B Select SRx");
         // Anticollision + SELECT SR card
         packet.flags = (ISO14B_CONNECT | ISO14B_SELECT_SR | ISO14B_CLEARTRACE);
@@ -2782,12 +2798,13 @@ int select_card_14443b_4(bool disconnect, iso14b_card_select_t *card) {
 
     SetISODEPState(ISODEP_NFCB);
     apdu_frame_length = 0;
-    // get frame length from ATS in card data structure
+    // get frame length from ATQB in card data structure
     iso14b_card_select_t *vcard = (iso14b_card_select_t *) resp.data.asBytes;
-//    uint8_t fsci = vcard->atqb[1] & 0x0f;
-//    if (fsci < ARRAYLEN(ats_fsc)) {
-//        apdu_frame_length = ats_fsc[fsci];
-//    }
+    // Protocol Info byte 2, high nibble = Max_Frame_Size code (FSCI)
+    uint8_t fsci = vcard->atqb[5] >> 4;
+    if (is_std && fsci < ARRAYLEN(atqb_fsc)) {
+        apdu_frame_length = atqb_fsc[fsci];
+    }
 
     if (card) {
         memcpy(card, vcard, sizeof(iso14b_card_select_t));
@@ -2800,18 +2817,10 @@ int select_card_14443b_4(bool disconnect, iso14b_card_select_t *card) {
 }
 
 static int handle_14b_apdu(bool chainingin, uint8_t *datain, int datainlen,
-                           bool activateField, uint8_t *dataout, int maxdataoutlen,
+                           uint8_t *dataout, int maxdataoutlen,
                            int *dataoutlen, bool *chainingout, int user_timeout) {
 
     *chainingout = false;
-
-    if (activateField) {
-        // select with no disconnect and set frameLength
-        int selres = select_card_14443b_4(false, NULL);
-        if (selres != PM3_SUCCESS) {
-            return selres;
-        }
-    }
 
     iso14b_raw_cmd_t *packet = (iso14b_raw_cmd_t *)calloc(1, sizeof(iso14b_raw_cmd_t) + datainlen);
     if (packet == NULL) {
@@ -2905,19 +2914,29 @@ int exchange_14b_apdu(uint8_t *datain, int datainlen, bool activate_field,
     bool chaining = false;
     int res;
 
+    if (activate_field) {
+        // select with no disconnect, sets apdu_frame_length for the chaining below
+        res = select_card_14443b_4(false, NULL);
+        if (res != PM3_SUCCESS) {
+            return res;
+        }
+    }
+
+    // FSC unknown or above 256 (FSCI > 8)
+    int frame_len = (apdu_frame_length) ? apdu_frame_length : 256;
+
     // 3 byte here - 1b framing header, 2b crc16
     if (apdu_in_framing_enable &&
             ((apdu_frame_length && (datainlen > apdu_frame_length - 3)) || (datainlen > g_conn.max_cmd_data_size - 3))) {
 
         int clen = 0;
-        bool v_activate_field = activate_field;
 
         do {
-            int vlen = MIN(apdu_frame_length - 3, datainlen - clen);
+            int vlen = MIN(frame_len - 3, datainlen - clen);
             bool chainBlockNotLast = ((clen + vlen) < datainlen);
 
             *dataoutlen = 0;
-            res = handle_14b_apdu(chainBlockNotLast, &datain[clen], vlen, v_activate_field, dataout, maxdataoutlen, dataoutlen, &chaining, user_timeout);
+            res = handle_14b_apdu(chainBlockNotLast, &datain[clen], vlen, dataout, maxdataoutlen, dataoutlen, &chaining, user_timeout);
             if (res) {
                 if (leave_signal_on == false) {
                     switch_off_field_14b();
@@ -2937,7 +2956,6 @@ int exchange_14b_apdu(uint8_t *datain, int datainlen, bool activate_field,
             }
 
             clen += vlen;
-            v_activate_field = false;
             if (*dataoutlen) {
                 if (clen != datainlen) {
                     PrintAndLogEx(ERR, "APDU: I-block/R-block sequence error. Data len=%d, Sent=%d, Last packet len=%d", datainlen, clen, *dataoutlen);
@@ -2947,7 +2965,7 @@ int exchange_14b_apdu(uint8_t *datain, int datainlen, bool activate_field,
         } while (clen < datainlen);
 
     } else {
-        res = handle_14b_apdu(false, datain, datainlen, activate_field, dataout, maxdataoutlen, dataoutlen, &chaining, user_timeout);
+        res = handle_14b_apdu(false, datain, datainlen, dataout, maxdataoutlen, dataoutlen, &chaining, user_timeout);
         if (res != PM3_SUCCESS) {
             if (leave_signal_on == false) {
                 switch_off_field_14b();
@@ -2958,7 +2976,7 @@ int exchange_14b_apdu(uint8_t *datain, int datainlen, bool activate_field,
 
     while (chaining) {
         // I-block with chaining
-        res = handle_14b_apdu(false, NULL, 0, false, &dataout[*dataoutlen], maxdataoutlen, dataoutlen, &chaining, user_timeout);
+        res = handle_14b_apdu(false, NULL, 0, &dataout[*dataoutlen], maxdataoutlen, dataoutlen, &chaining, user_timeout);
         if (res != PM3_SUCCESS) {
             if (leave_signal_on == false) {
                 switch_off_field_14b();
@@ -3672,9 +3690,7 @@ int infoHF14B(bool verbose, bool do_aid_search) {
 
     // try unknown 14b read commands (to be identified later)
     //   could be read of calypso, CEPAS, moneo, or pico pass.
-    if (verbose) {
-        PrintAndLogEx(FAILED, "no 14443-B tag found");
-    }
+    PrintAndLogEx(FAILED, "no 14443-B tag found");
     return PM3_EOPABORTED;
 }
 
@@ -3684,10 +3700,11 @@ int readHF14B(bool loop, bool verbose, bool read_plot) {
     int res = PM3_SUCCESS;
     do {
         found = false;
+        uint8_t atqb[7] = {0};
 
         // all probes share one field: the first connects, it is dropped below
         // try std 14b (atqb)
-        found |= HF14B_std_reader(verbose, ISO14B_CONNECT);
+        found |= HF14B_std_reader(verbose, ISO14B_CONNECT, atqb);
         if (found)
             goto plot;
 
@@ -3697,7 +3714,7 @@ int readHF14B(bool loop, bool verbose, bool read_plot) {
             goto plot;
 
         // Picopass
-        found |= HF14B_picopass_reader(verbose, 0);
+        found |= HF14B_picopass_reader(loop, verbose, 0);
         if (found)
             goto plot;
 
@@ -3718,6 +3735,11 @@ int readHF14B(bool loop, bool verbose, bool read_plot) {
             goto plot;
 plot:
         switch_off_field_14b();
+
+        // atqb is only set for a std 14b card
+        if (loop == false) {
+            hf14b_print_emrtd_hint(atqb);
+        }
 
         if (read_plot) {
             res = handle_hf_plot(verbose);

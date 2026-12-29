@@ -163,6 +163,17 @@ bool path_is_regular_file(const char *path) {
     return S_ISREG(st.st_mode) != 0;
 }
 
+bool path_create_directory(const char *path) {
+    if (path == NULL) {
+        return false;
+    }
+#ifdef _WIN32
+    return _mkdir(path) == 0;
+#else
+    return mkdir(path, 0700) == 0;
+#endif
+}
+
 /**
  * @brief checks if path is an absolute path.
  * @param path
@@ -552,18 +563,8 @@ void truncate_filename(char *fn, uint16_t maxlen) {
 int saveFile(const char *preferredName, const char *suffix, const void *data, size_t datalen) {
     return saveFileEx(preferredName, suffix, data, datalen, spDefault);
 }
-int saveFileEx(const char *preferredName, const char *suffix, const void *data, size_t datalen, savePaths_t e_save_path) {
-    if (data == NULL || datalen == 0) {
-        return PM3_EINVARG;
-    }
-
-    char *fileName = newfilenamemcopyEx(preferredName, suffix, e_save_path);
-    if (fileName == NULL) {
-        return PM3_EMALLOC;
-    }
-
-    // We should have a valid filename now, e.g. dumpdata-3.bin
-
+// takes ownership of fileName
+static int save_file_binary(char *fileName, const void *data, size_t datalen, bool verbose) {
     // Opening file for writing in binary mode
     FILE *f = fopen(fileName, "wb");
     if (f == NULL) {
@@ -578,9 +579,38 @@ int saveFileEx(const char *preferredName, const char *suffix, const void *data, 
         free(fileName);
         return PM3_EFILE;
     }
-    PrintAndLogEx(SUCCESS, "Saved " _YELLOW_("%zu") " bytes to binary file `" _YELLOW_("%s") "`", datalen, fileName);
+    if (verbose) {
+        PrintAndLogEx(SUCCESS, "Saved " _YELLOW_("%zu") " bytes to binary file `" _YELLOW_("%s") "`", datalen, fileName);
+    }
     free(fileName);
     return PM3_SUCCESS;
+}
+
+int saveFileEx(const char *preferredName, const char *suffix, const void *data, size_t datalen, savePaths_t e_save_path) {
+    if (data == NULL || datalen == 0) {
+        return PM3_EINVARG;
+    }
+
+    char *fileName = newfilenamemcopyEx(preferredName, suffix, e_save_path);
+    if (fileName == NULL) {
+        return PM3_EMALLOC;
+    }
+
+    // We should have a valid filename now, e.g. dumpdata-3.bin
+    return save_file_binary(fileName, data, datalen, true);
+}
+
+// exact name, no save path, no -001 numbering, overwrites
+int saveFileOverwrite(const char *preferredName, const char *suffix, const void *data, size_t datalen, bool verbose) {
+    if (data == NULL || datalen == 0) {
+        return PM3_EINVARG;
+    }
+
+    char *fileName = filenamemcopy(preferredName, suffix);
+    if (fileName == NULL) {
+        return PM3_EMALLOC;
+    }
+    return save_file_binary(fileName, data, datalen, verbose);
 }
 
 int saveFileTXT(const char *preferredName, const char *suffix, const void *data, size_t datalen, savePaths_t e_save_path) {
@@ -1858,6 +1888,10 @@ int prepareJSON(json_t *root, JSONFileType ftype, uint8_t *data, size_t datalen,
                 JsonSaveInt(root, "$.Card.FreeMem", dump->freemem);
             }
 
+            if (dump->applist_refused) {
+                JsonSaveBoolean(root, "$.Card.AppListRefused", true);
+            }
+
             desfire_json_save_app(root, path, sizeof(path), &dump->picc);
 
             uint8_t appcount = dump->appcount;
@@ -2184,6 +2218,34 @@ int createMfcKeyDump(const char *preferredName, uint8_t sectorsCnt, const sector
     return PM3_SUCCESS;
 }
 
+// exact name, creates the file if missing
+int appendFileTXT(const char *preferredName, const char *text) {
+    if (text == NULL) {
+        return PM3_EINVARG;
+    }
+
+    char *fileName = filenamemcopy(preferredName, "");
+    if (fileName == NULL) {
+        return PM3_EMALLOC;
+    }
+
+    FILE *f = fopen(fileName, "a");
+    if (f == NULL) {
+        PrintAndLogEx(WARNING, "file not found or locked `" _YELLOW_("%s") "`", fileName);
+        free(fileName);
+        return PM3_EFILE;
+    }
+    size_t len = strlen(text);
+    size_t written = fwrite(text, 1, len, f);
+    if (fclose(f) != 0 || written != len) {
+        PrintAndLogEx(FAILED, "error, can't save the file `" _YELLOW_("%s") "`", fileName);
+        free(fileName);
+        return PM3_EFILE;
+    }
+    free(fileName);
+    return PM3_SUCCESS;
+}
+
 // --------- LOAD FILES
 int loadFile_safe(const char *preferredName, const char *suffix, void **pdata, size_t *datalen) {
     return loadFile_safeEx(preferredName, suffix, pdata, datalen, true);
@@ -2357,6 +2419,51 @@ int loadFile_TXTsafe(const char *preferredName, const char *suffix, void **pdata
     return PM3_SUCCESS;
 }
 
+int loadFilePM3(const char *preferredName, bool is_bin, int *data, size_t maxdatalen, size_t *datalen) {
+    if (data == NULL || datalen == NULL) {
+        return PM3_EINVARG;
+    }
+
+    char *path = NULL;
+    if (searchFile(&path, TRACES_SUBDIR, preferredName, ".pm3", true) != PM3_SUCCESS) {
+        if (searchFile(&path, TRACES_SUBDIR, preferredName, "", false) != PM3_SUCCESS) {
+            return PM3_EFILE;
+        }
+    }
+
+    FILE *f = fopen(path, is_bin ? "rb" : "r");
+    if (f == NULL) {
+        PrintAndLogEx(WARNING, "couldn't open `" _YELLOW_("%s") "`", path);
+        free(path);
+        return PM3_EFILE;
+    }
+    free(path);
+
+    size_t n = 0;
+    if (is_bin) {
+        uint8_t val;
+        while ((n < maxdatalen) && fread(&val, 1, 1, f)) {
+            data[n++] = val - 127;
+        }
+    } else {
+        char line[80];
+        while ((n < maxdatalen) && fgets(line, sizeof(line), f)) {
+            data[n++] = atoi(line);
+        }
+    }
+    fclose(f);
+
+    *datalen = n;
+    return PM3_SUCCESS;
+}
+
+FILE *openFileRead(const char *path) {
+    if (path == NULL) {
+        return NULL;
+    }
+    return fopen(path, "r");
+}
+
 // Loads a text file of hex lines, skipping lines that start with skip_char.
 static int load_hex_text_safe(const char *preferredName, char skip_char, const char *label, void **pdata, size_t *datalen) {
     char *path;
@@ -2436,6 +2543,13 @@ static int load_hex_text_safe(const char *preferredName, char skip_char, const c
         free(*pdata);
         *pdata = NULL;
         return retval;
+    }
+
+    // realloc to 0 frees the buffer
+    if (counter == 0) {
+        free(*pdata);
+        *pdata = NULL;
+        return PM3_ESOFT;
     }
 
     uint8_t *newdump = realloc(*pdata, counter);
@@ -3778,6 +3892,9 @@ int loadFileJSONex(const char *preferredName, void *data, size_t maxdatalen, siz
             dump->freemem = json_integer_value(jfree);
             dump->freemem_ok = true;
         }
+
+        json_t *jrefused = json_path_get(root, "$.Card.AppListRefused");
+        dump->applist_refused = json_is_true(jrefused);
 
         dump->picc.aid = 0x000000;
 
@@ -6196,7 +6313,7 @@ int pm3_save_dump(const char *fn, uint8_t *d, size_t n, JSONFileType jsft) {
         return PM3_EINVARG;
     }
 
-    int res = saveFile(fn, ".bin", d, n);
+    int res = saveFileEx(fn, ".bin", d, n, spDump);
     int res_json = saveFileJSON(fn, jsft, d, n, NULL);
     return (res != PM3_SUCCESS) ? res : res_json;
 }
@@ -6210,7 +6327,7 @@ int pm3_save_dump_cb(const char *fn, uint8_t *d, size_t n, JSONFileType jsft, vo
         return PM3_EINVARG;
     }
 
-    int res = saveFile(fn, ".bin", d, n);
+    int res = saveFileEx(fn, ".bin", d, n, spDump);
     int res_json = saveFileJSON(fn, jsft, d, n, callback);
     return (res != PM3_SUCCESS) ? res : res_json;
 }

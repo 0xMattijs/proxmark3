@@ -44,6 +44,7 @@
 #include "cmdhfsecc.h"      // iClass SE Config Card
 #include "cmdhffudan.h"     // Fudan cards
 #include "cmdhfgallagher.h" // Gallagher DESFire cards
+#include "cmdhfgeldkarte.h" // GeldKarte / girogo
 #include "cmdhfgp.h"        // GlobalPlatform
 #include "cmdhfgst.h"       // Google Smart Tap
 #include "cmdhficlass.h"    // ICLASS
@@ -58,6 +59,7 @@
 #include "cmdhfmfu.h"       // ULTRALIGHT/NTAG etc
 #include "cmdhfmfdes.h"     // DESFIRE
 #include "cmdhfntag424.h"   // NTAG 424 DNA
+#include "cmdhfprotectimus.h"  // Protectimus SLIM NFC
 #include "cmdhfsaflok.h"    // Saflok
 #include "cmdhfseos.h"      // SEOS
 #include "cmdhfst25ta.h"    // ST25TA
@@ -111,6 +113,7 @@ int CmdHFSearch(const char *Cmd) {
     bool pm5_info = (verbose && IfPm5());
 
     uint8_t success[COUNT_OF_PROTOCOLS] = {0};
+    bool is_ictel = false;
 
     PROMPT_CLEARLINE;
     PrintAndLogEx(INPLACE, "Searching for ThinFilm tag...");
@@ -145,18 +148,24 @@ int CmdHFSearch(const char *Cmd) {
     PROMPT_CLEARLINE;
     PrintAndLogEx(INPLACE, "Searching for ISO14443-A tag...");
     if (IfPm3Iso14443a()) {
-        int sel_state = infoHF14A(false, false, false, (pm5_info == false));
+        int sel_state = infoHF14A(false, false, false, (pm5_info == false), false);
         if (sel_state > 0) {
-            PrintAndLogEx(SUCCESS, "\nValid " _GREEN_("ISO 14443-A tag") " found\n");
+            PrintAndLogEx(SUCCESS, "Valid " _GREEN_("ISO 14443-A tag") " found\n");
             success[ISO_14443A] = true;
             res = PM3_SUCCESS;
 
-            if (sel_state == 1)
-                infoHF14A4Applications(verbose);
+            // the AID search knows better than the ATQA / SAK guess
+            if (sel_state == 1 && infoHF14A4Applications(verbose) == 0) {
+                hf14a_print_held_hints();
+            }
 
             // ISO14443-A timeslot, the NTT IC telephone card
-            if (sel_state == 5 && info_ictel(false) == PM3_SUCCESS) {
-                PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf ictel") "` commands\n");
+            if (sel_state == 5) {
+                if (pm5_info) {
+                    is_ictel = detect_ictel();
+                } else if (info_ictel(false) == PM3_SUCCESS) {
+                    PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf ictel") "` commands\n");
+                }
             }
         }
     }
@@ -296,6 +305,10 @@ int CmdHFSearch(const char *Cmd) {
                 info_cmd = "hf mfu info";
             } else if (success[ISO_14443A] && types == MTDESFIRE) {
                 info_cmd = "hf mfdes info";
+            } else if (success[ISO_14443A] && types == MTPIV) {
+                info_cmd = "piv info";
+            } else if (is_ictel) {
+                info_cmd = "hf ictel info";
             } else if (success[ISO_14443B]) {
                 info_cmd = "hf 14b info";
             } else if (success[ISO_15693]) {
@@ -319,6 +332,10 @@ int CmdHFSearch(const char *Cmd) {
 
         if ((types & MTCLASSIC) == MTCLASSIC) {
             PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`hf mf info`"));
+        }
+
+        if (is_ictel) {
+            PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf ictel info") "`");
         }
     }
 
@@ -747,6 +764,7 @@ static int CmdHFList(const char *Cmd) {
 #define RID_SHORT_MS        100.0            // captures below this rarely span a full poll cycle
 #define RID_MAX_WAIT_MS     250              // random wait between short captures
 #define RID_LATE_US         15000            // FeliCa polls start about 20 ms after field on
+#define RID_MAX_LOST        3                // lost downloads before the run gives up
 
 enum { RID_14A, RID_14B, RID_15, RID_FELICA, RID_COUNT };
 static const char *const rid_labels[RID_COUNT] = {"ISO14443-A...", "ISO14443-B...", "ISO15693.....", "FeliCa......."};
@@ -931,13 +949,14 @@ static int CmdHFReaderId(const char *Cmd) {
     hf_sniff_t params = {0};
     uint32_t counts[RID_COUNT] = {0};
     uint32_t done = 0;
+    uint32_t lost = 0;
     uint64_t total = 0;
 
     if (is_short) {
         srand(time(NULL));
     }
 
-    for (; done < captures; done++) {
+    while (done < captures) {
         // avoid running in step with the poll cycle of the reader
         if (is_short && done) {
             msleep(rand() % RID_MAX_WAIT_MS);
@@ -951,6 +970,16 @@ static int CmdHFReaderId(const char *Cmd) {
         if (res == PM3_EOPABORTED) {
             break;
         }
+
+        // a failed download costs one capture, not the run
+        if (res == PM3_ETIMEOUT) {
+            if (++lost < RID_MAX_LOST) {
+                continue;
+            }
+            PrintAndLogEx(WARNING, "%u downloads failed, stopping", lost);
+            break;
+        }
+
         if (res != PM3_SUCCESS) {
             return res;
         }
@@ -969,10 +998,11 @@ static int CmdHFReaderId(const char *Cmd) {
         }
         rid_classify(edges, n, counts, verbose);
         free(edges);
+        done++;
     }
 
     if (done == 0) {
-        return PM3_EOPABORTED;
+        return (lost >= RID_MAX_LOST) ? PM3_ETIMEOUT : PM3_EOPABORTED;
     }
 
     PrintAndLogEx(NORMAL, "");
@@ -1013,6 +1043,7 @@ static command_t CommandTable[] = {
     {"fmcos",       CmdHFFmcos,       AlwaysAvailable, "{ FMCOS CPU cards...                  }"},
     {"fudan",       CmdHFFudan,       AlwaysAvailable, "{ Fudan RFIDs...                      }"},
     {"gallagher",   CmdHFGallagher,   AlwaysAvailable, "{ Gallagher DESFire RFIDs...          }"},
+    {"geldkarte",   CmdHFGeldkarte,   AlwaysAvailable, "{ German GeldKarte / girogo e-purse... }"},
     {"goodisplay",  CmdHFGoodisplay,  AlwaysAvailable, "{ Goodisplay NFC ePaper...            }"},
     {"gp",          CmdHFGP,          AlwaysAvailable, "{ GlobalPlatform secure elements...   }"},
     {"gst",         CmdHFGST,         AlwaysAvailable, "{ Google Smart Tap passes...          }"},
@@ -1029,6 +1060,7 @@ static command_t CommandTable[] = {
     {"mfu",         CmdHFMFUltra,     AlwaysAvailable, "{ MIFARE Ultralight RFIDs...          }"},
     {"mfdes",       CmdHFMFDes,       AlwaysAvailable, "{ MIFARE Desfire RFIDs...             }"},
     {"ntag424",     CmdHF_ntag424,    AlwaysAvailable, "{ NXP NTAG 4242 DNA RFIDs...          }"},
+    {"protectimus", CmdHFProtectimus, AlwaysAvailable, "{ Protectimus SLIM NFC TOTP tokens... }"},
     {"saflok",      CmdHFSaflok,      AlwaysAvailable, "{ Saflok MFC RFIDs...                 }"},
     {"seos",        CmdHFSeos,        AlwaysAvailable, "{ SEOS RFIDs...                       }"},
     {"st25ta",      CmdHFST25TA,      AlwaysAvailable, "{ ST25TA RFIDs...                     }"},

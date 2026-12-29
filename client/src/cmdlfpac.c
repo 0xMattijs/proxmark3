@@ -212,7 +212,8 @@ static int CmdPacReader(const char *Cmd) {
     }
 
     do {
-        lf_read(false, 4096 * 2 + 20);
+        // room for two preambles
+        lf_read(false, 10000);
         demodPac(!cm);
     } while (cm && (kbd_enter_pressed() == false));
 

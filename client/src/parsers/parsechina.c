@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "commonutil.h"         // MemBeToUint2byte
 #include "ui.h"                 // PrintAndLogEx
 #include "util.h"               // sprint_hex_inrow
 
@@ -35,6 +36,9 @@
 
 static const uint8_t china_aid_tunion[] = {0xA0, 0x00, 0x00, 0x06, 0x32, 0x01, 0x01, 0x05};
 static const uint8_t china_aid_cityunion[] = {0xA0, 0x00, 0x00, 0x00, 0x03, 0x86, 0x98, 0x07, 0x01};
+
+// card number issuer codes, from TransitICScanner cnTunion
+#define TUNION_ISSUERS          "parsers/tunion_issuers"
 
 static bool china_name_is(const transit_china_card_t *card, const void *name, size_t len) {
     return card != NULL && card->name_len == len && memcmp(card->name, name, len) == 0;
@@ -214,6 +218,29 @@ static bool tunion_serial_str(const transit_china_card_t *card, char *out, size_
     return true;
 }
 
+// card number digits 4..8, after the fixed 0310 prefix
+static bool tunion_issuer_id(const transit_china_card_t *card, char *out, size_t outlen) {
+    if (china_has(&card->file15, 10, 5) == false) {
+        return false;
+    }
+    snprintf(out, outlen, "%.5s", sprint_hex_inrow(card->file15.data + 10, 5) + 4);
+    return true;
+}
+
+static void tunion_print_issuer(const transit_china_card_t *card) {
+    char id[8];
+    if (tunion_issuer_id(card, id, sizeof(id)) == false) {
+        return;
+    }
+    const char *name = transit_table_field(TUNION_ISSUERS, id, "name");
+    const char *local = transit_table_field(TUNION_ISSUERS, id, "local_name");
+    if (name == NULL || local == NULL) {
+        transit_print_kv("Issuer", TRANSIT_NA " ( %s )", id);
+        return;
+    }
+    transit_print_kv("Issuer", "%s, %s ( %s )", local, name, id);
+}
+
 static bool tunion_balance(const transit_china_card_t *card, int64_t *out) {
     if (card->has_balance[0] == false) {
         return false;
@@ -224,6 +251,68 @@ static bool tunion_balance(const transit_china_card_t *card, int64_t *out) {
     }
     *out = bal;
     return true;
+}
+
+// EF 17: country 0..3, province 4..5, city 6..7, union card type 8..9, card type 10, all hex
+static void tunion_print_region(const transit_china_file_t *f) {
+    if (china_has(f, 0, 8)) {
+        transit_print_kv("Region", "country %s, province %04X, city %04X", sprint_hex_inrow(f->data, 4),
+                         MemBeToUint2byte(f->data + 4), MemBeToUint2byte(f->data + 6));
+    }
+    if (china_has(f, 8, 3)) {
+        transit_print_kv("Card type", "%02X ( union type %04X )", f->data[10], MemBeToUint2byte(f->data + 8));
+    }
+}
+
+// SFI 1E: type 0, id 1..2, amount 17..20, signed balance 21..24, BCD time 25..31
+static bool tunion_trip_valid(const uint8_t *r) {
+    bool ff = true;
+    for (size_t i = 0; i < TRANSIT_CHINA_TRIP_REC_LEN && ff; i++) {
+        ff = (r[i] == 0xFF);
+    }
+    return ff == false && transit_is_zero(r, TRANSIT_CHINA_TRIP_REC_LEN) == false;
+}
+
+// type 03 is a station record without amount, 04 / 06 are fares
+static void tunion_trip_str(char *out, size_t outlen, const uint8_t *r) {
+    char what[48], balance[24];
+    uint32_t cost = (uint32_t)transit_bits_be(r + 17, 4, 0, 32);
+    int32_t bal = (int32_t)transit_bits_be(r + 21, 4, 0, 32);
+    if (r[0] == 0x03) {
+        snprintf(what, sizeof(what), "station");
+    } else {
+        char amount[24];
+        bool fare = (r[0] == 0x04 || r[0] == 0x06);
+        transit_money_str(amount, sizeof(amount), fare ? -(int64_t)cost : (int64_t)cost, 2, "CNY");
+        if (fare) {
+            snprintf(what, sizeof(what), "fare, %s", amount);
+        } else {
+            snprintf(what, sizeof(what), "type 0x%02X, %s", r[0], amount);
+        }
+    }
+    transit_money_str(balance, sizeof(balance), bal, 2, "CNY");
+    snprintf(out, outlen, "%02X%02X-%02X-%02X %02X:%02X:%02X  #%u, %s, balance %s",
+             r[25], r[26], r[27], r[28], r[29], r[30], r[31], MemBeToUint2byte(r + 1), what, balance);
+}
+
+static void tunion_print_trips(const transit_china_card_t *card) {
+    bool section = false;
+    unsigned n = 0;
+    for (uint8_t i = 0; i < card->trip_count && i < TRANSIT_CHINA_TRIP_MAX; i++) {
+        if (tunion_trip_valid(card->trip[i]) == false) {
+            continue;
+        }
+
+        if (section == false) {
+            transit_print_section("Trips");
+            section = true;
+        }
+
+        char label[16], buf[128];
+        snprintf(label, sizeof(label), "Trip %u", ++n);
+        tunion_trip_str(buf, sizeof(buf), card->trip[i]);
+        transit_print_kv(label, "%s", buf);
+    }
 }
 
 bool is_valid_tunion_card(const transit_china_card_t *card) {
@@ -240,10 +329,13 @@ int tunion_parser_parse(const transit_china_card_t *card) {
     transit_print_header("China T-Union");
     china_print_name(card);
     transit_print_kv("Card number", _YELLOW_("%s"), tunion_serial_str(card, buf, sizeof(buf)) ? buf : TRANSIT_NA);
+    tunion_print_issuer(card);
     bool has = tunion_balance(card, &bal);
     china_print_balance(has, bal);
     china_print_validity(&card->file15, 20, 24);
+    tunion_print_region(&card->file17);
     china_print_trips(card, false);
+    tunion_print_trips(card);
     return PM3_SUCCESS;
 }
 
@@ -439,7 +531,8 @@ int tunion_selftest(void) {
 
     transit_china_card_t card;
     china_test_card(&card, china_aid_tunion, sizeof(china_aid_tunion));
-    static const uint8_t sn[] = {0x03, 0x10, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78, 0x90, 0x12};
+    // Shanghai issuer 47700
+    static const uint8_t sn[] = {0x03, 0x10, 0x47, 0x70, 0x01, 0x23, 0x45, 0x67, 0x89, 0x01};
     card.file15.len = 30;
     memcpy(card.file15.data + 10, sn, sizeof(sn));
     transit_set_bits_be(card.file15.data + 20, 4, 0, 32, 0x20190301);
@@ -452,13 +545,40 @@ int tunion_selftest(void) {
     char buf[128];
     int64_t bal = 0;
     bool ok = transit_china_check_identify("identify", &card, "China T-Union", TRANSIT_ID_MATCH);
-    ok &= transit_check_str("serial", tunion_serial_str(&card, buf, sizeof(buf)) ? buf : "", "3100000123456789012");
+    ok &= transit_check_str("serial", tunion_serial_str(&card, buf, sizeof(buf)) ? buf : "", "3104770012345678901");
+    ok &= transit_check_str("issuer id", tunion_issuer_id(&card, buf, sizeof(buf)) ? buf : "", "47700");
+    ok &= transit_check_str("issuer", transit_table_field(TUNION_ISSUERS, buf, "local_name"), "\xE4\xB8\x8A\xE6\xB5\xB7\xE5\x85\xAC\xE5\x85\xB1\xE4\xBA\xA4\xE9\x80\x9A\xE5\x8D\xA1");
+    ok &= transit_check_str("issuer place", transit_table_field(TUNION_ISSUERS, "48500", "name"), "Hong Kong");
     ok &= transit_check("balance", tunion_balance(&card, &bal) ? (uint64_t)bal : UINT64_MAX, 1234);
     ok &= china_check_date("valid from", &card.file15, 20, "2019-03-01");
     ok &= china_check_date("valid to", &card.file15, 24, "2029-03-01");
     china_trip_str(buf, sizeof(buf), card.log[0], false);
     ok &= transit_check_str("trip", buf, "2019-03-14 08:30:59  #7, composite purchase, 2.00 CNY, terminal 123456789ABC");
     ok &= transit_check("empty trip skipped", china_trip_valid(card.log[1]), 0);
+
+    // EF 17 Shanghai, SFI 1E fare 3.00 leaving 9.34, unused record FF
+    static const uint8_t ef17[] = {0x00, 0x00, 0x01, 0x56, 0x31, 0x00, 0x31, 0x00, 0x00, 0x01, 0x02};
+    card.file17.len = sizeof(ef17);
+    memcpy(card.file17.data, ef17, sizeof(ef17));
+    static const uint8_t when[] = {0x20, 0x25, 0x11, 0x02, 0x18, 0x05, 0x09};
+    card.trip_count = 2;
+    card.trip[0][0] = 0x06;
+    transit_set_bits_be(card.trip[0] + 1, 2, 0, 16, 42);
+    transit_set_bits_be(card.trip[0] + 17, 4, 0, 32, 300);
+    transit_set_bits_be(card.trip[0] + 21, 4, 0, 32, 934);
+    memcpy(card.trip[0] + 25, when, sizeof(when));
+    memset(card.trip[1], 0xFF, TRANSIT_CHINA_TRIP_REC_LEN);
+    tunion_trip_str(buf, sizeof(buf), card.trip[0]);
+    ok &= transit_check_str("SFI 1E trip", buf, "2025-11-02 18:05:09  #42, fare, -3.00 CNY, balance 9.34 CNY");
+    ok &= transit_check("FF trip skipped", tunion_trip_valid(card.trip[1]), 0);
+    // negative balance is signed
+    transit_set_bits_be(card.trip[0] + 21, 4, 0, 32, 0xFFFFFF38U);
+    card.trip[0][0] = 0x03;
+    tunion_trip_str(buf, sizeof(buf), card.trip[0]);
+    ok &= transit_check_str("station trip", buf, "2025-11-02 18:05:09  #42, station, balance -2.00 CNY");
+    if (ok) {
+        ok &= (tunion_parser_parse(&card) == PM3_SUCCESS);
+    }
 
     // zero balance falls back to the negative purse
     transit_set_bits_be(card.balance[0], 4, 0, 32, 0x80000000U);

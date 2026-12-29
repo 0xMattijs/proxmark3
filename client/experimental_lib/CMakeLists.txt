@@ -231,21 +231,6 @@ if (NOT SKIPWHEREAMISYSTEM EQUAL 1)
     endif (WHEREAMI_INCLUDE_DIRS AND WHEREAMI_LIBRARIES)
 endif (NOT SKIPWHEREAMISYSTEM EQUAL 1)
 
-# These must be set BEFORE add_subdirectory(deps): CMake copies the
-# current variable scope into a subdirectory at that point, so flags set
-# further down never reach the bundled deps and jansson fails the
-# -Werror=stringop-overflow false positive on its own.
-# GCC 10 has issues with false positives on stringop-overflow,
-# let's disable them for now (cf https://gcc.gnu.org/bugzilla/show_bug.cgi?id=92955, https://gcc.gnu.org/bugzilla/show_bug.cgi?id=94335)
-# beware these flags didn't exist for GCC < 7
-if(CMAKE_COMPILER_IS_GNUCXX)
-    execute_process(COMMAND ${CMAKE_C_COMPILER} -dumpversion OUTPUT_VARIABLE GCC_VERSION)
-    if (GCC_VERSION VERSION_GREATER 10.0 OR GCC_VERSION VERSION_EQUAL 10.0)
-        set(CMAKE_C_FLAGS "-Wno-stringop-overflow -Wno-error=stringop-overflow ${CMAKE_C_FLAGS}")
-        set(CMAKE_CXX_FLAGS "-Wno-stringop-overflow -Wno-error=stringop-overflow ${CMAKE_CXX_FLAGS}")
-    endif()
-endif(CMAKE_COMPILER_IS_GNUCXX)
-
 add_subdirectory(${PM3_ROOT}/client/deps deps)
 
 set (TARGET_SOURCES
@@ -374,6 +359,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/cmdhffmcos.c
         ${PM3_ROOT}/client/src/cmdhffudan.c
         ${PM3_ROOT}/client/src/cmdhfgallagher.c
+        ${PM3_ROOT}/client/src/cmdhfgeldkarte.c
         ${PM3_ROOT}/client/src/cmdhfgoodisplay.c
         ${PM3_ROOT}/client/src/cmdhfgp.c
         ${PM3_ROOT}/client/src/cmdhfgst.c
@@ -392,6 +378,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/cmdhfmfsen.c
         ${PM3_ROOT}/client/src/cmdhfmfu.c
         ${PM3_ROOT}/client/src/cmdhfntag424.c
+        ${PM3_ROOT}/client/src/cmdhfprotectimus.c
         ${PM3_ROOT}/client/src/cmdhfsaflok.c
         ${PM3_ROOT}/client/src/cmdhfsecc.c
         ${PM3_ROOT}/client/src/cmdhfseos.c
@@ -406,6 +393,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/cmdhfxerox.c
         ${PM3_ROOT}/client/src/cmdhw.c
         ${PM3_ROOT}/client/src/cmdlf.c
+        ${PM3_ROOT}/client/src/cmdlfavid.c
         ${PM3_ROOT}/client/src/cmdlfawid.c
         ${PM3_ROOT}/client/src/cmdlfcotag.c
         ${PM3_ROOT}/client/src/cmdlfdestron.c
@@ -471,6 +459,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/hidsio.c
         ${PM3_ROOT}/client/src/hitagaes_core.c
         ${PM3_ROOT}/client/src/hitagpro_core.c
+        ${PM3_ROOT}/client/src/iso3166.c
         ${PM3_ROOT}/client/src/iso4217.c
         ${PM3_ROOT}/client/src/jansson_path.c
         ${PM3_ROOT}/client/src/jsonutils.c
@@ -490,6 +479,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/parsers/parseandalucia.c
         ${PM3_ROOT}/client/src/parsers/parsebambu.c
         ${PM3_ROOT}/client/src/parsers/parsebanapass.c
+        ${PM3_ROOT}/client/src/parsers/parsebangkokmrt.c
         ${PM3_ROOT}/client/src/parsers/parsebilheteunico.c
         ${PM3_ROOT}/client/src/parsers/parsebip.c
         ${PM3_ROOT}/client/src/parsers/parsebmwkey.c
@@ -501,21 +491,26 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/parsers/parsecsc.c
         ${PM3_ROOT}/client/src/parsers/parseclipper.c
         ${PM3_ROOT}/client/src/parsers/parsedisneyinfinity.c
+        ${PM3_ROOT}/client/src/parsers/parsedocard.c
         ${PM3_ROOT}/client/src/parsers/parseeasycard.c
         ${PM3_ROOT}/client/src/parsers/parseedy.c
         ${PM3_ROOT}/client/src/parsers/parseerg.c
         ${PM3_ROOT}/client/src/parsers/parseezlink.c
+        ${PM3_ROOT}/client/src/parsers/parsefcf.c
         ${PM3_ROOT}/client/src/parsers/parsegautrain.c
+        ${PM3_ROOT}/client/src/parsers/parsegeldkarte.c
         ${PM3_ROOT}/client/src/parsers/parsehi.c
         ${PM3_ROOT}/client/src/parsers/parseholo.c
         ${PM3_ROOT}/client/src/parsers/parsehotel.c
         ${PM3_ROOT}/client/src/parsers/parsehworld.c
         ${PM3_ROOT}/client/src/parsers/parsehsl.c
+        ${PM3_ROOT}/client/src/parsers/parseicash.c
         ${PM3_ROOT}/client/src/parsers/parseintercard.c
         ${PM3_ROOT}/client/src/parsers/parseintercode.c
         ${PM3_ROOT}/client/src/parsers/parseintercodemfdes.c
         ${PM3_ROOT}/client/src/parsers/parseintertic.c
         ${PM3_ROOT}/client/src/parsers/parseitso.c
+        ${PM3_ROOT}/client/src/parsers/parsejpbus.c
         ${PM3_ROOT}/client/src/parsers/parsekazan.c
         ${PM3_ROOT}/client/src/parsers/parsekmt.c
         ${PM3_ROOT}/client/src/parsers/parseksx6924.c
@@ -530,10 +525,14 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/parsers/parsemobib.c
         ${PM3_ROOT}/client/src/parsers/parsemrtul.c
         ${PM3_ROOT}/client/src/parsers/parsemyki.c
+        ${PM3_ROOT}/client/src/parsers/parsenanaco.c
+        ${PM3_ROOT}/client/src/parsers/parsenatbieb.c
         ${PM3_ROOT}/client/src/parsers/parsenextfare.c
         ${PM3_ROOT}/client/src/parsers/parsenextfareul.c
         ${PM3_ROOT}/client/src/parsers/parsenol.c
+        ${PM3_ROOT}/client/src/parsers/parsentasu.c
         ${PM3_ROOT}/client/src/parsers/parseoctopus.c
+        ${PM3_ROOT}/client/src/parsers/parseokica.c
         ${PM3_ROOT}/client/src/parsers/parseopal.c
         ${PM3_ROOT}/client/src/parsers/parseopus.c
         ${PM3_ROOT}/client/src/parsers/parseorca.c
@@ -543,6 +542,7 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/parsers/parsepisa.c
         ${PM3_ROOT}/client/src/parsers/parseplantain.c
         ${PM3_ROOT}/client/src/parsers/parseppk.c
+        ${PM3_ROOT}/client/src/parsers/parserapica.c
         ${PM3_ROOT}/client/src/parsers/parseravkav.c
         ${PM3_ROOT}/client/src/parsers/parserenfe.c
         ${PM3_ROOT}/client/src/parsers/parsericaricami.c
@@ -560,7 +560,9 @@ set (TARGET_SOURCES
         ${PM3_ROOT}/client/src/parsers/parsetrt.c
         ${PM3_ROOT}/client/src/parsers/parsevenezia.c
         ${PM3_ROOT}/client/src/parsers/parseumarsh.c
+        ${PM3_ROOT}/client/src/parsers/parseunivcoop.c
         ${PM3_ROOT}/client/src/parsers/parseventra.c
+        ${PM3_ROOT}/client/src/parsers/parsewaon.c
         ${PM3_ROOT}/client/src/parsers/parsewarsaw.c
         ${PM3_ROOT}/client/src/parsers/parsewashcity.c
         ${PM3_ROOT}/client/src/parsers/parseyargor.c
@@ -689,11 +691,7 @@ if (NOT SKIPGD EQUAL 1 AND GD_FOUND)
 endif (NOT SKIPGD EQUAL 1 AND GD_FOUND)
 
 if(PLATFORM STREQUAL "PM3ICOPYX")
-    add_definitions("-DICOPYX" "-DXC3")
-endif()
-
-if(PLATFORM STREQUAL "PM3ULTIMATE")
-    add_definitions("-DXC2S50")
+    add_definitions("-DICOPYX")
 endif()
 
 if (WHEREAMI_FOUND)

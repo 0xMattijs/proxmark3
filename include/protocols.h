@@ -269,7 +269,6 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 // bit 4 - turn off FPGA
 // bit 5 - set datain instead of issuing USB reply (called via ARM for StandAloneMode14a)
 // bit 6 - wipe tag.
-// bit 7 - use USCUID/GDM (20/23) magic wakeup
 #define MAGIC_UID                   0x01
 #define MAGIC_WUPC                  0x02
 #define MAGIC_HALT                  0x04
@@ -277,7 +276,6 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define MAGIC_OFF                   0x10
 #define MAGIC_DATAIN                0x20
 #define MAGIC_WIPE                  0x40
-#define MAGIC_GDM_ALT_WUPC          0x80
 #define MAGIC_SINGLE                (MAGIC_HALT | MAGIC_INIT | MAGIC_OFF) //0x1E
 
 // by CMD_HF_MIFARE_CIDENT / Flags
@@ -487,6 +485,7 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define ISO15693_LOCK_DSFID                  0x2A
 #define ISO15693_GET_SYSTEM_INFO             0x2B
 #define ISO15693_READ_MULTI_SECSTATUS        0x2C
+#define ISO15693_EXT_READBLOCK               0x30  // 2 byte block number
 // NXP/Philips custom commands
 #define ISO15693_INVENTORY_READ              0xA0
 #define ISO15693_FAST_INVENTORY_READ         0xA1
@@ -512,6 +511,26 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define ISO15693_64BIT_PASSWORD_PROTECTION   0xBB
 #define ISO15693_STAYQUIET_PERSISTENT        0xBC
 #define ISO15693_READ_SIGNATURE              0xBD
+
+// GET SYSTEM INFO info flags, optional fields in the answer
+#define ISO15693_SYSINFO_DSFID               0x01
+#define ISO15693_SYSINFO_AFI                 0x02
+#define ISO15693_SYSINFO_MEMSIZE             0x04
+#define ISO15693_SYSINFO_ICREF               0x08
+
+// SLIX PROTECT PAGE access conditions, low page. High page is << 4
+#define ISO15693_SLIX_PROT_READ              0x01
+#define ISO15693_SLIX_PROT_WRITE             0x02
+#define ISO15693_SLIX_PROT_HI_SHIFT          4
+
+// GET NXP SYSTEM INFO feature flags, byte 0
+#define ISO15693_NXP_FEAT_INVREAD_EXT        0x20
+#define ISO15693_NXP_FEAT_CID                0x80
+
+// INVENTORY READ, extended mode bit in the mask length, and extended options
+#define ISO15693_INVREAD_EXTENDED            0x80
+#define ISO15693_INVREAD_CID_RESPONSE        0x08
+#define ISO15693_INVREAD_SKIP_DATA           0x10
 
 //
 #define ISO15693_MAGIC_WRITE                 0xE0
@@ -662,6 +681,10 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define ISO7816_CLA_NOT_SUPPORTED               0x6E00 // CLA value not supported
 #define ISO7816_UNKNOWN                         0x6F00 // No precise diagnosis
 
+
+// MIFARE DESFire value file option byte
+#define MFDES_VALUE_OPT_LIMITED_CREDIT   0x01
+#define MFDES_VALUE_OPT_FREE_GETVALUE    0x02
 
 // MIFARE DESFire command set:
 #define MFDES_AUTHENTICATE               0x0A  // AUTHENTICATE_NATIVE

@@ -139,7 +139,7 @@ static int CmdHFCipurseInfo(const char *Cmd) {
     CLIParserFree(ctx);
 
     // info about 14a part
-    infoHF14A(false, false, false, true);
+    infoHF14A(false, false, false, true, true);
 
     // CIPURSE info
     PrintAndLogEx(INFO, "------------------- " _CYAN_("CIPURSE Info") " --------------------");
@@ -174,7 +174,7 @@ static int CmdHFCipurseInfo(const char *Cmd) {
     }
 
     res = CIPURSESelect(false, true, buf, sizeof(buf), &len, &sw);
-    if (res) {
+    if (res && res != PM3_EAPDU_FAIL) {
         DropField();
         return res;
     }

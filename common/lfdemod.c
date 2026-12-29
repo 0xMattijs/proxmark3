@@ -1139,6 +1139,8 @@ int DetectPSKClock(uint8_t *dest, size_t size, int clock, size_t *firstPhaseShif
     size_t i = findModStart(dest, size, *fc);
 
     firstFullWave = pskFindFirstPhaseShift(dest, size, curPhase, i, *fc, &fullWaveLen);
+    // stays 0 for a trace without a phase shift. The 160 below is only where the clock search starts
+    *firstPhaseShift = firstFullWave;
     if (firstFullWave == 0) {
         // no phase shift detected - could be all 1's or 0's - doesn't matter where we start
         // so skip a little to ensure we are past any Start Signal
@@ -1146,7 +1148,6 @@ int DetectPSKClock(uint8_t *dest, size_t size, int clock, size_t *firstPhaseShif
         fullWaveLen = 0;
     }
 
-    *firstPhaseShift = firstFullWave;
     if (g_debugMode == 2) prnt("DEBUG PSK: firstFullWave: %zu, waveLen: %d", firstFullWave, fullWaveLen);
 
     // Avoid autodetect if user selected a clock
@@ -1986,11 +1987,18 @@ static size_t aggregate_bits(uint8_t *dest, size_t size, uint8_t clk, uint8_t in
     uint8_t lastval = dest[0];
     size_t i = 0;
     size_t numBits = 0;
-    uint32_t n = 1;
+    // waves in the current run.  The loop counts dest[i - 1] when it reaches dest[i], so n starts at 0.
+    // One wave too many rounds a two wave lead-in up to a whole bit.
+    uint32_t n = 0;
     uint8_t hclk = clk / 2;
+    // length in samples of all the waves up to dest[i - 1].  A 1 is a wave of fclow samples, a 0 a wave of fchigh
+    size_t lead = 0;
 
     for (i = 1; i < size; i++) {
         n++;
+        if (numBits == 0) {
+            lead += (dest[i - 1] == 1) ? fclow : fchigh;
+        }
         if (dest[i] == lastval) continue; //skip until we hit a transition
 
         //find out how many bits (n) we collected (use 1/2 clk tolerance)
@@ -2014,13 +2022,9 @@ static size_t aggregate_bits(uint8_t *dest, size_t size, uint8_t clk, uint8_t in
 
         //first transition - save startidx
         if (numBits == 0) {
-            if (lastval == 1) {  //high to low
-                *startIdx += (fclow * i) - (n * clk);
-                if (g_debugMode == 2) prnt("DEBUG (aggregate_bits) FSK startIdx %i, fclow*idx %zu, n*clk %u", *startIdx, fclow * i, n * clk);
-            } else {
-                *startIdx += (fchigh * i) - (n * clk);
-                if (g_debugMode == 2) prnt("DEBUG (aggregate_bits) FSK startIdx %i, fchigh*idx %zu, n*clk %u", *startIdx, fchigh * i, n * clk);
-            }
+            // the first n bits end where lead ends.  Any skipped lead-in waves come before them.
+            *startIdx += (int)lead - (int)(n * clk);
+            if (g_debugMode == 2) prnt("DEBUG (aggregate_bits) FSK startIdx %i, lead %zu, n*clk %u", *startIdx, lead, n * clk);
         }
 
         //add to our destination the bits we collected

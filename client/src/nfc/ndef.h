@@ -24,6 +24,14 @@
 
 #define NDEF_MFC_AID    0xE103
 
+// NDEF record header byte
+#define NDEF_HDR_MB         0x80    // message begin
+#define NDEF_HDR_ME         0x40    // message end
+#define NDEF_HDR_CF         0x20    // chunked
+#define NDEF_HDR_SR         0x10    // short record
+#define NDEF_HDR_IL         0x08    // ID length present
+#define NDEF_HDR_TNF_MASK   0x07
+
 typedef enum {
     tnfEmptyRecord          = 0x00,
     tnfWellKnownRecord      = 0x01,
@@ -72,6 +80,8 @@ typedef struct {
     uint8_t *Type;
     uint8_t *Payload;
     uint8_t *ID;
+    uint8_t *SignedData;    // records in front of a signature record, NULL if unknown
+    size_t SignedLen;
 } NDEFHeader_t;
 
 int NDEFDecodeAndPrint(uint8_t *ndef, size_t ndefLen, bool verbose);
