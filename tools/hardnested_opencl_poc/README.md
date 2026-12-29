@@ -22,6 +22,13 @@ independent **scalar** (one-bit-per-state) reference:
   candidate states against the same nonces. A known survivor is planted with the
   `HN_GEN` generator path (same body, run in reverse to synthesise the parities
   that make a chosen state pass) and must survive the kernel.
+- **Test 3 - split layout.** `hn_crack_split.cl` feeds the same crack body the
+  way a real backend does from the `craptev1` state lists: one scalar **odd**
+  state broadcast across all lanes (one iteration of `crack_states_bitsliced`'s
+  outer loop) and 64 **even** states transposed into lanes, interleaved into the
+  48-bit state (odd bits at even indices, even bits at odd indices). It checks
+  the interleave/transpose against the scalar reference, with a planted
+  survivor. The `bf_core` even-feedback precompute is dropped (perf only).
 
 It is **correctness only** - no perf tuning, no key recovery. The reuse
 optimisations in `bf_core` (common-bits replay, the `f20b` subfunction cache)

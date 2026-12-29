@@ -233,6 +233,85 @@ static int test_crack(cl_context ctx, cl_device_id dev, cl_command_queue q) {
     return bad != 0 || !planted_ok;
 }
 
+// Interleave a 24-bit odd state and a 24-bit even state into the 48-bit state
+// the same way crack_states_bitsliced does: odd bits at even indices, even bits
+// at odd indices. a[p] = bit (p>>1) of (odd state if p even, else even state).
+static void interleave(uint32_t odd, uint32_t even, unsigned *a) {
+    for (int p = 0; p < 48; p++) a[p] = (((p & 1) ? even : odd) >> (p >> 1)) & 1u;
+}
+
+// ============================================================================
+// Test 3 - the even/odd split layout a real backend feeds from the state lists:
+// one odd state broadcast across lanes, 64 even states transposed into lanes.
+static int test_crack_split(cl_context ctx, cl_device_id dev, cl_command_queue q) {
+    unsigned nonce[24], epar[4] = {0};
+    for (int i = 0; i < 24; i++) nonce[i] = rnd() & 1u;
+
+    uint64_t *even_in = calloc((size_t)GROUPS * 24, sizeof(uint64_t)); // transposed even bits
+    uint64_t *exp     = calloc(GROUPS, sizeof(uint64_t));
+
+    // one odd state for the whole launch (bf_core's outer loop iteration)
+    uint32_t odd = rnd() & 0xFFFFFF;
+    uint32_t plant_even = rnd() & 0xFFFFFF;   // guaranteed survivor at group 0, lane 0
+
+    unsigned pa[48];
+    interleave(odd, plant_even, pa);
+    gen_par(pa, nonce, epar);
+
+    long survivors = 0;
+    for (int g = 0; g < GROUPS; g++) {
+        for (int L = 0; L < LANES; L++) {
+            uint32_t ev = (g == 0 && L == 0) ? plant_even : (rnd() & 0xFFFFFF);
+            for (int k = 0; k < 24; k++)
+                if ((ev >> k) & 1) even_in[(size_t)g * 24 + k] |= (1ull << L);
+            unsigned a[48];
+            interleave(odd, ev, a);
+            if (crack_ref(a, nonce, epar)) { exp[g] |= (1ull << L); survivors++; }
+        }
+    }
+
+    uint64_t bodd[24], bnonce[24], bpar[4];
+    for (int k = 0; k < 24; k++) bodd[k]   = ((odd >> k) & 1) ? ~0ull : 0ull;
+    for (int i = 0; i < 24; i++) bnonce[i] = nonce[i] ? ~0ull : 0ull;
+    for (int i = 0; i < 4;  i++) bpar[i]   = epar[i]  ? ~0ull : 0ull;
+
+    cl_int e;
+    char *ksrc = load_kernel("hn_crack_split.cl");
+    cl_program prog = build(ctx, dev, ksrc);
+    cl_kernel k = clCreateKernel(prog, "hn_crack_split", &e); CK(e);
+
+    size_t ev_sz = (size_t)GROUPS * 24 * sizeof(uint64_t), out_sz = (size_t)GROUPS * sizeof(uint64_t);
+    cl_mem b_ev = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, ev_sz, even_in, &e); CK(e);
+    cl_mem b_od = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bodd), bodd, &e); CK(e);
+    cl_mem b_no = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bnonce), bnonce, &e); CK(e);
+    cl_mem b_pa = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bpar), bpar, &e); CK(e);
+    cl_mem b_rs = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_ev));
+    CK(clSetKernelArg(k, 1, sizeof(cl_mem), &b_od));
+    CK(clSetKernelArg(k, 2, sizeof(cl_mem), &b_no));
+    CK(clSetKernelArg(k, 3, sizeof(cl_mem), &b_pa));
+    CK(clSetKernelArg(k, 4, sizeof(cl_mem), &b_rs));
+    size_t gsz = GROUPS;
+    CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, NULL));
+    CK(clFinish(q));
+
+    uint64_t *got = malloc(out_sz);
+    CK(clEnqueueReadBuffer(q, b_rs, CL_TRUE, 0, out_sz, got, 0, NULL, NULL));
+
+    long bad = 0;
+    for (int g = 0; g < GROUPS; g++)
+        if (got[g] != exp[g]) { if (bad < 5) printf("  split mismatch grp %d: got %016lx exp %016lx\n", g, got[g], exp[g]); bad++; }
+    int planted_ok = (got[0] & 1ull) && (exp[0] & 1ull);
+
+    printf("[3] split : %ld states (even/odd layout), %ld survivors (scalar ref), planted survivor %s, mask: %s (%ld group-mismatches)\n",
+           (long)GROUPS * LANES, survivors, planted_ok ? "kept" : "LOST", (bad || !planted_ok) ? "FAIL" : "PASS", bad);
+
+    clReleaseMemObject(b_ev); clReleaseMemObject(b_od); clReleaseMemObject(b_no); clReleaseMemObject(b_pa); clReleaseMemObject(b_rs);
+    clReleaseKernel(k); clReleaseProgram(prog);
+    free(even_in); free(exp); free(got); free(ksrc);
+    return bad != 0 || !planted_ok;
+}
+
 int main(void) {
     cl_platform_id plat; cl_device_id dev;
     CK(clGetPlatformIDs(1, &plat, NULL));
@@ -249,6 +328,7 @@ int main(void) {
     int rc = 0;
     rc |= test_filter(ctx, dev, cq);
     rc |= test_crack(ctx, dev, cq);
+    rc |= test_crack_split(ctx, dev, cq);
 
     clReleaseCommandQueue(cq); clReleaseContext(ctx);
     printf("%s\n", rc ? "RESULT: FAIL" : "RESULT: PASS");
