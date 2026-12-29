@@ -32,6 +32,7 @@
 #define CL_USE_DEPRECATED_OPENCL_1_2_APIS
 #include <CL/cl.h>
 #include "hn_filter.h"
+#include "crapto1.h"   // canonical Crypto1 filter(), header-only (static inline)
 
 #define GROUPS 4096          // work-items; each handles 64 bitsliced states
 #define LANES  64
@@ -312,14 +313,84 @@ static int test_crack_split(cl_context ctx, cl_device_id dev, cl_command_queue q
     return bad != 0 || !planted_ok;
 }
 
+// ============================================================================
+// Test 4 - ground the bitsliced keystream against crapto1's canonical filter().
+// Generates states as (odd, even) halves, runs the hn_filter kernel, and checks
+// its keystream output equals crapto1 filter(odd) - tying the GPU result to the
+// reference cipher, not just to the macros copied from hardnested_bf_core.c.
+static int test_crapto1(cl_context ctx, cl_device_id dev, cl_command_queue q) {
+    uint64_t *in     = calloc((size_t)GROUPS * 48, sizeof(uint64_t));
+    uint64_t *exp_ks = calloc(GROUPS, sizeof(uint64_t));
+    for (int g = 0; g < GROUPS; g++) {
+        for (int L = 0; L < LANES; L++) {
+            uint32_t odd = rnd() & 0xFFFFFF, even = rnd() & 0xFFFFFF;
+            unsigned a[48];
+            interleave(odd, even, a);
+            for (int p = 0; p < 48; p++) if (a[p]) in[(size_t)g * 48 + p] |= (1ull << L);
+            if (filter(odd) & 1) exp_ks[g] |= (1ull << L);   // crapto1 reference
+        }
+    }
+
+    size_t klen; char *ksrc = slurp("hn_kernel.cl", &klen);
+    cl_int e;
+    cl_program prog = build(ctx, dev, ksrc);
+    cl_kernel k = clCreateKernel(prog, "hn_filter", &e); CK(e);
+
+    size_t in_sz = (size_t)GROUPS * 48 * sizeof(uint64_t), out_sz = (size_t)GROUPS * sizeof(uint64_t);
+    cl_mem b_in = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, in_sz, in, &e); CK(e);
+    cl_mem b_ks = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    cl_mem b_fb = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_in));
+    CK(clSetKernelArg(k, 1, sizeof(cl_mem), &b_ks));
+    CK(clSetKernelArg(k, 2, sizeof(cl_mem), &b_fb));
+    size_t gsz = GROUPS;
+    CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, NULL));
+    CK(clFinish(q));
+
+    uint64_t *got_ks = malloc(out_sz);
+    CK(clEnqueueReadBuffer(q, b_ks, CL_TRUE, 0, out_sz, got_ks, 0, NULL, NULL));
+
+    long bad = 0;
+    for (int g = 0; g < GROUPS; g++)
+        if (got_ks[g] != exp_ks[g]) { if (bad < 5) printf("  crapto1 mismatch grp %d: got %016lx exp %016lx\n", g, got_ks[g], exp_ks[g]); bad++; }
+    printf("[4] crapto1: %ld states, kernel keystream vs crapto1 filter(): %s (%ld group-mismatches)\n",
+           (long)GROUPS * LANES, bad ? "FAIL" : "PASS", bad);
+
+    clReleaseMemObject(b_in); clReleaseMemObject(b_ks); clReleaseMemObject(b_fb);
+    clReleaseKernel(k); clReleaseProgram(prog);
+    free(in); free(exp_ks); free(got_ks); free(ksrc);
+    return bad != 0;
+}
+
+// Pick an OpenCL device, preferring a real GPU, then any device, scanning every
+// platform. Fills *plat/*dev and returns the CL_DEVICE_TYPE picked.
+static cl_device_type pick_device(cl_platform_id *plat, cl_device_id *dev) {
+    cl_platform_id plats[16]; cl_uint np = 0;
+    clGetPlatformIDs(16, plats, &np);
+    const cl_device_type order[] = { CL_DEVICE_TYPE_GPU, CL_DEVICE_TYPE_ALL };
+    for (int o = 0; o < 2; o++) {
+        for (cl_uint i = 0; i < np; i++) {
+            cl_device_id cand;
+            if (clGetDeviceIDs(plats[i], order[o], 1, &cand, NULL) == CL_SUCCESS) {
+                cl_device_type t = 0;
+                clGetDeviceInfo(cand, CL_DEVICE_TYPE, sizeof(t), &t, NULL);
+                *plat = plats[i]; *dev = cand; return t;
+            }
+        }
+    }
+    fprintf(stderr, "no OpenCL device found\n"); exit(2);
+}
+
 int main(void) {
     cl_platform_id plat; cl_device_id dev;
-    CK(clGetPlatformIDs(1, &plat, NULL));
-    CK(clGetDeviceIDs(plat, CL_DEVICE_TYPE_ALL, 1, &dev, NULL));
+    cl_device_type dtype = pick_device(&plat, &dev);
     char pname[256] = {0}, dname[256] = {0};
     clGetPlatformInfo(plat, CL_PLATFORM_NAME, sizeof(pname), pname, NULL);
     clGetDeviceInfo(dev, CL_DEVICE_NAME, sizeof(dname), dname, NULL);
-    printf("Platform: %s\nDevice  : %s\n", pname, dname);
+    const char *tn = (dtype & CL_DEVICE_TYPE_GPU) ? "GPU" :
+                     (dtype & CL_DEVICE_TYPE_CPU) ? "CPU" :
+                     (dtype & CL_DEVICE_TYPE_ACCELERATOR) ? "ACCELERATOR" : "other";
+    printf("Platform: %s\nDevice  : %s (%s)\n", pname, dname, tn);
 
     cl_int e;
     cl_context ctx = clCreateContext(NULL, 1, &dev, NULL, NULL, &e); CK(e);
@@ -329,6 +400,7 @@ int main(void) {
     rc |= test_filter(ctx, dev, cq);
     rc |= test_crack(ctx, dev, cq);
     rc |= test_crack_split(ctx, dev, cq);
+    rc |= test_crapto1(ctx, dev, cq);
 
     clReleaseCommandQueue(cq); clReleaseContext(ctx);
     printf("%s\n", rc ? "RESULT: FAIL" : "RESULT: PASS");
