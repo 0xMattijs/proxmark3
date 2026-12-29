@@ -1,22 +1,34 @@
 # hardnested OpenCL PoC
 
-Correctness harness for a GPU/OpenCL backend to the MIFARE Classic *hardnested*
+Correctness harnesses for a GPU/OpenCL backend to the MIFARE Classic *hardnested*
 brute force in `client/deps/hardnested/hardnested_bf_core.c`.
 
 ## What it validates
 
-The highest-risk part of such a backend is porting the bitsliced Crypto1 filter
-network (`f20a/f20b/f20c`) and the LFSR feedback taps to a kernel. This harness:
+A GPU backend has to port two things from `hardnested_bf_core.c` and get them
+bit-exact: the bitsliced Crypto1 filter network (`f20a/f20b/f20c`) with the LFSR
+feedback taps, and the parity-elimination inner loop of
+`crack_states_bitsliced`. This tool checks both, 64 lanes wide, against an
+independent **scalar** (one-bit-per-state) reference:
 
-- extracts those into `hn_filter.h` (kept in sync with `hardnested_bf_core.c`),
-- runs the same math 64-lanes-wide in `hn_kernel.cl` (OpenCL `ulong`),
-- compares, bit for bit, against a single-bit scalar reference over many random
-  48-bit states.
+- **Test 1 - filter.** `hn_kernel.cl` runs one filter + feedback step on 64
+  bitsliced states per work-item. Compared against `HN_KS`/`HN_FB` (in
+  `hn_filter.h`) evaluated one scalar bit at a time, over 262144 random states.
+- **Test 2 - crack.** `hn_crack.cl` runs the full 24-nonce-bit loop with the
+  per-byte parity checks, producing a survivor mask. The loop body lives in
+  `crack_body.inc`, shared verbatim with the scalar reference in `poc.c`, so the
+  test isolates the bitslice/transpose/lane handling. One encrypted nonce and
+  its parity set are broadcast to every lane - the real crack scenario of many
+  candidate states against the same nonces. A known survivor is planted with the
+  `HN_GEN` generator path (same body, run in reverse to synthesise the parities
+  that make a chosen state pass) and must survive the kernel.
 
-It is **correctness only** - no perf tuning, no key recovery. It is the first
-step toward the backend sketched in the design notes: the full
-`crack_states_bitsliced` port (even-state transpose, the common-bits reuse,
-batched early-abort) builds on a trusted cipher core.
+It is **correctness only** - no perf tuning, no key recovery. The reuse
+optimisations in `bf_core` (common-bits replay, the `f20b` subfunction cache)
+are deliberately dropped: they are perf-only and do not change the result.
+
+`crack_body.inc` and the filter macros in `hn_filter.h` are copies of the
+`bf_core` originals and must be kept in sync with them.
 
 ## Build & run
 
@@ -30,8 +42,12 @@ and the system ICD loader. Runs on any OpenCL device; validated here on pocl's
 CPU device. On a box with no `libOpenCL.so` dev symlink the Makefile falls back
 to linking `libOpenCL.so.1` directly.
 
+`poc.c` expands the `#include "crack_body.inc"` in the kernel source itself
+before building, so the shared body works on ICDs that do not resolve
+`#include` from a program-source string.
+
 Expected output ends with:
 
 ```
-Keystream + feedback: PASS (0 group-mismatches)
+RESULT: PASS
 ```

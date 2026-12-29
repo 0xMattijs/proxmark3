@@ -13,9 +13,17 @@
 //
 // See LICENSE.txt for the text of the license.
 //-----------------------------------------------------------------------------
-// hardnested OpenCL PoC: validate the bitsliced Crypto1 filter + LFSR feedback
-// kernel against a scalar reference, across random 48-bit states.
-// Correctness harness only - no perf tuning, runs on any OpenCL device (incl. pocl CPU).
+// hardnested OpenCL PoC. Two correctness harnesses for a prospective GPU/OpenCL
+// backend to the MIFARE Classic hardnested brute force, both checking the
+// bitsliced kernels against an independent scalar (one-bit-per-state) reference:
+//
+//   1. hn_filter : the Crypto1 filter (f20a/b/c) and LFSR feedback, one step.
+//   2. hn_crack  : the full parity-elimination inner loop of
+//                  crack_states_bitsliced, 24 nonce bits with per-byte parity
+//                  checks, producing a survivor mask.
+//
+// Correctness only - no perf tuning, no key recovery. Runs on any OpenCL
+// device (validated on pocl's CPU device).
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -39,34 +47,193 @@ static char *slurp(const char *path, size_t *len) {
     b[n] = 0; *len = n; fclose(f); return b;
 }
 
+// Load an OpenCL source file and expand one #include "name" line by splicing in
+// that file's contents. Keeps the kernel readable while staying portable to
+// ICDs that do not resolve #include from a program-source string.
+static char *load_kernel(const char *path) {
+    size_t klen; char *src = slurp(path, &klen);
+    const char *tag = "#include \"crack_body.inc\"";
+    char *at = strstr(src, tag);
+    if (!at) return src;
+    size_t ilen; char *inc = slurp("crack_body.inc", &ilen);
+    char *out = malloc(klen - strlen(tag) + ilen + 1);
+    size_t head = (size_t)(at - src);
+    memcpy(out, src, head);
+    memcpy(out + head, inc, ilen);
+    strcpy(out + head + ilen, at + strlen(tag));
+    free(src); free(inc);
+    return out;
+}
+
 #define CK(x) do { cl_int _e = (x); if (_e != CL_SUCCESS) { \
     fprintf(stderr, "OpenCL error %d at %s:%d (%s)\n", _e, __FILE__, __LINE__, #x); exit(3); } } while (0)
 
-int main(void) {
-    // --- scalar reference + bitsliced host input -------------------------
-    uint64_t *states = malloc((size_t)GROUPS * LANES * sizeof(uint64_t));
-    uint64_t *in     = calloc((size_t)GROUPS * 48, sizeof(uint64_t)); // transposed
+static cl_program build(cl_context ctx, cl_device_id dev, const char *src) {
+    cl_int e;
+    size_t len = strlen(src);
+    cl_program prog = clCreateProgramWithSource(ctx, 1, &src, &len, &e); CK(e);
+    if (clBuildProgram(prog, 1, &dev, "-I.", NULL, NULL) != CL_SUCCESS) {
+        char log[8192] = {0};
+        clGetProgramBuildInfo(prog, dev, CL_PROGRAM_BUILD_LOG, sizeof(log), log, NULL);
+        fprintf(stderr, "build log:\n%s\n", log); exit(3);
+    }
+    return prog;
+}
+
+// --- scalar reference for the crack loop ------------------------------------
+// One 48-bit state, the 24 decrypted-nonce inputs and the parity inputs as
+// plain 0/1 unsigned. Shares crack_body.inc with the kernel but runs a single
+// bit per state, so a bitslice/transpose/lane bug in the kernel shows up as a
+// mismatch. enc_nonce/enc_par are unsigned[] here (one bit each).
+
+// Synthesise enc_par[1..3] so that state a[48] survives (HN_GEN path).
+static void gen_par(const unsigned *a, const unsigned *enc_nonce, unsigned *enc_par) {
+    unsigned A[72];
+    for (int k = 0; k < 48; k++) A[24 + k] = a[k];
+    unsigned RES = ~0u; (void)RES;
+#define BSV unsigned
+#define ZEROS 0u
+#define HN_GEN
+#include "crack_body.inc"
+#undef HN_GEN
+#undef ZEROS
+#undef BSV
+}
+
+// Does state a[48] pass every parity check? (check path)
+static unsigned crack_ref(const unsigned *a, const unsigned *enc_nonce, const unsigned *enc_par) {
+    unsigned A[72];
+    for (int k = 0; k < 48; k++) A[24 + k] = a[k];
+    unsigned RES = ~0u;
+#define BSV unsigned
+#define ZEROS 0u
+#include "crack_body.inc"
+#undef ZEROS
+#undef BSV
+    return RES & 1u;
+}
+
+// ============================================================================
+static int test_filter(cl_context ctx, cl_device_id dev, cl_command_queue q) {
+    uint64_t *in     = calloc((size_t)GROUPS * 48, sizeof(uint64_t));
     uint64_t *exp_ks = calloc(GROUPS, sizeof(uint64_t));
     uint64_t *exp_fb = calloc(GROUPS, sizeof(uint64_t));
 
     for (int g = 0; g < GROUPS; g++) {
         for (int L = 0; L < LANES; L++) {
-            uint64_t st = rnd() & ((1ull << 48) - 1);   // 48-bit state
-            states[(size_t)g * LANES + L] = st;
-            // transpose into bitslice: in[g*48 + p] bit L = bit p of st
+            uint64_t st = rnd() & ((1ull << 48) - 1);
             for (int p = 0; p < 48; p++)
                 if ((st >> p) & 1) in[(size_t)g * 48 + p] |= (1ull << L);
-            // scalar reference for this state
             unsigned s[48];
             for (int p = 0; p < 48; p++) s[p] = (st >> p) & 1u;
-            unsigned ks = HN_KS(s) & 1u;
-            unsigned fb = HN_FB(s) & 1u;
-            if (ks) exp_ks[g] |= (1ull << L);
-            if (fb) exp_fb[g] |= (1ull << L);
+            if (HN_KS(s) & 1u) exp_ks[g] |= (1ull << L);
+            if (HN_FB(s) & 1u) exp_fb[g] |= (1ull << L);
         }
     }
 
-    // --- OpenCL setup ----------------------------------------------------
+    cl_int e;
+    size_t klen; char *ksrc = slurp("hn_kernel.cl", &klen);
+    cl_program prog = build(ctx, dev, ksrc);
+    cl_kernel k = clCreateKernel(prog, "hn_filter", &e); CK(e);
+
+    size_t in_sz = (size_t)GROUPS * 48 * sizeof(uint64_t), out_sz = (size_t)GROUPS * sizeof(uint64_t);
+    cl_mem b_in = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, in_sz, in, &e); CK(e);
+    cl_mem b_ks = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    cl_mem b_fb = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_in));
+    CK(clSetKernelArg(k, 1, sizeof(cl_mem), &b_ks));
+    CK(clSetKernelArg(k, 2, sizeof(cl_mem), &b_fb));
+    size_t gsz = GROUPS;
+    CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, NULL));
+    CK(clFinish(q));
+
+    uint64_t *got_ks = malloc(out_sz), *got_fb = malloc(out_sz);
+    CK(clEnqueueReadBuffer(q, b_ks, CL_TRUE, 0, out_sz, got_ks, 0, NULL, NULL));
+    CK(clEnqueueReadBuffer(q, b_fb, CL_TRUE, 0, out_sz, got_fb, 0, NULL, NULL));
+
+    long bad = 0;
+    for (int g = 0; g < GROUPS; g++) {
+        if (got_ks[g] != exp_ks[g]) { if (bad < 5) printf("  KS mismatch grp %d: got %016lx exp %016lx\n", g, got_ks[g], exp_ks[g]); bad++; }
+        if (got_fb[g] != exp_fb[g]) { if (bad < 5) printf("  FB mismatch grp %d: got %016lx exp %016lx\n", g, got_fb[g], exp_fb[g]); bad++; }
+    }
+    printf("[1] filter: %ld states (%d x %d), keystream + feedback: %s (%ld group-mismatches)\n",
+           (long)GROUPS * LANES, GROUPS, LANES, bad ? "FAIL" : "PASS", bad);
+
+    clReleaseMemObject(b_in); clReleaseMemObject(b_ks); clReleaseMemObject(b_fb);
+    clReleaseKernel(k); clReleaseProgram(prog);
+    free(in); free(exp_ks); free(exp_fb); free(got_ks); free(got_fb); free(ksrc);
+    return bad != 0;
+}
+
+// ============================================================================
+static int test_crack(cl_context ctx, cl_device_id dev, cl_command_queue q) {
+    // one encrypted nonce + parity set, broadcast to every lane (the real crack
+    // tests many candidate states against the same nonces)
+    unsigned nonce[24], epar[4] = {0};
+    for (int i = 0; i < 24; i++) nonce[i] = rnd() & 1u;
+
+    uint64_t *in = calloc((size_t)GROUPS * 48, sizeof(uint64_t));
+    uint64_t *exp = calloc(GROUPS, sizeof(uint64_t));
+
+    // plant a guaranteed survivor at group 0, lane 0
+    uint64_t plant = rnd() & ((1ull << 48) - 1);
+    unsigned pa[48];
+    for (int p = 0; p < 48; p++) pa[p] = (plant >> p) & 1u;
+    gen_par(pa, nonce, epar);
+
+    long survivors = 0;
+    for (int g = 0; g < GROUPS; g++) {
+        for (int L = 0; L < LANES; L++) {
+            uint64_t st = (g == 0 && L == 0) ? plant : (rnd() & ((1ull << 48) - 1));
+            for (int p = 0; p < 48; p++)
+                if ((st >> p) & 1) in[(size_t)g * 48 + p] |= (1ull << L);
+            unsigned a[48];
+            for (int p = 0; p < 48; p++) a[p] = (st >> p) & 1u;
+            if (crack_ref(a, nonce, epar)) { exp[g] |= (1ull << L); survivors++; }
+        }
+    }
+
+    // broadcast inputs for the kernel: 0 or ~0 per bit
+    uint64_t bnonce[24], bpar[4];
+    for (int i = 0; i < 24; i++) bnonce[i] = nonce[i] ? ~0ull : 0ull;
+    for (int i = 0; i < 4;  i++) bpar[i]   = epar[i]  ? ~0ull : 0ull;
+
+    cl_int e;
+    char *ksrc = load_kernel("hn_crack.cl");
+    cl_program prog = build(ctx, dev, ksrc);
+    cl_kernel k = clCreateKernel(prog, "hn_crack", &e); CK(e);
+
+    size_t in_sz = (size_t)GROUPS * 48 * sizeof(uint64_t), out_sz = (size_t)GROUPS * sizeof(uint64_t);
+    cl_mem b_in = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, in_sz, in, &e); CK(e);
+    cl_mem b_no = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bnonce), bnonce, &e); CK(e);
+    cl_mem b_pa = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bpar), bpar, &e); CK(e);
+    cl_mem b_rs = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_in));
+    CK(clSetKernelArg(k, 1, sizeof(cl_mem), &b_no));
+    CK(clSetKernelArg(k, 2, sizeof(cl_mem), &b_pa));
+    CK(clSetKernelArg(k, 3, sizeof(cl_mem), &b_rs));
+    size_t gsz = GROUPS;
+    CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, NULL));
+    CK(clFinish(q));
+
+    uint64_t *got = malloc(out_sz);
+    CK(clEnqueueReadBuffer(q, b_rs, CL_TRUE, 0, out_sz, got, 0, NULL, NULL));
+
+    long bad = 0;
+    for (int g = 0; g < GROUPS; g++)
+        if (got[g] != exp[g]) { if (bad < 5) printf("  crack mismatch grp %d: got %016lx exp %016lx\n", g, got[g], exp[g]); bad++; }
+    int planted_ok = (got[0] & 1ull) && (exp[0] & 1ull);
+
+    printf("[2] crack : %ld states, %ld survivors (scalar ref), planted survivor %s, mask: %s (%ld group-mismatches)\n",
+           (long)GROUPS * LANES, survivors, planted_ok ? "kept" : "LOST", (bad || !planted_ok) ? "FAIL" : "PASS", bad);
+
+    clReleaseMemObject(b_in); clReleaseMemObject(b_no); clReleaseMemObject(b_pa); clReleaseMemObject(b_rs);
+    clReleaseKernel(k); clReleaseProgram(prog);
+    free(in); free(exp); free(got); free(ksrc);
+    return bad != 0 || !planted_ok;
+}
+
+int main(void) {
     cl_platform_id plat; cl_device_id dev;
     CK(clGetPlatformIDs(1, &plat, NULL));
     CK(clGetDeviceIDs(plat, CL_DEVICE_TYPE_ALL, 1, &dev, NULL));
@@ -77,42 +244,13 @@ int main(void) {
 
     cl_int e;
     cl_context ctx = clCreateContext(NULL, 1, &dev, NULL, NULL, &e); CK(e);
-    cl_command_queue q = clCreateCommandQueue(ctx, dev, 0, &e); CK(e);
+    cl_command_queue cq = clCreateCommandQueue(ctx, dev, 0, &e); CK(e);
 
-    size_t klen; char *ksrc = slurp("hn_kernel.cl", &klen);
-    cl_program prog = clCreateProgramWithSource(ctx, 1, (const char **)&ksrc, &klen, &e); CK(e);
-    if (clBuildProgram(prog, 1, &dev, "", NULL, NULL) != CL_SUCCESS) {
-        char log[8192] = {0};
-        clGetProgramBuildInfo(prog, dev, CL_PROGRAM_BUILD_LOG, sizeof(log), log, NULL);
-        fprintf(stderr, "build log:\n%s\n", log); exit(3);
-    }
-    cl_kernel k = clCreateKernel(prog, "hn_filter", &e); CK(e);
+    int rc = 0;
+    rc |= test_filter(ctx, dev, cq);
+    rc |= test_crack(ctx, dev, cq);
 
-    size_t in_sz = (size_t)GROUPS * 48 * sizeof(uint64_t);
-    size_t out_sz = (size_t)GROUPS * sizeof(uint64_t);
-    cl_mem b_in = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, in_sz, in, &e); CK(e);
-    cl_mem b_ks = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
-    cl_mem b_fb = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
-    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_in));
-    CK(clSetKernelArg(k, 1, sizeof(cl_mem), &b_ks));
-    CK(clSetKernelArg(k, 2, sizeof(cl_mem), &b_fb));
-
-    size_t gsz = GROUPS;
-    CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, NULL));
-    CK(clFinish(q));
-
-    uint64_t *got_ks = malloc(out_sz), *got_fb = malloc(out_sz);
-    CK(clEnqueueReadBuffer(q, b_ks, CL_TRUE, 0, out_sz, got_ks, 0, NULL, NULL));
-    CK(clEnqueueReadBuffer(q, b_fb, CL_TRUE, 0, out_sz, got_fb, 0, NULL, NULL));
-
-    // --- compare ---------------------------------------------------------
-    long bad = 0;
-    for (int g = 0; g < GROUPS; g++) {
-        if (got_ks[g] != exp_ks[g]) { if (bad < 5) printf("KS mismatch grp %d: got %016lx exp %016lx\n", g, got_ks[g], exp_ks[g]); bad++; }
-        if (got_fb[g] != exp_fb[g]) { if (bad < 5) printf("FB mismatch grp %d: got %016lx exp %016lx\n", g, got_fb[g], exp_fb[g]); bad++; }
-    }
-    long total = (long)GROUPS * LANES;
-    printf("States checked: %ld  (%d groups x %d lanes)\n", total, GROUPS, LANES);
-    printf("Keystream + feedback: %s (%ld group-mismatches)\n", bad ? "FAIL" : "PASS", bad);
-    return bad ? 1 : 0;
+    clReleaseCommandQueue(cq); clReleaseContext(ctx);
+    printf("%s\n", rc ? "RESULT: FAIL" : "RESULT: PASS");
+    return rc;
 }
