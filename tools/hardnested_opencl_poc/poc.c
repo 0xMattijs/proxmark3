@@ -37,6 +37,7 @@
 
 #define GROUPS 4096          // work-items; each handles 64 bitsliced states
 #define LANES  64
+#define LANES32 32           // 32-bit-lane variant: states per work-item
 #define BENCH_GROUPS (1u << 16)   // 65536 groups x 64 = ~4.19M states / launch
 #define BENCH_ITERS  30
 
@@ -555,6 +556,106 @@ static cl_device_type pick_device(cl_platform_id *plat, cl_device_id *dev) {
     fprintf(stderr, "no OpenCL device found\n"); exit(2);
 }
 
+// Correctness: 32-bit-lane kernel, same survivor mask as the scalar reference.
+static int test_crack_lane32(cl_context ctx, cl_device_id dev, cl_command_queue q) {
+    const cl_uint ng = GROUPS * 2;   // half the lanes, twice the work-items -> same states
+    unsigned nonce[24], epar[4] = {0};
+    for (int i = 0; i < 24; i++) nonce[i] = rnd() & 1u;
+    uint32_t *in  = calloc((size_t)ng * 48, sizeof(uint32_t));   // coalesced: in[p*ng + g]
+    uint32_t *exp = calloc(ng, sizeof(uint32_t));
+    uint64_t plant = rnd() & ((1ull << 48) - 1);
+    unsigned pa[48];
+    for (int p = 0; p < 48; p++) pa[p] = (plant >> p) & 1u;
+    gen_par(pa, nonce, epar);
+    for (cl_uint g = 0; g < ng; g++)
+        for (int L = 0; L < LANES32; L++) {
+            uint64_t st = (g == 0 && L == 0) ? plant : (rnd() & ((1ull << 48) - 1));
+            for (int p = 0; p < 48; p++) if ((st >> p) & 1) in[(size_t)p * ng + g] |= (1u << L);
+            unsigned a[48];
+            for (int p = 0; p < 48; p++) a[p] = (st >> p) & 1u;
+            if (crack_ref(a, nonce, epar)) exp[g] |= (1u << L);
+        }
+    uint32_t bnonce[24], bpar[4];
+    for (int i = 0; i < 24; i++) bnonce[i] = nonce[i] ? ~0u : 0u;
+    for (int i = 0; i < 4;  i++) bpar[i]   = epar[i]  ? ~0u : 0u;
+
+    cl_int e;
+    char *ksrc = load_kernel("hn_crack_lane32.cl");
+    cl_program prog = build(ctx, dev, ksrc);
+    cl_kernel k = clCreateKernel(prog, "hn_crack_lane32", &e); CK(e);
+    size_t in_sz = (size_t)ng * 48 * sizeof(uint32_t), out_sz = (size_t)ng * sizeof(uint32_t);
+    cl_mem b_in = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, in_sz, in, &e); CK(e);
+    cl_mem b_no = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bnonce), bnonce, &e); CK(e);
+    cl_mem b_pa = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bpar), bpar, &e); CK(e);
+    cl_mem b_rs = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_in));
+    CK(clSetKernelArg(k, 1, sizeof(cl_uint), &ng));
+    CK(clSetKernelArg(k, 2, sizeof(cl_mem), &b_no));
+    CK(clSetKernelArg(k, 3, sizeof(cl_mem), &b_pa));
+    CK(clSetKernelArg(k, 4, sizeof(cl_mem), &b_rs));
+    size_t gsz = ng;
+    CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, NULL));
+    CK(clFinish(q));
+    uint32_t *got = malloc(out_sz);
+    CK(clEnqueueReadBuffer(q, b_rs, CL_TRUE, 0, out_sz, got, 0, NULL, NULL));
+    long bad = 0;
+    for (cl_uint g = 0; g < ng; g++) if (got[g] != exp[g]) { if (bad < 5) printf("  lane32 mismatch grp %u: got %08x exp %08x\n", g, got[g], exp[g]); bad++; }
+    int planted_ok = (got[0] & 1u) && (exp[0] & 1u);
+    printf("[6] lane32: %ld states (32-bit lanes), planted survivor %s, mask: %s (%ld group-mismatches)\n",
+           (long)ng * LANES32, planted_ok ? "kept" : "LOST", (bad || !planted_ok) ? "FAIL" : "PASS", bad);
+    clReleaseMemObject(b_in); clReleaseMemObject(b_no); clReleaseMemObject(b_pa); clReleaseMemObject(b_rs);
+    clReleaseKernel(k); clReleaseProgram(prog);
+    free(in); free(exp); free(got); free(ksrc);
+    return bad != 0 || !planted_ok;
+}
+
+static int bench_crack_lane32(cl_context ctx, cl_device_id dev) {
+    const cl_uint ng = BENCH_GROUPS * 2;   // same state count as the tuned bench
+    uint32_t *in = calloc((size_t)ng * 48, sizeof(uint32_t));
+    for (size_t i = 0; i < (size_t)ng * 48; i++) in[i] = rnd();
+    uint32_t bnonce[24], bpar[4];
+    for (int i = 0; i < 24; i++) bnonce[i] = rnd();
+    for (int i = 0; i < 4;  i++) bpar[i]   = rnd();
+    cl_int e;
+    cl_command_queue q = clCreateCommandQueue(ctx, dev, CL_QUEUE_PROFILING_ENABLE, &e); CK(e);
+    char *ksrc = load_kernel("hn_crack_lane32.cl");
+    cl_program prog = build(ctx, dev, ksrc);
+    cl_kernel k = clCreateKernel(prog, "hn_crack_lane32", &e); CK(e);
+    size_t in_sz = (size_t)ng * 48 * sizeof(uint32_t), out_sz = (size_t)ng * sizeof(uint32_t);
+    cl_mem b_in = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, in_sz, in, &e); CK(e);
+    cl_mem b_no = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bnonce), bnonce, &e); CK(e);
+    cl_mem b_pa = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bpar), bpar, &e); CK(e);
+    cl_mem b_rs = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_in));
+    CK(clSetKernelArg(k, 1, sizeof(cl_uint), &ng));
+    CK(clSetKernelArg(k, 2, sizeof(cl_mem), &b_no));
+    CK(clSetKernelArg(k, 3, sizeof(cl_mem), &b_pa));
+    CK(clSetKernelArg(k, 4, sizeof(cl_mem), &b_rs));
+    size_t gsz = ng;
+    CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, NULL));
+    CK(clFinish(q));
+    double wall0 = now_s(); cl_ulong dev_ns = 0;
+    for (int it = 0; it < BENCH_ITERS; it++) {
+        cl_event ev;
+        CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, &ev));
+        CK(clWaitForEvents(1, &ev));
+        cl_ulong t0, t1;
+        clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_START, sizeof(t0), &t0, NULL);
+        clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_END,   sizeof(t1), &t1, NULL);
+        dev_ns += (t1 - t0); clReleaseEvent(ev);
+    }
+    double wall = now_s() - wall0;
+    double states = (double)ng * LANES32;
+    double dps = (dev_ns * 1e-9) / BENCH_ITERS, wps = wall / BENCH_ITERS;
+    printf("[bench] LANE32 crack kernel, %.2fM states/launch x %d launches\n", states / 1e6, BENCH_ITERS);
+    printf("        device: %.3f ms/launch, %.1f M states/s (profiling)\n", dps * 1e3, states / dps / 1e6);
+    printf("        wall  : %.3f ms/launch, %.1f M states/s\n", wps * 1e3, states / wps / 1e6);
+    clReleaseMemObject(b_in); clReleaseMemObject(b_no); clReleaseMemObject(b_pa); clReleaseMemObject(b_rs);
+    clReleaseKernel(k); clReleaseProgram(prog); clReleaseCommandQueue(q);
+    free(in); free(ksrc);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     cl_platform_id plat; cl_device_id dev;
     cl_device_type dtype = pick_device(&plat, &dev);
@@ -573,6 +674,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "bench") == 0) {
         int brc = bench_crack(ctx, dev);
         brc |= bench_crack_tuned(ctx, dev);
+        brc |= bench_crack_lane32(ctx, dev);
         clReleaseCommandQueue(cq); clReleaseContext(ctx);
         return brc;
     }
@@ -583,6 +685,7 @@ int main(int argc, char **argv) {
     rc |= test_crack_split(ctx, dev, cq);
     rc |= test_crapto1(ctx, dev, cq);
     rc |= test_crack_tuned(ctx, dev, cq);
+    rc |= test_crack_lane32(ctx, dev, cq);
 
     clReleaseCommandQueue(cq); clReleaseContext(ctx);
     printf("%s\n", rc ? "RESULT: FAIL" : "RESULT: PASS");

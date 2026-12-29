@@ -82,33 +82,43 @@ device; both produce identical survivor masks.
 
 ## Benchmark
 
-`./hn_poc bench` times the un-tuned (`hn_crack`) and tuned (`hn_crack_tuned`)
-crack kernels on the selected device with OpenCL profiling, over ~4.19M
-states/launch. The tuned kernel adds coalesced input, a fully unrolled loop, and
-bf_core's f20b subfunction cache.
+`./hn_poc bench` times the un-tuned (`hn_crack`), tuned (`hn_crack_tuned`) and
+32-bit-lane (`hn_crack_lane32`) crack kernels on the selected device with OpenCL
+profiling, over ~4.19M states/launch. The tuned kernel adds coalesced input, a
+fully unrolled loop, and bf_core's f20b subfunction cache. The lane32 kernel is
+the tuned kernel with 32-bit `uint` lanes (32 states/work-item) instead of
+64-bit `ulong` (64 states/work-item), launching twice the work-items.
 
-Single-nonce work (one encrypted nonce, three parity-byte checks per state),
-measured here (device profiling time, M states/s):
+Single-nonce work (one encrypted nonce, three parity-byte checks per state), one
+representative run, device profiling time in M states/s (iGPU figures vary
+~10% run to run with clocks/thermals):
 
-| Backend                                            | M states/s |
-|----------------------------------------------------|------------|
-| pocl CPU, un-tuned kernel (Ryzen 7 7735HS)         | ~167       |
-| AMD Radeon 680M (rusticl), un-tuned kernel         | ~390       |
-| **AMD Radeon 680M (rusticl), tuned kernel**        | **~558**   |
-| real AVX2 backend, 1 core (`crack_states_bitsliced_AVX2`) | ~231 |
-| real AVX2 backend, all 16 threads                  | ~1220      |
+| Kernel    | Radeon 680M (rusticl) | pocl CPU (Ryzen 7 7735HS) |
+|-----------|-----------------------|---------------------------|
+| un-tuned  | ~336                  | ~213                      |
+| tuned     | ~516                  | ~189                      |
+| **lane32**| **~776**              | ~94                       |
+
+Real AVX2 backend (`crack_states_bitsliced_AVX2`, 256-lane, driven standalone,
+single-nonce to match the kernel's per-state work): ~231 M states/s on 1 core,
+~1220 M states/s across all 16 threads.
 
 Reading it honestly:
-- Tuning (unroll + coalesce + f20b cache) lifted the iGPU ~43% (390 -> 558);
-  the f20b cache was almost all of it - unroll + coalesce alone gave only ~4%,
-  so this kernel is ALU-bound, not memory- or indexing-bound.
-- The tuned iGPU beats a **single** AVX2 core (~2.4x) but is still ~2.2x below
-  the **full multicore** AVX2 backend. On this modest iGPU, multicore AVX2 wins.
-- The AVX2 figures come from driving proxmark3's real `crack_states_bitsliced_AVX2`
-  (256-lane) standalone, single-nonce to match the kernel's per-state work.
-- "states/s" counts candidate states fed through the 24-round parity loop; one
-  work-item processes 64 bitsliced states.
+- Tuning (unroll + coalesce + f20b cache) lifted the iGPU ~54% (336 -> 516); the
+  f20b cache was almost all of it - unroll + coalesce alone gave only ~4%, so
+  this kernel is ALU-bound, not memory- or indexing-bound.
+- 32-bit lanes are a further ~50% on the iGPU (516 -> 776): RDNA2 executes
+  64-bit integer ALU as two 32-bit ops, and halving the per-work-item state
+  also halves register/private-memory footprint (A[72] is 288 B vs 576 B).
+- The same lane32 change is the *worst* kernel on the CPU (94 vs 213): pocl's
+  CPU vectorizer wants wide lanes, and halving them doubles work-item/loop
+  overhead with no 64-bit penalty to recover. Lane width must be chosen per
+  device type, not globally.
+- Best iGPU kernel (lane32, ~776) now beats a single AVX2 core ~3.4x and is
+  ~1.6x below the full multicore AVX2 backend - tuning narrowed the gap from
+  ~3.6x to ~1.6x but did not flip it. On this 12-CU iGPU, multicore AVX2 still
+  wins; a discrete GPU is where the OpenCL path would pay off.
+- "states/s" counts candidate states fed through the 24-round parity loop.
 
-Not explored: 32-bit lane packing (the kernel uses 64-bit `ulong`, which RDNA2
-executes as two 32-bit ops), work-group sizing, the multi-nonce common-bits
-reuse, and non-pocl/non-rusticl ICDs.
+Not explored: work-group sizing, the multi-nonce common-bits reuse, and
+non-pocl/non-rusticl ICDs.
