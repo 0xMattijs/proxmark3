@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 #define CL_TARGET_OPENCL_VERSION 220
 #define CL_USE_DEPRECATED_OPENCL_1_2_APIS
 #include <CL/cl.h>
@@ -362,6 +363,77 @@ static int test_crapto1(cl_context ctx, cl_device_id dev, cl_command_queue q) {
     return bad != 0;
 }
 
+// ============================================================================
+// Benchmark the crack kernel (hn_crack) on the selected device. Correctness
+// harness kernel - the bf_core reuse optimisations are dropped - so this is a
+// floor, not a tuned backend. Reports device time (OpenCL profiling) and wall
+// time over a large state space.
+#define BENCH_GROUPS (1u << 16)   // 65536 groups x 64 = ~4.19M states / launch
+#define BENCH_ITERS  30
+
+static double now_s(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec * 1e-9;
+}
+
+static int bench_crack(cl_context ctx, cl_device_id dev) {
+    const size_t NB = BENCH_GROUPS;
+    uint64_t *in = calloc(NB * 48, sizeof(uint64_t));
+    for (size_t i = 0; i < NB * 48; i++) in[i] = rnd();   // arbitrary work
+    uint64_t bnonce[24], bpar[4];
+    for (int i = 0; i < 24; i++) bnonce[i] = rnd();
+    for (int i = 0; i < 4;  i++) bpar[i]   = rnd();
+
+    cl_int e;
+    cl_command_queue q = clCreateCommandQueue(ctx, dev, CL_QUEUE_PROFILING_ENABLE, &e); CK(e);
+    char *ksrc = load_kernel("hn_crack.cl");
+    cl_program prog = build(ctx, dev, ksrc);
+    cl_kernel k = clCreateKernel(prog, "hn_crack", &e); CK(e);
+
+    size_t in_sz = NB * 48 * sizeof(uint64_t), out_sz = NB * sizeof(uint64_t);
+    cl_mem b_in = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, in_sz, in, &e); CK(e);
+    cl_mem b_no = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bnonce), bnonce, &e); CK(e);
+    cl_mem b_pa = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bpar), bpar, &e); CK(e);
+    cl_mem b_rs = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_in));
+    CK(clSetKernelArg(k, 1, sizeof(cl_mem), &b_no));
+    CK(clSetKernelArg(k, 2, sizeof(cl_mem), &b_pa));
+    CK(clSetKernelArg(k, 3, sizeof(cl_mem), &b_rs));
+
+    size_t gsz = NB;
+    // warm-up (also forces the JIT compile to finish)
+    CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, NULL));
+    CK(clFinish(q));
+
+    double wall0 = now_s();
+    cl_ulong dev_ns = 0;
+    for (int it = 0; it < BENCH_ITERS; it++) {
+        cl_event ev;
+        CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, &ev));
+        CK(clWaitForEvents(1, &ev));
+        cl_ulong t0, t1;
+        clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_START, sizeof(t0), &t0, NULL);
+        clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_END,   sizeof(t1), &t1, NULL);
+        dev_ns += (t1 - t0);
+        clReleaseEvent(ev);
+    }
+    double wall = now_s() - wall0;
+
+    double states = (double)NB * LANES;
+    double dev_s_per = (dev_ns * 1e-9) / BENCH_ITERS;
+    double wall_s_per = wall / BENCH_ITERS;
+    printf("[bench] crack kernel, %.2fM states/launch x %d launches\n", states / 1e6, BENCH_ITERS);
+    printf("        device: %.3f ms/launch, %.1f M states/s (profiling)\n",
+           dev_s_per * 1e3, states / dev_s_per / 1e6);
+    printf("        wall  : %.3f ms/launch, %.1f M states/s (incl. launch overhead)\n",
+           wall_s_per * 1e3, states / wall_s_per / 1e6);
+
+    clReleaseMemObject(b_in); clReleaseMemObject(b_no); clReleaseMemObject(b_pa); clReleaseMemObject(b_rs);
+    clReleaseKernel(k); clReleaseProgram(prog); clReleaseCommandQueue(q);
+    free(in); free(ksrc);
+    return 0;
+}
+
 // Pick an OpenCL device, preferring a real GPU, then any device, scanning every
 // platform. Fills *plat/*dev and returns the CL_DEVICE_TYPE picked.
 static cl_device_type pick_device(cl_platform_id *plat, cl_device_id *dev) {
@@ -381,7 +453,7 @@ static cl_device_type pick_device(cl_platform_id *plat, cl_device_id *dev) {
     fprintf(stderr, "no OpenCL device found\n"); exit(2);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     cl_platform_id plat; cl_device_id dev;
     cl_device_type dtype = pick_device(&plat, &dev);
     char pname[256] = {0}, dname[256] = {0};
@@ -395,6 +467,12 @@ int main(void) {
     cl_int e;
     cl_context ctx = clCreateContext(NULL, 1, &dev, NULL, NULL, &e); CK(e);
     cl_command_queue cq = clCreateCommandQueue(ctx, dev, 0, &e); CK(e);
+
+    if (argc > 1 && strcmp(argv[1], "bench") == 0) {
+        int brc = bench_crack(ctx, dev);
+        clReleaseCommandQueue(cq); clReleaseContext(ctx);
+        return brc;
+    }
 
     int rc = 0;
     rc |= test_filter(ctx, dev, cq);

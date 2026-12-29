@@ -75,3 +75,24 @@ RESULT: PASS
 
 Verified on an AMD Radeon 680M (gfx1035, rusticl / Mesa 25.2) and on pocl's CPU
 device; both produce identical survivor masks.
+
+## Benchmark
+
+`./hn_poc bench` times the crack kernel (OpenCL profiling + wall clock) over
+~4.19M states/launch x 30 launches. Measured here (device profiling time):
+
+| Device                                   | ms/launch | throughput      |
+|------------------------------------------|-----------|-----------------|
+| pocl CPU (Ryzen 7 7735HS, 8C/16T)        | ~25.0     | ~167 M states/s |
+| AMD Radeon 680M (rusticl, RUSTICL_ENABLE=radeonsi) | ~11.6 | ~362 M states/s |
+
+So the iGPU runs this kernel ~2x the pocl CPU device. Read it as a floor, not a
+verdict:
+- Both are the **un-tuned** PoC kernel - the `bf_core` reuse optimisations
+  (common-bits replay, f20b cache, even-feedback precompute) and early-abort are
+  dropped, so neither path is representative of a tuned backend.
+- The CPU figure is **pocl's** auto-vectorised kernel, not proxmark3's
+  hand-written AVX2/AVX512 `crack_states_bitsliced`, which would likely be
+  faster. This is not a GPU-vs-production-CPU-cracker comparison.
+- "states/s" counts candidate states fed through the 24-round parity loop; one
+  work-item processes 64 bitsliced states.
