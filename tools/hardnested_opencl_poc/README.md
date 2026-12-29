@@ -34,6 +34,10 @@ independent **scalar** (one-bit-per-state) reference:
   `common/crapto1`, used header-only) over 262144 states. This anchors the
   OpenCL port to the reference Crypto1 cipher, not just to the macros copied
   from `hardnested_bf_core.c`: the port's keystream is `filter(odd)` exactly.
+- **Test 5 - tuned kernel.** `hn_crack_tuned.cl` is the performance-oriented
+  crack kernel (coalesced input, fully unrolled loop, bf_core's f20b
+  subfunction cache). Checked for the identical survivor mask as the scalar
+  reference, with a planted survivor.
 
 It is **correctness only** - no perf tuning, no key recovery. The reuse
 optimisations in `bf_core` (common-bits replay, the `f20b` subfunction cache)
@@ -78,21 +82,33 @@ device; both produce identical survivor masks.
 
 ## Benchmark
 
-`./hn_poc bench` times the crack kernel (OpenCL profiling + wall clock) over
-~4.19M states/launch x 30 launches. Measured here (device profiling time):
+`./hn_poc bench` times the un-tuned (`hn_crack`) and tuned (`hn_crack_tuned`)
+crack kernels on the selected device with OpenCL profiling, over ~4.19M
+states/launch. The tuned kernel adds coalesced input, a fully unrolled loop, and
+bf_core's f20b subfunction cache.
 
-| Device                                   | ms/launch | throughput      |
-|------------------------------------------|-----------|-----------------|
-| pocl CPU (Ryzen 7 7735HS, 8C/16T)        | ~25.0     | ~167 M states/s |
-| AMD Radeon 680M (rusticl, RUSTICL_ENABLE=radeonsi) | ~11.6 | ~362 M states/s |
+Single-nonce work (one encrypted nonce, three parity-byte checks per state),
+measured here (device profiling time, M states/s):
 
-So the iGPU runs this kernel ~2x the pocl CPU device. Read it as a floor, not a
-verdict:
-- Both are the **un-tuned** PoC kernel - the `bf_core` reuse optimisations
-  (common-bits replay, f20b cache, even-feedback precompute) and early-abort are
-  dropped, so neither path is representative of a tuned backend.
-- The CPU figure is **pocl's** auto-vectorised kernel, not proxmark3's
-  hand-written AVX2/AVX512 `crack_states_bitsliced`, which would likely be
-  faster. This is not a GPU-vs-production-CPU-cracker comparison.
+| Backend                                            | M states/s |
+|----------------------------------------------------|------------|
+| pocl CPU, un-tuned kernel (Ryzen 7 7735HS)         | ~167       |
+| AMD Radeon 680M (rusticl), un-tuned kernel         | ~390       |
+| **AMD Radeon 680M (rusticl), tuned kernel**        | **~558**   |
+| real AVX2 backend, 1 core (`crack_states_bitsliced_AVX2`) | ~231 |
+| real AVX2 backend, all 16 threads                  | ~1220      |
+
+Reading it honestly:
+- Tuning (unroll + coalesce + f20b cache) lifted the iGPU ~43% (390 -> 558);
+  the f20b cache was almost all of it - unroll + coalesce alone gave only ~4%,
+  so this kernel is ALU-bound, not memory- or indexing-bound.
+- The tuned iGPU beats a **single** AVX2 core (~2.4x) but is still ~2.2x below
+  the **full multicore** AVX2 backend. On this modest iGPU, multicore AVX2 wins.
+- The AVX2 figures come from driving proxmark3's real `crack_states_bitsliced_AVX2`
+  (256-lane) standalone, single-nonce to match the kernel's per-state work.
 - "states/s" counts candidate states fed through the 24-round parity loop; one
   work-item processes 64 bitsliced states.
+
+Not explored: 32-bit lane packing (the kernel uses 64-bit `ulong`, which RDNA2
+executes as two 32-bit ops), work-group sizing, the multi-nonce common-bits
+reuse, and non-pocl/non-rusticl ICDs.

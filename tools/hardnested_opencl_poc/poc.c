@@ -37,6 +37,13 @@
 
 #define GROUPS 4096          // work-items; each handles 64 bitsliced states
 #define LANES  64
+#define BENCH_GROUPS (1u << 16)   // 65536 groups x 64 = ~4.19M states / launch
+#define BENCH_ITERS  30
+
+static double now_s(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec * 1e-9;
+}
 
 static uint64_t xs = 0x9E3779B97F4A7C15ull;
 static uint64_t rnd(void) { xs ^= xs << 13; xs ^= xs >> 7; xs ^= xs << 17; return xs; }
@@ -364,18 +371,113 @@ static int test_crapto1(cl_context ctx, cl_device_id dev, cl_command_queue q) {
 }
 
 // ============================================================================
+// Tuned crack kernel (hn_crack_tuned): coalesced input + fully unrolled loop.
+// Correctness: same survivor mask as the scalar reference.
+static int test_crack_tuned(cl_context ctx, cl_device_id dev, cl_command_queue q) {
+    unsigned nonce[24], epar[4] = {0};
+    for (int i = 0; i < 24; i++) nonce[i] = rnd() & 1u;
+    cl_uint ng = GROUPS;
+    uint64_t *in  = calloc((size_t)GROUPS * 48, sizeof(uint64_t));   // coalesced: in[p*ng + g]
+    uint64_t *exp = calloc(GROUPS, sizeof(uint64_t));
+    uint64_t plant = rnd() & ((1ull << 48) - 1);
+    unsigned pa[48];
+    for (int p = 0; p < 48; p++) pa[p] = (plant >> p) & 1u;
+    gen_par(pa, nonce, epar);
+    for (int g = 0; g < GROUPS; g++)
+        for (int L = 0; L < LANES; L++) {
+            uint64_t st = (g == 0 && L == 0) ? plant : (rnd() & ((1ull << 48) - 1));
+            for (int p = 0; p < 48; p++) if ((st >> p) & 1) in[(size_t)p * ng + g] |= (1ull << L);
+            unsigned a[48];
+            for (int p = 0; p < 48; p++) a[p] = (st >> p) & 1u;
+            if (crack_ref(a, nonce, epar)) exp[g] |= (1ull << L);
+        }
+    uint64_t bnonce[24], bpar[4];
+    for (int i = 0; i < 24; i++) bnonce[i] = nonce[i] ? ~0ull : 0ull;
+    for (int i = 0; i < 4;  i++) bpar[i]   = epar[i]  ? ~0ull : 0ull;
+
+    cl_int e;
+    char *ksrc = load_kernel("hn_crack_tuned.cl");
+    cl_program prog = build(ctx, dev, ksrc);
+    cl_kernel k = clCreateKernel(prog, "hn_crack_tuned", &e); CK(e);
+    size_t in_sz = (size_t)GROUPS * 48 * sizeof(uint64_t), out_sz = (size_t)GROUPS * sizeof(uint64_t);
+    cl_mem b_in = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, in_sz, in, &e); CK(e);
+    cl_mem b_no = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bnonce), bnonce, &e); CK(e);
+    cl_mem b_pa = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bpar), bpar, &e); CK(e);
+    cl_mem b_rs = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_in));
+    CK(clSetKernelArg(k, 1, sizeof(cl_uint), &ng));
+    CK(clSetKernelArg(k, 2, sizeof(cl_mem), &b_no));
+    CK(clSetKernelArg(k, 3, sizeof(cl_mem), &b_pa));
+    CK(clSetKernelArg(k, 4, sizeof(cl_mem), &b_rs));
+    size_t gsz = GROUPS;
+    CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, NULL));
+    CK(clFinish(q));
+    uint64_t *got = malloc(out_sz);
+    CK(clEnqueueReadBuffer(q, b_rs, CL_TRUE, 0, out_sz, got, 0, NULL, NULL));
+    long bad = 0;
+    for (int g = 0; g < GROUPS; g++) if (got[g] != exp[g]) { if (bad < 5) printf("  tuned mismatch grp %d: got %016lx exp %016lx\n", g, got[g], exp[g]); bad++; }
+    int planted_ok = (got[0] & 1ull) && (exp[0] & 1ull);
+    printf("[5] tuned : %ld states (coalesced+unrolled), planted survivor %s, mask: %s (%ld group-mismatches)\n",
+           (long)GROUPS * LANES, planted_ok ? "kept" : "LOST", (bad || !planted_ok) ? "FAIL" : "PASS", bad);
+    clReleaseMemObject(b_in); clReleaseMemObject(b_no); clReleaseMemObject(b_pa); clReleaseMemObject(b_rs);
+    clReleaseKernel(k); clReleaseProgram(prog);
+    free(in); free(exp); free(got); free(ksrc);
+    return bad != 0 || !planted_ok;
+}
+
+// Benchmark the tuned kernel (coalesced + unrolled).
+static int bench_crack_tuned(cl_context ctx, cl_device_id dev) {
+    const cl_uint ng = BENCH_GROUPS;
+    uint64_t *in = calloc((size_t)ng * 48, sizeof(uint64_t));
+    for (size_t i = 0; i < (size_t)ng * 48; i++) in[i] = rnd();
+    uint64_t bnonce[24], bpar[4];
+    for (int i = 0; i < 24; i++) bnonce[i] = rnd();
+    for (int i = 0; i < 4;  i++) bpar[i]   = rnd();
+    cl_int e;
+    cl_command_queue q = clCreateCommandQueue(ctx, dev, CL_QUEUE_PROFILING_ENABLE, &e); CK(e);
+    char *ksrc = load_kernel("hn_crack_tuned.cl");
+    cl_program prog = build(ctx, dev, ksrc);
+    cl_kernel k = clCreateKernel(prog, "hn_crack_tuned", &e); CK(e);
+    size_t in_sz = (size_t)ng * 48 * sizeof(uint64_t), out_sz = (size_t)ng * sizeof(uint64_t);
+    cl_mem b_in = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, in_sz, in, &e); CK(e);
+    cl_mem b_no = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bnonce), bnonce, &e); CK(e);
+    cl_mem b_pa = clCreateBuffer(ctx, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(bpar), bpar, &e); CK(e);
+    cl_mem b_rs = clCreateBuffer(ctx, CL_MEM_WRITE_ONLY, out_sz, NULL, &e); CK(e);
+    CK(clSetKernelArg(k, 0, sizeof(cl_mem), &b_in));
+    CK(clSetKernelArg(k, 1, sizeof(cl_uint), &ng));
+    CK(clSetKernelArg(k, 2, sizeof(cl_mem), &b_no));
+    CK(clSetKernelArg(k, 3, sizeof(cl_mem), &b_pa));
+    CK(clSetKernelArg(k, 4, sizeof(cl_mem), &b_rs));
+    size_t gsz = ng;
+    CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, NULL));
+    CK(clFinish(q));
+    double wall0 = now_s(); cl_ulong dev_ns = 0;
+    for (int it = 0; it < BENCH_ITERS; it++) {
+        cl_event ev;
+        CK(clEnqueueNDRangeKernel(q, k, 1, NULL, &gsz, NULL, 0, NULL, &ev));
+        CK(clWaitForEvents(1, &ev));
+        cl_ulong t0, t1;
+        clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_START, sizeof(t0), &t0, NULL);
+        clGetEventProfilingInfo(ev, CL_PROFILING_COMMAND_END,   sizeof(t1), &t1, NULL);
+        dev_ns += (t1 - t0); clReleaseEvent(ev);
+    }
+    double wall = now_s() - wall0;
+    double states = (double)ng * LANES;
+    double dps = (dev_ns * 1e-9) / BENCH_ITERS, wps = wall / BENCH_ITERS;
+    printf("[bench] TUNED crack kernel, %.2fM states/launch x %d launches\n", states / 1e6, BENCH_ITERS);
+    printf("        device: %.3f ms/launch, %.1f M states/s (profiling)\n", dps * 1e3, states / dps / 1e6);
+    printf("        wall  : %.3f ms/launch, %.1f M states/s\n", wps * 1e3, states / wps / 1e6);
+    clReleaseMemObject(b_in); clReleaseMemObject(b_no); clReleaseMemObject(b_pa); clReleaseMemObject(b_rs);
+    clReleaseKernel(k); clReleaseProgram(prog); clReleaseCommandQueue(q);
+    free(in); free(ksrc);
+    return 0;
+}
+
+// ============================================================================
 // Benchmark the crack kernel (hn_crack) on the selected device. Correctness
 // harness kernel - the bf_core reuse optimisations are dropped - so this is a
 // floor, not a tuned backend. Reports device time (OpenCL profiling) and wall
 // time over a large state space.
-#define BENCH_GROUPS (1u << 16)   // 65536 groups x 64 = ~4.19M states / launch
-#define BENCH_ITERS  30
-
-static double now_s(void) {
-    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec + t.tv_nsec * 1e-9;
-}
-
 static int bench_crack(cl_context ctx, cl_device_id dev) {
     const size_t NB = BENCH_GROUPS;
     uint64_t *in = calloc(NB * 48, sizeof(uint64_t));
@@ -470,6 +572,7 @@ int main(int argc, char **argv) {
 
     if (argc > 1 && strcmp(argv[1], "bench") == 0) {
         int brc = bench_crack(ctx, dev);
+        brc |= bench_crack_tuned(ctx, dev);
         clReleaseCommandQueue(cq); clReleaseContext(ctx);
         return brc;
     }
@@ -479,6 +582,7 @@ int main(int argc, char **argv) {
     rc |= test_crack(ctx, dev, cq);
     rc |= test_crack_split(ctx, dev, cq);
     rc |= test_crapto1(ctx, dev, cq);
+    rc |= test_crack_tuned(ctx, dev, cq);
 
     clReleaseCommandQueue(cq); clReleaseContext(ctx);
     printf("%s\n", rc ? "RESULT: FAIL" : "RESULT: PASS");
