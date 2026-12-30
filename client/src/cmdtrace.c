@@ -1633,6 +1633,8 @@ static int CmdTraceLoad(const char *Cmd) {
 }
 
 #define PCAPNG_LINKTYPE_ISO14443  264   // DLT_ISO_14443, https://www.kaiser.cx/pcap-iso14443.html
+#define PCAPNG_LINKTYPE_UPPER_PDU 252   // LINKTYPE_WIRESHARK_UPPER_PDU, carries the dissector name in-band
+#define PM3_ISO15693_DISSECTOR    "pm3_iso15693"  // Wireshark Lua dissector, tools/wireshark/iso15693.lua
 #define PCAPNG_TSRESOL_NS         9     // if_tsresol, 10^-9 s
 
 typedef struct {
@@ -1671,7 +1673,7 @@ static bool pcapng_u32(pcapng_buf_t *b, uint32_t v) {
 }
 
 // Section Header Block + Interface Description Block
-static bool pcapng_write_header(pcapng_buf_t *b) {
+static bool pcapng_write_header(pcapng_buf_t *b, uint16_t linktype) {
     bool ok = true;
     ok &= pcapng_u32(b, 0x0A0D0D0A);
     ok &= pcapng_u32(b, 28);
@@ -1684,7 +1686,7 @@ static bool pcapng_write_header(pcapng_buf_t *b) {
 
     ok &= pcapng_u32(b, 0x00000001);
     ok &= pcapng_u32(b, 32);
-    ok &= pcapng_u16(b, PCAPNG_LINKTYPE_ISO14443);
+    ok &= pcapng_u16(b, linktype);
     ok &= pcapng_u16(b, 0);
     ok &= pcapng_u32(b, 0);             // no snaplen
     ok &= pcapng_u16(b, 9);             // if_tsresol
@@ -1696,9 +1698,34 @@ static bool pcapng_write_header(pcapng_buf_t *b) {
 }
 
 // Enhanced Packet Block, ts in ns
-static bool pcapng_write_frame(pcapng_buf_t *b, uint64_t ts, bool is_response, const uint8_t *data, uint16_t len) {
+// Exported-PDU tag block naming the dissector for the payload. Big-endian:
+// [type=12 u16][len u16][name, NUL-padded to 4] then END_OF_OPT [0 u16][0 u16].
+static uint32_t exp_pdu_prefix_len(const char *name) {
+    uint16_t nlen = (uint16_t)strlen(name);
+    uint16_t pad = (4 - (nlen & 3)) & 3;
+    return 4 + nlen + pad + 4;
+}
+
+static bool pcapng_put_exp_pdu_prefix(pcapng_buf_t *b, const char *name) {
     static const uint8_t zero[3] = {0};
-    uint32_t caplen = 4 + len;
+    uint16_t nlen = (uint16_t)strlen(name);
+    uint16_t pad = (4 - (nlen & 3)) & 3;
+    uint16_t tlen = nlen + pad;
+    uint8_t name_tag[4] = {0x00, 0x0C, (tlen >> 8) & 0xFF, tlen & 0xFF};  // EXP_PDU_TAG_DISSECTOR_NAME
+    uint8_t end_tag[4]  = {0x00, 0x00, 0x00, 0x00};                       // EXP_PDU_TAG_END_OF_OPT
+    bool ok = true;
+    ok &= pcapng_put(b, name_tag, sizeof(name_tag));
+    ok &= pcapng_put(b, (const uint8_t *)name, nlen);
+    ok &= pcapng_put(b, zero, pad);
+    ok &= pcapng_put(b, end_tag, sizeof(end_tag));
+    return ok;
+}
+
+// pdu_name non-NULL prepends an Exported-PDU prefix (LINKTYPE_WIRESHARK_UPPER_PDU)
+static bool pcapng_write_frame(pcapng_buf_t *b, uint64_t ts, bool is_response, const uint8_t *data, uint16_t len, const char *pdu_name) {
+    static const uint8_t zero[3] = {0};
+    uint32_t exp_len = (pdu_name != NULL) ? exp_pdu_prefix_len(pdu_name) : 0;
+    uint32_t caplen = exp_len + 4 + len;
     uint32_t padlen = (4 - (caplen & 3)) & 3;
     uint32_t blklen = 32 + caplen + padlen;
     // pseudo header: version, event (Rdr 0xfe, Tag 0xff), length
@@ -1712,6 +1739,9 @@ static bool pcapng_write_frame(pcapng_buf_t *b, uint64_t ts, bool is_response, c
     ok &= pcapng_u32(b, (uint32_t)(ts & 0xFFFFFFFF));
     ok &= pcapng_u32(b, caplen);
     ok &= pcapng_u32(b, caplen);
+    if (pdu_name != NULL) {
+        ok &= pcapng_put_exp_pdu_prefix(b, pdu_name);
+    }
     ok &= pcapng_put(b, pseudo, sizeof(pseudo));
     ok &= pcapng_put(b, data, len);
     ok &= pcapng_put(b, zero, padlen);
@@ -1733,11 +1763,24 @@ static bool pcapng_iso14443_type(const char *type) {
     return false;
 }
 
-// ISO 14443 A/B trace to pcapng, caller frees b->buf
-static int trace_to_pcapng(const uint8_t *trace, uint32_t trace_len, pcapng_buf_t *b) {
-    if (pcapng_write_header(b) == false) {
+// ISO 15693, exported under LINKTYPE_WIRESHARK_UPPER_PDU for the shipped Lua dissector
+static bool pcapng_iso15693_type(const char *type) {
+    static const char *const supported[] = { "15" };
+    for (size_t i = 0; i < ARRAYLEN(supported); i++) {
+        if (strcmp(type, supported[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// trace to pcapng under the given link type, caller frees b->buf
+static int trace_to_pcapng(const uint8_t *trace, uint32_t trace_len, pcapng_buf_t *b, uint16_t linktype) {
+    if (pcapng_write_header(b, linktype) == false) {
         return PM3_EMALLOC;
     }
+    // LINKTYPE_WIRESHARK_UPPER_PDU carries the dissector name in each packet
+    const char *pdu_name = (linktype == PCAPNG_LINKTYPE_UPPER_PDU) ? PM3_ISO15693_DISSECTOR : NULL;
 
     uint64_t offset = 0;
     uint64_t prev_end = 0;
@@ -1769,7 +1812,7 @@ static int trace_to_pcapng(const uint8_t *trace, uint32_t trace_len, pcapng_buf_
         if (hdr->data_len > 0) {
             // 1/13.56 MHz ticks to ns
             uint64_t ns = (ticks * 100000) / 1356;
-            if (pcapng_write_frame(b, ns, hdr->isResponse, hdr->frame, hdr->data_len) == false) {
+            if (pcapng_write_frame(b, ns, hdr->isResponse, hdr->frame, hdr->data_len, pdu_name) == false) {
                 return PM3_EMALLOC;
             }
         }
@@ -1787,11 +1830,13 @@ static int CmdTraceSave(const char *Cmd) {
                   "Use `-1` to save the client side trace buffer instead, ie a trace\n"
                   "loaded with `trace load` or downloaded by an earlier `trace list`\n"
                   "File extension is <.trace>, or <.pcapng> with `--pcapng`\n"
-                  "pcapng needs the trace protocol with `-t`, ISO 14443 A/B only",
+                  "pcapng needs the trace protocol with `-t`, ISO 14443 A/B or ISO 15693\n"
+                  "(ISO 15693 needs the Wireshark Lua dissector in tools/wireshark/)",
                   "trace save -f mytracefile       -> download from device, w/o file extension\n"
                   "trace save -1 -f mytracefile    -> use trace buffer\n"
                   "trace save -f mytracefile --pcapng -t 14a  -> save a 14a trace for Wireshark\n"
-                  "trace save -f mytracefile --pcapng -t 14b  -> save a 14b trace for Wireshark"
+                  "trace save -f mytracefile --pcapng -t 14b  -> save a 14b trace for Wireshark\n"
+                  "trace save -f mytracefile --pcapng -t 15   -> save an ISO 15693 trace for Wireshark"
                  );
 
     void *argtable[] = {
@@ -1799,7 +1844,7 @@ static int CmdTraceSave(const char *Cmd) {
         arg_lit0("1", "buffer", "use data from trace buffer"),
         arg_str1("f", "file", "<fn>", "Specify trace file to save"),
         arg_lit0(NULL, "pcapng", "save as pcapng for Wireshark"),
-        arg_str0("t", "type", "<str>", "trace protocol, required with --pcapng (ISO 14443 A/B)"),
+        arg_str0("t", "type", "<str>", "trace protocol, required with --pcapng (ISO 14443 A/B, 15693)"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -1817,11 +1862,19 @@ static int CmdTraceSave(const char *Cmd) {
     CLIParserFree(ctx);
 
     // the trace does not record its protocol, the user states it with -t.
-    // pcapng uses LINKTYPE_ISO_14443, so only ISO 14443 A/B protocols map cleanly.
-    if (use_pcapng && pcapng_iso14443_type(type) == false) {
-        PrintAndLogEx(FAILED, "pcapng export supports ISO 14443 A/B only, use `"
-                      _YELLOW_("-t 14a|14b|mf|mfp|des|seos|lto|calypso|cryptorf|fmcos20") "`");
-        return PM3_EINVARG;
+    // ISO 14443 A/B -> LINKTYPE_ISO_14443 (Wireshark dissects natively);
+    // ISO 15693 -> LINKTYPE_WIRESHARK_UPPER_PDU, naming the shipped Wireshark Lua dissector in-band.
+    uint16_t pcapng_linktype = PCAPNG_LINKTYPE_ISO14443;
+    if (use_pcapng) {
+        if (pcapng_iso14443_type(type)) {
+            pcapng_linktype = PCAPNG_LINKTYPE_ISO14443;
+        } else if (pcapng_iso15693_type(type)) {
+            pcapng_linktype = PCAPNG_LINKTYPE_UPPER_PDU;
+        } else {
+            PrintAndLogEx(FAILED, "pcapng export supports ISO 14443 A/B and ISO 15693, use `"
+                          _YELLOW_("-t 14a|14b|mf|mfp|des|seos|lto|calypso|cryptorf|fmcos20|15") "`");
+            return PM3_EINVARG;
+        }
     }
 
     // default to a fresh download,  so a stale client side trace buffer never
@@ -1858,7 +1911,7 @@ static int CmdTraceSave(const char *Cmd) {
         }
 
         pcapng_buf_t pcap = {0};
-        res = trace_to_pcapng(trace, trace_len, &pcap);
+        res = trace_to_pcapng(trace, trace_len, &pcap, pcapng_linktype);
         if (res == PM3_SUCCESS) {
             res = saveFile(filename, ".pcapng", pcap.buf, pcap.len);
         } else {
