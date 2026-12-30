@@ -59,7 +59,7 @@ ifneq (,$(findstring WITH_STANDALONE_LF_NEDAP_SIM,$(APP_CFLAGS)))
 endif
 # WITH_STANDALONE_LF_NEXID
 ifneq (,$(findstring WITH_STANDALONE_LF_NEXID,$(APP_CFLAGS)))
-    SRC_STANDALONE = lf_nexid.c
+    SRC_STANDALONE = lf_nexid.c lfnexwatch.c
 endif
 # WITH_STANDALONE_LF_SAMYRUN
 ifneq (,$(findstring WITH_STANDALONE_LF_SAMYRUN,$(APP_CFLAGS)))
@@ -84,6 +84,10 @@ endif
 # WITH_STANDALONE_HF_14BSNIFF
 ifneq (,$(findstring WITH_STANDALONE_HF_14BSNIFF,$(APP_CFLAGS)))
     SRC_STANDALONE = hf_14bsniff.c
+endif
+# WITH_STANDALONE_HF_15CLONEUID
+ifneq (,$(findstring WITH_STANDALONE_HF_15CLONEUID,$(APP_CFLAGS)))
+    SRC_STANDALONE = hf_15cloneuid.c
 endif
 # WITH_STANDALONE_HF_15SNIFF
 ifneq (,$(findstring WITH_STANDALONE_HF_15SNIFF,$(APP_CFLAGS)))
@@ -144,6 +148,10 @@ endif
 # WITH_STANDALONE_HF_MATTYRUN
 ifneq (,$(findstring WITH_STANDALONE_HF_MATTYRUN,$(APP_CFLAGS)))
     SRC_STANDALONE = hf_mattyrun.c
+endif
+# WITH_STANDALONE_HF_BWMSIM
+ifneq (,$(findstring WITH_STANDALONE_HF_BWMSIM,$(APP_CFLAGS)))
+    SRC_STANDALONE = hf_bwmsim.c
 endif
 # WITH_STANDALONE_HF_MFCSIM
 ifneq (,$(findstring WITH_STANDALONE_HF_MFCSIM,$(APP_CFLAGS)))

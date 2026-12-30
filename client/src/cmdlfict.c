@@ -127,7 +127,7 @@ static void ict_print_result(ict_tag_type_t type, const uint8_t *decoded_bits, s
                         (type == ICT_TYPE_GT081) ? "ICT GT 081" : "Unknown";
 
     if (type != ICT_TYPE_UNKNOWN) {
-        PrintAndLogEx(SUCCESS, "ICT - Type: " _GREEN_("%s") ", Decoded (%zu bits): " _GREEN_("%s")
+        PrintAndLogEx(SUCCESS, "ICT - Type: " _GREEN_("%s") ", Decoded ( %zu bits ): " _GREEN_("%s")
                       ", Raw: %08x%08x%08x%08x%08x%08x%08x",
                       label, decoded_len, dec_hex,
                       blocks[0], blocks[1], blocks[2], blocks[3], blocks[4], blocks[5], blocks[6]);
@@ -350,7 +350,7 @@ static int CmdICTClone(const char *Cmd) {
     }
 
     if (raw_len != 28) {
-        PrintAndLogEx(ERR, "Data must be 28 bytes (56 HEX characters), got %d", raw_len);
+        PrintAndLogEx(ERR, "Data must be 28 bytes ( 56 HEX characters ), got %d", raw_len);
         return PM3_EINVARG;
     }
 
@@ -362,7 +362,7 @@ static int CmdICTClone(const char *Cmd) {
     blocks[0] = T55X7_ICT_CONFIG_BLOCK;
     char cardtype[16] = {"T55x7"};
     if (q5) {
-        blocks[0] = T5555_FIXED | T5555_MODULATION_FSK2 | T5555_INVERT_OUTPUT | T5555_SET_BITRATE(50) | 7 << T5555_MAXBLOCK_SHIFT;
+        blocks[0] = T5555_FIXED | T5555_MODULATION_FSK2a | T5555_SET_BITRATE(50) | 7 << T5555_MAXBLOCK_SHIFT;
         snprintf(cardtype, sizeof(cardtype), "Q5/T5555");
     }
     if (em) {
@@ -380,7 +380,7 @@ static int CmdICTClone(const char *Cmd) {
     if (em) {
         res = em4x05_clone_tag(blocks, ARRAYLEN(blocks), 0, false);
     } else {
-        res = clone_t55xx_tag(blocks, ARRAYLEN(blocks));
+        res = clone_t55xx_tag(blocks, ARRAYLEN(blocks), q5);
     }
     PrintAndLogEx(SUCCESS, "Done!");
     PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`lf ict reader`") " to verify");
@@ -412,7 +412,7 @@ static int CmdICTSim(const char *Cmd) {
     }
 
     if (raw_len != 28) {
-        PrintAndLogEx(ERR, "Data must be 28 bytes (56 HEX characters), got %d", raw_len);
+        PrintAndLogEx(ERR, "Data must be 28 bytes ( 56 HEX characters ), got %d", raw_len);
         return PM3_EINVARG;
     }
 

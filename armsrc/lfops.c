@@ -225,7 +225,7 @@ void printT55xxConfig(void) {
 
         switch (i) {
             case T55XX_DLMODE_FIXED :
-                sprintf(s, _YELLOW_("fixed bit length") _GREEN_(" (default)") " |");
+                sprintf(s, _YELLOW_("fixed bit length") " (" _GREEN_("default") ")" " |");
                 break;
             case T55XX_DLMODE_LLR :
                 sprintf(s, _YELLOW_("    long leading reference") " |");
@@ -531,7 +531,7 @@ The old model is single page, while the new model is multi page, with different 
 https://e2e.ti.com/support/wireless-connectivity/other-wireless-group/other-wireless/f/other-wireless-technologies-forum/863988/ri-trp-wr2b-30-replacement-part?tisearch=e2e-sitesearch&keymatch=RI-TRP-WR2B#
 
 */
-void ReadTItag(bool ledcontrol) {
+int ReadTItag(bool ledcontrol) {
     StartTicks();
     // some hardcoded initial params
     // when we read a TI tag we sample the zerocross line at 2MHz
@@ -541,8 +541,7 @@ void ReadTItag(bool ledcontrol) {
 #define FREQLO 123200
 #define FREQHI 134200
 
-    signed char *dest = (signed char *)BigBuf_get_addr();
-    uint32_t n = BigBuf_max_traceLen();
+    const uint32_t *buf = (const uint32_t *)BigBuf_get_addr();
     // 128 bit shift register [shift3:shift2:shift1:shift0]
     uint32_t shift3 = 0, shift2 = 0, shift1 = 0, shift0 = 0;
 
@@ -563,9 +562,18 @@ void ReadTItag(bool ledcontrol) {
     FpgaWriteConfWord(FPGA_MAJOR_MODE_LF_PASSTHRU);
 
     // get TI tag data into the buffer
-    AcquireTiType(ledcontrol);
+    uint32_t n = AcquireTiType(ledcontrol);
 
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+
+    if (n == 0) {
+        DbpString("Info: TI read aborted, button or no sample data");
+        StopTicks();
+        return PM3_EOPABORTED;
+    }
+
+// sample i, packed MSB first
+#define TI_SAMPLE(i) ((buf[(i) >> 5] >> (31 - ((i) & 31))) & 1)
 
     // 周期的判断，就是实际上固定的频率采集到的数据，计算实际上所需的过零点的数量，在整个频率内所占用的采集点的数量
     // 比如123khz的数据调制，从0跨越到1需要更多的时间，那实际上所耗费的在固定频率下所采集的数据的数量更多。
@@ -582,7 +590,7 @@ void ReadTItag(bool ledcontrol) {
 
     for (i = 0; i < n - 1; i++) {
         // count cycles by looking for lo to hi zero crossings
-        if ((dest[i] < 0) && (dest[i + 1] > 0)) {
+        if ((TI_SAMPLE(i) == 0) && TI_SAMPLE(i + 1)) {
             cycles++;
             // after 16 cycles, measure the frequency
             if (cycles > 15) {
@@ -625,9 +633,11 @@ void ReadTItag(bool ledcontrol) {
         }
     }
 
+    int res = PM3_SUCCESS;
     // if flag is set we have a tag
     if (cycles != 0xF0B) {
         DbpString("Info: No valid tag detected.");
+        res = PM3_ENODATA;
     } else {
         // put 64 bit data into shift1 and shift0
         shift0 = (shift0 >> 24) | (shift1 << 8);
@@ -672,6 +682,7 @@ void ReadTItag(bool ledcontrol) {
         }
     }
     StopTicks();
+    return res;
 }
 
 static void WriteTIbyte(uint8_t b) {
@@ -697,11 +708,13 @@ static void WriteTIbyte(uint8_t b) {
     }
 }
 
-void AcquireTiType(bool ledcontrol) {
-    int i, j, n;
+uint32_t AcquireTiType(bool ledcontrol) {
+    int i;
     // tag transmission is <20ms, sampling at 2M gives us 40K samples max
     // each sample is 1 bit stuffed into a uint32_t so we need 1250 uint32_t
 #define TIBUFLEN 1250
+    // 5x the 20 ms frame
+#define TI_ACQ_TIMEOUT_TICKS (100 * 1500)
 
     // clear buffer
     uint32_t *buf = (uint32_t *)BigBuf_get_addr();
@@ -748,6 +761,7 @@ void AcquireTiType(bool ledcontrol) {
     if (ledcontrol) LED_D_OFF();
 
     i = 0;
+    uint32_t started = GetTicks();
     for (;;) {
         if (FPGA_SSC_RX_Ready()) {
             buf[i] = FPGA_SSC_RX_Value(); // store 32 bit values in buffer
@@ -755,28 +769,23 @@ void AcquireTiType(bool ledcontrol) {
             if (i >= TIBUFLEN) break;
         }
         WDT_HIT();
+
+        // no data_available() here, `lf ti reader -@` queues the next read
+        if (BUTTON_PRESS() || (GetTicksDelta(started) > TI_ACQ_TIMEOUT_TICKS)) {
+            i = 0;
+            break;
+        }
     }
 
     // return stolen pin to SSP
     AT91C_BASE_PIOA->PIO_PDR = GPIO_SSC_DOUT;
     AT91C_BASE_PIOA->PIO_ASR = GPIO_SSC_DIN | GPIO_SSC_DOUT;
 
-    char *dest = (char *)BigBuf_get_addr();
-    n = TIBUFLEN * 32;
-
-    // unpack buffer
-    for (i = TIBUFLEN - 1; i >= 0; i--) {
-        for (j = 0; j < 32; j++) {
-            if (buf[i] & (1u << j)) {
-                dest[--n] = 1;
-            } else {
-                dest[--n] = -1;
-            }
-        }
-    }
-
     // reset SSC
     FpgaSetupSsc(FPGA_MAJOR_MODE_LF_READER);
+
+    // samples stay packed, 40K one-byte samples don't fit in BigBuf
+    return i * 32;
 }
 
 // arguments: 64bit data split into 32bit idhi:idlo and optional 16bit crc
@@ -1264,7 +1273,7 @@ void CmdASKsimTAG(uint8_t encoding, uint8_t invert, uint8_t separator, uint8_t c
 
     WDT_HIT();
 
-    Dbprintf("ASK simulating with rf/%d, invert %d, encoding %s (%d), separator %d, n %d"
+    Dbprintf("ASK simulating with rf/%d, invert %d, encoding %s ( %d ), separator %d, n %d"
              , clk
              , invert
              , (encoding == 2) ? "ASK/BI" : (encoding == 1) ? "ASK/MAN" : "RAW/MAN"
@@ -1407,7 +1416,6 @@ int lf_hid_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
     // Configure to go in 125kHz listen mode
     LFSetupFPGAForADC(LF_DIVISOR_125, true);
 
-    uint8_t *dest = BigBuf_get_addr();
     BigBuf_Clear_keep_EM();
     clear_trace();
     set_tracing(false);
@@ -1426,6 +1434,7 @@ int lf_hid_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
         }
 
         DoAcquisition_default(-1, false, ledcontrol);
+        uint8_t *dest = getSampleBuffer();
 
         // FSK demodulator
         // 50 * 128 * 2 - big enough to catch 2 sequences of largest format
@@ -1437,7 +1446,7 @@ int lf_hid_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
         if (idx > 0 && lo > 0 && (size == 96 || size == 192)) {
             // go over previously decoded manchester data and decode into usable tag ID
             if (hi2 != 0) { //extra large HID tags  88/192 bits
-                Dbprintf("TAG ID: " _GREEN_("%x%08x%08x") " (%d)",
+                Dbprintf("TAG ID: " _GREEN_("%x%08x%08x") " ( %d )",
                          hi2,
                          hi,
                          lo,
@@ -1480,7 +1489,7 @@ int lf_hid_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
                     cardnum = (lo >> 1) & 0x7FFFF;
                     fac = ((hi & 0xF) << 12) | (lo >> 20);
                 }
-                Dbprintf("TAG ID: " _GREEN_("%x%08x (%d)") " - Format Len: " _GREEN_("%d") " bit - FC: " _GREEN_("%d") " - Card: "_GREEN_("%d"),
+                Dbprintf("TAG ID: " _GREEN_("%x%08x") " ( " _GREEN_("%d") " )" " - Format Len: " _GREEN_("%d") " bit - FC: " _GREEN_("%d") " - Card: "_GREEN_("%d"),
                          hi,
                          lo,
                          (lo >> 1) & 0xFFFF,
@@ -1510,7 +1519,6 @@ int lf_awid_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
     size_t size;
     int dummyIdx = 0;
 
-    uint8_t *dest = BigBuf_get_addr();
     BigBuf_Clear_keep_EM();
     clear_trace();
     set_tracing(false);
@@ -1528,6 +1536,7 @@ int lf_awid_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
         }
 
         DoAcquisition_default(-1, false, ledcontrol);
+        uint8_t *dest = getSampleBuffer();
         // FSK demodulator
 
         size = MIN(12800, BigBuf_max_traceLen());
@@ -1582,10 +1591,10 @@ int lf_awid_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
             if (fmtLen > 32) {
                 uint32_t code1 = bytebits_to_byte(dest + 8, fmtLen - 32);
                 uint32_t code2 = bytebits_to_byte(dest + 8 + (fmtLen - 32), 32);
-                Dbprintf("AWID Found - Bit length: " _GREEN_("%d") " -unknown bit length- (%d) - Wiegand: %x%08x, Raw: %08x%08x%08x", fmtLen, cardnum, code1, code2, rawHi2, rawHi, rawLo);
+                Dbprintf("AWID Found - Bit length: " _GREEN_("%d") " -unknown bit length- ( %d ) - Wiegand: %x%08x, Raw: %08x%08x%08x", fmtLen, cardnum, code1, code2, rawHi2, rawHi, rawLo);
             } else {
                 uint32_t code1 = bytebits_to_byte(dest + 8, fmtLen);
-                Dbprintf("AWID Found - Bit length: " _GREEN_("%d") " -unknown bit length- (%d) - Wiegand: %x, Raw: %08x%08x%08x", fmtLen, cardnum, code1, rawHi2, rawHi, rawLo);
+                Dbprintf("AWID Found - Bit length: " _GREEN_("%d") " -unknown bit length- ( %d ) - Wiegand: %x, Raw: %08x%08x%08x", fmtLen, cardnum, code1, rawHi2, rawHi, rawLo);
             }
         }
         if (findone) {
@@ -1608,7 +1617,6 @@ int lf_em410x_watch(int findone, uint32_t *high, uint64_t *low, bool ledcontrol)
     uint32_t hi = 0;
     uint64_t lo = 0;
 
-    uint8_t *dest = BigBuf_get_addr();
     clear_trace();
     set_tracing(false);
     BigBuf_Clear_keep_EM();
@@ -1625,6 +1633,7 @@ int lf_em410x_watch(int findone, uint32_t *high, uint64_t *low, bool ledcontrol)
         }
 
         DoAcquisition_default(-1, false, ledcontrol);
+        uint8_t *dest = getSampleBuffer();
 
         size = MIN(16385, BigBuf_max_traceLen());
 
@@ -1699,7 +1708,6 @@ int lf_io_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
     uint8_t version = 0, facilitycode = 0;
     uint16_t number = 0;
 
-    uint8_t *dest = BigBuf_get_addr();
     BigBuf_Clear_keep_EM();
     clear_trace();
     set_tracing(false);
@@ -1718,6 +1726,7 @@ int lf_io_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
         }
 
         DoAcquisition_default(-1, false, ledcontrol);
+        uint8_t *dest = getSampleBuffer();
 
         size_t size = MIN(12000, BigBuf_max_traceLen());
 
@@ -1759,7 +1768,7 @@ int lf_io_watch(int findone, uint32_t *high, uint32_t *low, bool ledcontrol) {
         facilitycode = bytebits_to_byte(dest + idx + 18, 8);
         number = (bytebits_to_byte(dest + idx + 36, 8) << 8) | (bytebits_to_byte(dest + idx + 45, 8)); //36,9
 
-        Dbprintf("IO Prox " _GREEN_("XSF(%02d)%02x:%05d") " (%08x%08x) (%s)", version, facilitycode, number, code, code2);
+        Dbprintf("IO Prox " _GREEN_("XSF(%02d)%02x:%05d") " ( %08x%08x )", version, facilitycode, number, code, code2);
 
         if (findone) {
             *high = code;
@@ -1881,16 +1890,16 @@ static void T55xx_SendCMD(uint32_t data, uint32_t pwd, uint16_t arg) {
     xxx1 xxxxxxxx 0x100 brute force (Y/N)
     111x xxxxxxxx 0xE00 block to write (0-7)
     */
-    bool t55_send_pwdmode     = (arg & 0x1);
-    bool t55_send_page        = ((arg >> 1) & 0x1);
-    bool t55_send_testmode    = ((arg >> 2) & 0x1);
-    bool t55_send_regreadmode = ((arg >> 5) & 0x1);
-    bool t55_send_readcmd     = ((arg >> 6) & 0x1);
-    bool t55_send_reset       = ((arg >> 7) & 0x1);
-    bool t55_brute_mem        = ((arg >> 8) & 0x1);
+    bool t55_send_pwdmode     = (arg & T55XX_FLAG_PWD);
+    bool t55_send_page        = (arg & T55XX_FLAG_PAGE1);
+    bool t55_send_testmode    = (arg & T55XX_FLAG_TESTMODE);
+    bool t55_send_regreadmode = (arg & T55XX_FLAG_REGREAD);
+    bool t55_send_readcmd     = (arg & T55XX_FLAG_READ);
+    bool t55_send_reset       = (arg & T55XX_FLAG_RESET);
+    bool t55_brute_mem        = (arg & T55XX_FLAG_BRUTE);
 
-    uint8_t downlink_mode     = (arg >> 3) & 0x03;
-    uint8_t block_no          = (arg >> 9) & 0x07;
+    uint8_t downlink_mode     = (arg >> T55XX_FLAG_DLMODE_SHIFT) & 0x03;
+    uint8_t block_no          = (arg >> T55XX_FLAG_BLOCK_SHIFT) & 0x07;
 
     // no startup delay when in bruteforce command
     uint8_t start_wait = (t55_brute_mem) ? 0 : 4;
@@ -1981,8 +1990,8 @@ static void T55xx_SendCMD(uint32_t data, uint32_t pwd, uint16_t arg) {
 // Send T5577 reset command then read stream (see if we can identify the start of the stream)
 void T55xxResetRead(uint8_t flags, bool ledcontrol) {
 
-    uint8_t downlink_mode = ((flags >> 3) & 3);
-    uint8_t arg           = 0x80 | downlink_mode;
+    uint8_t downlink_mode = ((flags >> T55XX_FLAG_DLMODE_SHIFT) & 3);
+    uint8_t arg           = T55XX_FLAG_RESET | (downlink_mode << T55XX_FLAG_DLMODE_SHIFT);
 
     if (ledcontrol) LED_A_ON();
 
@@ -2058,12 +2067,12 @@ void T55xxWriteBlock(uint8_t *data, bool ledcontrol) {
     t55xx_write_block_t *c = (t55xx_write_block_t *)data;
     // c->data, c->blockno, c->pwd, c->flags
 
-    bool testMode = ((c->flags & 0x04) == 0x04);
+    bool testMode = ((c->flags & T55XX_FLAG_TESTMODE) == T55XX_FLAG_TESTMODE);
 
-    c->flags &= (0xff ^ 0x40); // Called for a write, so ensure it is clear/0
+    c->flags &= (0xff ^ T55XX_FLAG_READ); // Called for a write, so ensure it is clear/0
 
     if (ledcontrol) LED_A_ON();
-    T55xx_SendCMD(c->data, c->pwd, c->flags | (c->blockno << 9));
+    T55xx_SendCMD(c->data, c->pwd, c->flags | (c->blockno << T55XX_FLAG_BLOCK_SHIFT));
 
     // Perform write (nominal is 5.6 ms for T55x7 and 18ms for E5550,
     // so wait a little more)
@@ -2174,11 +2183,11 @@ void T55xxReadBlock(uint8_t page, bool pwd_mode, bool brute_mem, uint8_t block, 
     xxxx 1xxxxxxx 0x0080 reset
     xxx1 xxxxxxxx 0x0100 brute / leave field on
     */
-    uint16_t flags        = 0x0040; // read packet
-    if (pwd_mode)  flags |= 0x0001;
-    if (page)      flags |= 0x0002;
-    flags                |= (downlink_mode & 3) << 3;
-    if (brute_mem) flags |= 0x0100;
+    uint16_t flags        = T55XX_FLAG_READ; // read packet
+    if (pwd_mode)  flags |= T55XX_FLAG_PWD;
+    if (page)      flags |= T55XX_FLAG_PAGE1;
+    flags                |= (downlink_mode & 3) << T55XX_FLAG_DLMODE_SHIFT;
+    if (brute_mem) flags |= T55XX_FLAG_BRUTE;
 
     sample_config old_config;
     sample_config *curr_config = getSamplingConfig();
@@ -2197,7 +2206,7 @@ void T55xxReadBlock(uint8_t page, bool pwd_mode, bool brute_mem, uint8_t block, 
     //-- flags |= 0x40;
 
     // RegRead Mode true block = 0xff, so read without an address
-    if (block == 0xff) flags |= 0x20;
+    if (block == 0xff) flags |= T55XX_FLAG_REGREAD;
 
     //make sure block is at max 7
     block &= 0x7;
@@ -2205,7 +2214,7 @@ void T55xxReadBlock(uint8_t page, bool pwd_mode, bool brute_mem, uint8_t block, 
     //clear buffer now so it does not interfere with timing later
     BigBuf_Clear_keep_EM();
 
-    T55xx_SendCMD(0,  pwd, flags | (block << 9));  //, true);
+    T55xx_SendCMD(0,  pwd, flags | (block << T55XX_FLAG_BLOCK_SHIFT));  //, true);
 
     // Turn field on to read the response
     // 137*8 seems to get to the start of data pretty well...
@@ -2241,8 +2250,7 @@ void T55xx_ChkPwds(uint8_t flags, bool ledcontrol) {
 #endif
 
     // First get baseline and setup LF mode.
-    uint8_t *buf = BigBuf_get_addr();
-    uint8_t downlink_mode = (flags >> 3) & 0x03;
+    uint8_t downlink_mode = (flags >> T55XX_FLAG_DLMODE_SHIFT) & 0x03;
     uint64_t b1, baseline_faulty = 0;
 
     DbpString("Determine baseline...");
@@ -2252,6 +2260,7 @@ void T55xx_ChkPwds(uint8_t flags, bool ledcontrol) {
     while (x--) {
         b1 = 0;
         T55xxReadBlock(0, 0, true, 0, 0, downlink_mode, ledcontrol);
+        const uint8_t *buf = getSampleBuffer();
         for (uint16_t j = 0; j < CHK_SAMPLES_SIGNAL; ++j) {
             b1 += (buf[j] * buf[j]);
         }
@@ -2317,6 +2326,7 @@ void T55xx_ChkPwds(uint8_t flags, bool ledcontrol) {
         uint32_t pwd = bytes_to_num(pwds + (i * 4), 4);
 
         T55xxReadBlock(0, true, true, 0, pwd, downlink_mode, ledcontrol);
+        const uint8_t *buf = getSampleBuffer();
 
         uint64_t sum = 0;
         for (uint16_t j = 0; j < CHK_SAMPLES_SIGNAL; ++j) {
@@ -2354,7 +2364,7 @@ OUT:
 
 void T55xxWakeUp(uint32_t pwd, uint8_t flags, bool ledcontrol) {
 
-    flags |= 0x01 | 0x40 | 0x20; //Password | Read Call (no data) | reg_read no block
+    flags |= T55XX_FLAG_PWD | T55XX_FLAG_READ | T55XX_FLAG_REGREAD; //Password | Read Call (no data) | reg_read no block
     if (ledcontrol) LED_B_ON();
 
     T55xx_SendCMD(0, pwd, flags);
@@ -2450,7 +2460,7 @@ void CopyHIDtoT55x7(uint32_t hi2, uint32_t hi, uint32_t lo, uint8_t longFMT, boo
 
     // TODO add selection of chip for Q5 or T55x7
     if (q5) {
-        data[0] = T5555_SET_BITRATE(50) | T5555_MODULATION_FSK2 | T5555_INVERT_OUTPUT | last_block << T5555_MAXBLOCK_SHIFT;
+        data[0] = T5555_FIXED | T5555_SET_BITRATE(50) | T5555_MODULATION_FSK2a | last_block << T5555_MAXBLOCK_SHIFT;
     } else if (em) {
         data[0] = (EM4x05_SET_BITRATE(50) | EM4x05_MODULATION_FSK2 | EM4x05_SET_NUM_BLOCKS(last_block));
         // EM4x05_INVERT not available on EM4305, so let's invert manually
@@ -2474,7 +2484,7 @@ void CopyVikingtoT55xx(const uint8_t *blocks, bool q5, bool em, bool ledcontrol)
 
     uint32_t data[] = {T55x7_BITRATE_RF_32 | T55x7_MODULATION_MANCHESTER | (2 << T55x7_MAXBLOCK_SHIFT), 0, 0};
     if (q5) {
-        data[0] = T5555_SET_BITRATE(32) | T5555_MODULATION_MANCHESTER | 2 << T5555_MAXBLOCK_SHIFT;
+        data[0] = T5555_FIXED | T5555_SET_BITRATE(32) | T5555_MODULATION_MANCHESTER | 2 << T5555_MAXBLOCK_SHIFT;
     } else if (em) {
         data[0] = (EM4x05_SET_BITRATE(32) | EM4x05_MODULATION_MANCHESTER | EM4x05_SET_NUM_BLOCKS(2));
     }
@@ -2577,7 +2587,7 @@ int copy_em410x_to_t55xx(uint8_t card, uint8_t clock, uint32_t id_hi, uint32_t i
     } else if (card == 2) { // EM4x05
         data[0] = (EM4x05_SET_BITRATE(clock) | EM4x05_MODULATION_MANCHESTER | EM4x05_SET_NUM_BLOCKS(blocks));
     } else { // T5555 (Q5)
-        data[0] = T5555_SET_BITRATE(clock) | T5555_MODULATION_MANCHESTER | (blocks << T5555_MAXBLOCK_SHIFT);
+        data[0] = T5555_FIXED | T5555_SET_BITRATE(clock) | T5555_MODULATION_MANCHESTER | (blocks << T5555_MAXBLOCK_SHIFT);
     }
 
     if (card == 2) {
@@ -2785,7 +2795,7 @@ void EM4xBruteforce(uint32_t start_pwd, uint32_t n, bool ledcontrol) {
         WaitUS(400);
         DoPartialAcquisition(0, false, 350, 1000, ledcontrol);
 
-        uint8_t *mem = BigBuf_get_addr();
+        const uint8_t *mem = getSampleBuffer();
 
         if (mem[334] < 128) {
             candidates_found++;

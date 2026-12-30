@@ -63,7 +63,7 @@ static bwm_parser_t s_p = { .state = S_IDLE };
 #ifdef AS_BOOTROM
 #define BWM_FIFOS   1
 #else
-#define BWM_FIFOS   2
+#define BWM_FIFOS   3
 #endif
 typedef struct {
     uint8_t buf[BWM_FIFO_SZ];

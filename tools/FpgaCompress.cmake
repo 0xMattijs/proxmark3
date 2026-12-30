@@ -10,7 +10,7 @@ endif ()
 include(${CMAKE_CURRENT_LIST_DIR}/GetExeSuffixByCompiler.cmake)
 
 set(_fc_MYINCLUDES -I${CMAKE_CURRENT_LIST_DIR}/../common_fpga)
-set(_fc_MYCFLAGS -std=c99 -D_ISOC99_SOURCE)
+set(_fc_MYCFLAGS -std=c99 -O1 -D_ISOC99_SOURCE)
 
 if (PLATFORM STREQUAL PM3ICOPYX)
     set(_fc_MYDEFS -DXC3)
@@ -20,8 +20,11 @@ endif ()
 
 set(_fc_MYINCLUDES ${_fc_MYINCLUDES} -I${CMAKE_CURRENT_LIST_DIR}/../common/lz4)
 set(_fc_MYCFLAGS ${_fc_MYCFLAGS} -DLZ4_MEMORY_USAGE=20 -Wno-redundant-decls -Wno-old-style-definition -Wno-missing-prototypes -Wno-missing-declarations)
+set(_fc_MYINCLUDES ${_fc_MYINCLUDES} -I${CMAKE_CURRENT_LIST_DIR}/../common)
 set(_fc_MYSRCS ${_fc_MYSRCS}
     ${CMAKE_CURRENT_LIST_DIR}/fpga_compress/fpga_compress.c
+    ${CMAKE_CURRENT_LIST_DIR}/fpga_compress/logtext_compress.c
+    ${CMAKE_CURRENT_LIST_DIR}/../common/logtext.c
     ${CMAKE_CURRENT_LIST_DIR}/../common/lz4/lz4hc.c
     ${CMAKE_CURRENT_LIST_DIR}/../common/lz4/lz4.c)
 
@@ -37,7 +40,12 @@ add_custom_command(OUTPUT ${FPGA_COMPRESS_EXE}
         ${_fc_MYINCLUDES}
         ${_fc_MYSRCS}
         -o ${FPGA_COMPRESS_EXE}
-        DEPENDS ${_fc_MYSRCS} # if src update, this custom command will run. tips: only .c files watch now, you can add .h files watch if need.
+        DEPENDS ${_fc_MYSRCS} ${CMAKE_CURRENT_LIST_FILE}
+                ${CMAKE_CURRENT_LIST_DIR}/fpga_compress/logtext_compress.h
+                ${CMAKE_CURRENT_LIST_DIR}/../common/logtext.h
+                ${CMAKE_CURRENT_LIST_DIR}/../common/lz4/lz4.h
+                ${CMAKE_CURRENT_LIST_DIR}/../common/lz4/lz4hc.h
+                ${CMAKE_CURRENT_LIST_DIR}/../common_fpga/fpga.h
         WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/fpga_compress
         COMMENT "Build 'fpga_compress' executable for next step"
         VERBATIM)

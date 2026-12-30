@@ -9,7 +9,7 @@ desc = [[
 Simulates an ISO/IEC 14443-4 type A tag whose APDUs are answered by this script.
 The device forwards each I-block's APDU, the script sends the answer back.
 This example answers SELECT with 9000 and anything else with 6D00, put your own
-logic in `answer()`. No chaining: an answer must fit the reader's frame.
+logic in `answer()`. A long answer is sent in chained blocks by the lualib.
 The receive loop lives in the sim14a_apdu library.
 Press <Enter> or the pm3 button to stop.
 ]]

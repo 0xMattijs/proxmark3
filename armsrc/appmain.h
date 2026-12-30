@@ -26,6 +26,7 @@ extern uint8_t g_trigger;
 extern bool g_hf_field_active;
 extern bool g_hf_field_timeout_active;
 void hf_field_off(void);
+void hf_field_claim(uint16_t major_mode);
 int tearoff_hook(void);
 
 // Default connection speed test timeout, used in hw status
@@ -45,5 +46,8 @@ void ListenReaderField(uint8_t limit);
 void StandAloneMode(void);
 void printStandAloneModes(void);
 void print_stack_usage(void);
+#ifdef WITH_BWM_FORWARD
+void bwm_local_handover(void);   // a standalone mode hands the device to the BWM
+#endif
 
 #endif

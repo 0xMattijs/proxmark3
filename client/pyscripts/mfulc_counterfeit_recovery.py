@@ -8,6 +8,10 @@
 # noproto & doegox, 2025
 # cf "BREAKMEIFYOUCAN!: Exploiting Keyspace Reduction and Relay Attacks in 3DES and AES-protected NFC Technologies"
 # for more info
+#
+# FJ8010 repeats its challenge: 53 distinct ek(RndB) in 65 fresh 1A00 sessions, NXP 65/65
+# (cindersocket/dfc-core captures 20261224-15/-16). Likely the 16-bit LFSR clocked from field-up.
+# A repeated RndB lets a sniffed reader answer be replayed without the key.
 
 import subprocess
 import argparse
@@ -554,7 +558,7 @@ def main():
         common_nonces = []
         p.console(f"hf mfu cauth --collect --read0 --noauth --reset --retries {num_challenges - 1}")
         for line in p.grabbed_output.splitlines():
-            match = re.search(r"\[=\]\s+([0-9a-fA-F]{16})\s+\(count:\s*(\d+)\)", line)
+            match = re.search(r"\[=\]\s+([0-9a-fA-F]{16})\s+\(\s*count:\s*(\d+)\s*\)", line)
             if match:
                 common_nonces.append((match.group(1), int(match.group(2))))
         for i in range(min(3,len(common_nonces))):

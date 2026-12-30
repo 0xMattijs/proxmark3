@@ -16,7 +16,7 @@
         }
 
     The callback gets the APDU as an uppercase hex string and returns the
-    answer as a hex string. No chaining: an answer must fit the reader's frame.
+    answer as a hex string. A long answer is sent to the device in chained parts.
     Press <Enter> or the pm3 button to stop.
 --]]
 
@@ -32,6 +32,9 @@ local SW_UNKNOWN = '6F00'
 
 -- poll interval while waiting for an APDU or the end of simulation
 local POLL_MS = 100
+
+-- answer bytes per chained part; the final part uses CMD_HF_ISO14443A_SIM_APDU
+local PART = 512
 
 -- NG data starts after the 12-byte header (u16 cmd, u16 len, u32 magic,
 -- u8 status, u8 reason, u16 crc), matching commands.lua sendNG()
@@ -140,6 +143,11 @@ local function run(opts)
                 end
                 if opts.trace then
                     print('>> '..apdu..'   << '..ans)
+                end
+                -- a long answer goes out in parts; CMD_HF_ISO14443A_SIM_APDU carries the last
+                while #ans > PART * 2 do
+                    core.SendCommandNG(cmds.CMD_HF_ISO14443A_SIM_APDU_PART, ans:sub(1, PART * 2))
+                    ans = ans:sub(PART * 2 + 1)
                 end
                 core.SendCommandNG(cmds.CMD_HF_ISO14443A_SIM_APDU, ans)
             end

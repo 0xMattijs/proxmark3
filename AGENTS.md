@@ -45,7 +45,7 @@ test):
    comms, filesystem paths, threading, or conditional `#ifdef _WIN32` /
    `__APPLE__` / `__linux__` code needs to at least be reasoned through, and
    ideally exercised, on all three supported environments: native Linux,
-   Windows (ProxSpace or WSL, per the project's documented Windows build
+   Windows (ProxSpace2 or WSL, per the project's documented Windows build
    path), and macOS. Say in the PR which of these you actually ran.
 6. **Offline tests.** Run `make check` (or the narrower `<target>/check`,
    e.g. `client/check`, `armsrc/check`) and make sure it stays green. Add to
@@ -115,7 +115,7 @@ Structure the PR description in these sections:
     linenoise (`SKIPREADLINE=1`), CMake client, `experimental_lib` (LIBPM3),
     `PLATFORM=PM5` and default RDV4."
   - Explicitly state what you did **not** test (e.g. "Not tested here:
-    Windows/ProxSpace and macOS") rather than implying full coverage. Where
+    Windows/ProxSpace2 and macOS") rather than implying full coverage. Where
     possible, give a one-line reason the untested paths are low-risk (e.g.
     "only uses `scandir`/`alphasort`, already used portably elsewhere in
     `fileutils.c`").
@@ -133,7 +133,7 @@ Structure the PR description in these sections:
 - [ ] ARM firmware builds clean for RDV4 and PM5 platform configs (if
       `armsrc`/`bootrom`/`common_arm` touched)
 - [ ] Platform-sensitive code reasoned about / tested on Linux, Windows
-      (ProxSpace/WSL), and macOS (if applicable) — state which were tested
+      (ProxSpace2/WSL), and macOS (if applicable) — state which were tested
 - [ ] Existing comments in touched files preserved
 - [ ] New comments short and direct, no restated code or PR prose
 - [ ] `doc/commands.md` / `doc/commands.json` left untouched
@@ -151,6 +151,8 @@ Don't omit this to make a PR look purely human-written.
 
 ## What not to do
 
+- Don't bundle several changes in one PR. One fix or feature per PR; split when
+  a reviewer asks.
 - Don't add `-Werror`-suppressing flags or `#pragma` warning silences to make
   a warning disappear — fix the underlying issue.
 - Don't introduce a dependency in one client build file without mirroring it

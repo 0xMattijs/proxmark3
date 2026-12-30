@@ -20,6 +20,7 @@
 
 #include "proxmark3_arm.h"
 #include "ticks_apis.h"
+#include "fpga_apis.h"
 #include "commonutil.h"
 #include "dbprint.h"
 #include "string.h"
@@ -206,6 +207,75 @@ void SpinUp(uint32_t speed) {
     LED_D_OFF();
 }
 
+#ifdef PM5
+// On battery a standalone mode is left only by power-off: a 3 s hold
+#define PM5_STANDALONE_POWEROFF_MS  3000
+
+static bool s_standalone_active = false;
+static uint16_t s_standalone_hold_ms = 0;
+#endif
+
+void standalone_set_active(bool active) {
+#ifdef PM5
+    s_standalone_active = active;
+    s_standalone_hold_ms = 0;
+#else
+    (void)active;
+#endif
+}
+
+static void standalone_hold_reset(void) {
+#ifdef PM5
+    s_standalone_hold_ms = 0;
+#endif
+}
+
+// once per ms of a press seen by the button helpers
+static void standalone_hold_tick(void) {
+#ifdef PM5
+    if ((s_standalone_active == false) || Gpio_VUSB_Read()) {
+        return;
+    }
+
+    if (++s_standalone_hold_ms < PM5_STANDALONE_POWEROFF_MS) {
+        return;
+    }
+
+    // same LED run as the double-click power-off in AppMain
+    LEDsoff();
+    while (BUTTON_PRESS()) {
+        SpinDelay(50);
+        LED_A_INV();
+        SpinDelay(50);
+        LED_B_INV();
+        SpinDelay(50);
+        LED_C_INV();
+        SpinDelay(50);
+        LED_D_INV();
+        WDT_HIT();
+    }
+    LEDsoff();
+    Gpio_ARM_Power_ON_Low();
+    for (;;) {} // wait for the hardware power-off
+#endif
+}
+
+#ifdef PM5
+void button_wait_released(void) {
+    while (BUTTON_PRESS()) {
+        WDT_HIT();
+        if (s_standalone_active) {
+            SpinDelay(1);
+            standalone_hold_tick();
+        }
+    }
+    standalone_hold_reset();
+}
+#endif
+
+// a press or release shorter than this is contact bounce
+#define BUTTON_DEBOUNCE_MS  10
+
 // Determine if a button is double clicked, single clicked,
 // not clicked, or held down (for ms || 1sec)
 // In general, don't use this function unless you expect a
@@ -213,12 +283,15 @@ void SpinUp(uint32_t speed) {
 // Note: StartTickCount required.
 int BUTTON_CLICKED(int ms) {
     // If we're not even pressed, forget about it!
-    if (BUTTON_PRESS() == false)
+    if (BUTTON_PRESS() == false) {
+        standalone_hold_reset();
         return BUTTON_NO_CLICK;
+    }
 
     ms = ms ? ms : 1000; // use ms param if valid.
 
     int letoff = 0;
+    int stable = 0; // ms the button has been in its new state
     for (;;) {
 
         // Using a very short delay period to count how long has passed is much safer than using other methods,
@@ -230,29 +303,40 @@ int BUTTON_CLICKED(int ms) {
         if (!letoff) {
             // We just let it off!
             if (BUTTON_PRESS() == false) {
-                letoff = 1;
+                if (++stable >= BUTTON_DEBOUNCE_MS) {
+                    letoff = 1;
+                    stable = 0;
+                    standalone_hold_reset();
 
-                // reset our timer for 500ms next press waiting
-                ms = 500;
+                    // reset our timer for 500ms next press waiting
+                    ms = 500;
+                }
             }
 
             // Still haven't let it off
-            else
+            else {
+                stable = 0;
+                standalone_hold_tick();
                 // Have we held down a full second?
                 if (ms <= 0)
                     return BUTTON_HOLD;
+            }
         }
 
         // We already let off, did we click again?
-        else
+        else if (BUTTON_PRESS()) {
             // Sweet, double click!
-            if (BUTTON_PRESS())
+            if (++stable >= BUTTON_DEBOUNCE_MS)
                 return BUTTON_DOUBLE_CLICK;
+        }
 
         // Have we ran out of time to double click?
-            else if (ms <= 0)
+        else {
+            stable = 0;
+            if (ms <= 0)
                 // At least we did a single click
                 return BUTTON_SINGLE_CLICK;
+        }
 
         WDT_HIT();
     }
@@ -266,6 +350,7 @@ int BUTTON_CLICKED(int ms) {
 int BUTTON_HELD(int ms) {
     // If we're not even pressed, forget about it!
     if (BUTTON_PRESS() == false) {
+        standalone_hold_reset();
         return BUTTON_NO_CLICK;
     }
 
@@ -275,6 +360,7 @@ int BUTTON_HELD(int ms) {
 
         // As soon as our button let go, we didn't hold long enough
         if (BUTTON_PRESS() == false) {
+            standalone_hold_reset();
             return BUTTON_SINGLE_CLICK;
         }
 
@@ -282,6 +368,7 @@ int BUTTON_HELD(int ms) {
         // as other timers may be stopped/reset
         SpinDelay(1);
         --ms;
+        standalone_hold_tick();
 
         // Have we waited the full second?
         if (ms <= 0) {
@@ -369,4 +456,33 @@ void switch_clock_to_countsspclk(void) {
     StopTicks();
     StartCountSspClk();
     trace_restart_timeline();
+}
+
+// For a field kept on between commands. On AT91 the flash and smartcard code take over
+// the timers of GetCountSspClk(), a client start does that too.
+// bits = size of an SSC frame, one tick each. Returns true if the counter was restarted.
+bool restore_countsspclk(uint8_t bits) {
+#ifdef PM5
+    (void)bits;
+    return false;
+#else
+    (void)FPGA_SSC_RX_Value();
+    FPGA_SSC_RX_READY_WAIT();
+    (void)FPGA_SSC_RX_Value();
+    uint32_t start = GetCountSspClk();
+
+    for (uint8_t i = 0; i < 4; i++) {
+        FPGA_SSC_RX_READY_WAIT();
+        (void)FPGA_SSC_RX_Value();
+    }
+    uint32_t ticks = GetCountSspClk() - start;
+
+    // four frames, one frame off is reading jitter
+    if ((ticks >= bits * 3) && (ticks <= bits * 5)) {
+        return false;
+    }
+
+    switch_clock_to_countsspclk();
+    return true;
+#endif
 }

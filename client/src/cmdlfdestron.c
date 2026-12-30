@@ -138,13 +138,13 @@ static int CmdDestronReader(const char *Cmd) {
 // a uid is five bytes of 7 bits, the top bit of each carries its parity
 static int checkDestronUid(const uint8_t *data, int datalen) {
     if (datalen != 5) {
-        PrintAndLogEx(FAILED, "Uid must include 5 hex bytes (10 hex symbols), got " _YELLOW_("%d"), datalen);
+        PrintAndLogEx(FAILED, "Uid must include 5 hex bytes ( 10 hex symbols ), got " _YELLOW_("%d"), datalen);
         return PM3_EINVARG;
     }
 
     for (int i = 0; i < datalen; i++) {
         if (data[i] & 0x80) {
-            PrintAndLogEx(FAILED, "Uid byte %d is " _YELLOW_("%02X") ", each byte holds 7 bits (00-7F)", i + 1, data[i]);
+            PrintAndLogEx(FAILED, "Uid byte %d is " _YELLOW_("%02X") ", each byte holds 7 bits ( 00-7F )", i + 1, data[i]);
             return PM3_EINVARG;
         }
     }
@@ -207,7 +207,7 @@ static int CmdDestronClone(const char *Cmd) {
     char cardtype[16] = {"T55x7"};
     // Q5
     if (q5) {
-        blocks[0] = T5555_FIXED | T5555_MODULATION_FSK2  | T5555_SET_BITRATE(50) | 3 << T5555_MAXBLOCK_SHIFT;
+        blocks[0] = T5555_FIXED | T5555_MODULATION_FSK2 | T5555_SET_BITRATE(50) | 3 << T5555_MAXBLOCK_SHIFT;
         snprintf(cardtype, sizeof(cardtype), "Q5/T5555");
     }
 
@@ -231,7 +231,7 @@ static int CmdDestronClone(const char *Cmd) {
     if (em) {
         res = em4x05_clone_tag(blocks, ARRAYLEN(blocks), 0, false);
     } else {
-        res = clone_t55xx_tag(blocks, ARRAYLEN(blocks));
+        res = clone_t55xx_tag(blocks, ARRAYLEN(blocks), q5);
     }
     PrintAndLogEx(SUCCESS, "Done!");
     PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("lf destron reader") "` to verify");

@@ -17,6 +17,7 @@
 //-----------------------------------------------------------------------------
 
 #include "cmdlfem4x70.h"
+#include "cmdlfem.h"         // em_print_no_tag
 #include <ctype.h>
 #include "cmdparser.h"    // command_t
 #include "cliparser.h"
@@ -436,7 +437,7 @@ static int CmdEM4x70Info(const char *Cmd) {
     CLIParserInit(&ctx, "lf em 4x70 info",
                   "Tag Information EM4x70\n"
                   "  Tag variants include ID48 automotive transponder.\n"
-                  "  ID48 does not use command parity (default).\n"
+                  "  ID48 does not use command parity ( default ).\n"
                   "  V4070 and EM4170 do require parity bit.",
                   "lf em 4x70 info\n"
                  );
@@ -457,6 +458,8 @@ static int CmdEM4x70Info(const char *Cmd) {
         PrintAndLogEx(WARNING, "timeout while waiting for reply");
     } else if (result == PM3_SUCCESS) {
         em4x70_print_info_result(&info);
+    } else if (result == PM3_ENODATA) {
+        em_print_no_tag();
     } else {
         PrintAndLogEx(FAILED, "Reading ( " _RED_("fail") " )");
     }
@@ -507,6 +510,8 @@ static int CmdEM4x70Write(const char *Cmd) {
         PrintAndLogEx(WARNING, "timeout while waiting for reply");
     } else if (result == PM3_SUCCESS) {
         em4x70_print_info_result(&info);
+    } else if (result == PM3_ENODATA) {
+        em_print_no_tag();
     } else {
         PrintAndLogEx(FAILED, "Writing ( " _RED_("fail") " )");
     }
@@ -523,9 +528,9 @@ static int CmdEM4x70Brute(const char *Cmd) {
                   "This attack does NOT write anything to the tag.\n"
                   "Before starting this attack, 0000 must be written to the 16-bit key block: 'lf em 4x70 write -b 9 -d 0000'.\n"
                   "After success, the 16-bit key block have to be restored with the key found: 'lf em 4x70 write -b 9 -d c0de'\n",
-                  "lf em 4x70 brute -b 9 --rnd 45F54ADA252AAC --frn 4866BB70    --> bruteforcing key bits k95...k80 (pm3 test key)\n"
-                  "lf em 4x70 brute -b 8 --rnd 3FFE1FB6CC513F --frn F355F1A0    --> bruteforcing key bits k79...k64 (research paper key)\n"
-                  "lf em 4x70 brute -b 7 --rnd 7D5167003571F8 --frn 982DBCC0    --> bruteforcing key bits k63...k48 (autorecovery test key)\n"
+                  "lf em 4x70 brute -b 9 --rnd 45F54ADA252AAC --frn 4866BB70    --> bruteforcing key bits k95...k80 ( pm3 test key )\n"
+                  "lf em 4x70 brute -b 8 --rnd 3FFE1FB6CC513F --frn F355F1A0    --> bruteforcing key bits k79...k64 ( research paper key )\n"
+                  "lf em 4x70 brute -b 7 --rnd 7D5167003571F8 --frn 982DBCC0    --> bruteforcing key bits k63...k48 ( autorecovery test key )\n"
                  );
     void *argtable[] = {
         arg_param_begin,
@@ -591,6 +596,8 @@ static int CmdEM4x70Brute(const char *Cmd) {
         PrintAndLogEx(WARNING, "\nNo response from Proxmark3. Aborting...");
     } else if (result == PM3_SUCCESS) {
         PrintAndLogEx(INFO, "Partial Key Response... %02X %02X", data.partial_key[0], data.partial_key[1]);
+    } else if (result == PM3_ENODATA) {
+        em_print_no_tag();
     } else {
         PrintAndLogEx(FAILED, "Bruteforce of partial key ( "  _RED_("fail") " )");
     }
@@ -636,6 +643,8 @@ static int CmdEM4x70Unlock(const char *Cmd) {
         PrintAndLogEx(WARNING, "timeout while waiting for reply");
     } else if (result == PM3_SUCCESS) {
         em4x70_print_info_result(&info);
+    } else if (result == PM3_ENODATA) {
+        em_print_no_tag();
     } else {
         PrintAndLogEx(FAILED, "Unlocking tag ( " _RED_("fail") " )");
     }
@@ -650,12 +659,12 @@ static int CmdEM4x70Auth(const char *Cmd) {
     CLIParserContext *ctx;
 
     CLIParserInit(&ctx, "lf em 4x70 auth",
-                  "Authenticate against an EM4x70 by sending random number (RN) and F(RN)\n"
+                  "Authenticate against an EM4x70 by sending random number ( RN ) and F(RN)\n"
                   "  If F(RN) is incorrect based on the tag key, the tag will not respond\n"
                   "  If F(RN) is correct based on the tag key, the tag will give a 20-bit response\n",
-                  "lf em 4x70 auth --rnd 45F54ADA252AAC --frn 4866BB70     --> (using pm3 test key)\n"
-                  "lf em 4x70 auth --rnd 3FFE1FB6CC513F --frn F355F1A0     --> (using research paper key)\n"
-                  "lf em 4x70 auth --rnd 7D5167003571F8 --frn 982DBCC0     --> (autorecovery test key)\n"
+                  "lf em 4x70 auth --rnd 45F54ADA252AAC --frn 4866BB70     --> ( using pm3 test key )\n"
+                  "lf em 4x70 auth --rnd 3FFE1FB6CC513F --frn F355F1A0     --> ( using research paper key )\n"
+                  "lf em 4x70 auth --rnd 7D5167003571F8 --frn 982DBCC0     --> ( autorecovery test key )\n"
                  );
 
     void *argtable[] = {
@@ -694,6 +703,8 @@ static int CmdEM4x70Auth(const char *Cmd) {
         PrintAndLogEx(INFO, "Tag Auth Response: %02X %02X %02X", data.grn.grn[0], data.grn.grn[1], data.grn.grn[2]);
     } else if (PM3_ETIMEOUT == result) {
         PrintAndLogEx(WARNING, "timeout while waiting for reply");
+    } else if (PM3_ENODATA == result) {
+        em_print_no_tag();
     } else {
         PrintAndLogEx(FAILED, "TAG Authentication ( " _RED_("fail") " )");
     }
@@ -735,6 +746,8 @@ static int CmdEM4x70SetPIN(const char *Cmd) {
     } else if (result == PM3_SUCCESS) {
         em4x70_print_info_result(&info);
         PrintAndLogEx(INFO, "Writing new PIN ( " _GREEN_("ok") " )");
+    } else if (result == PM3_ENODATA) {
+        em_print_no_tag();
     } else {
         PrintAndLogEx(FAILED, "Writing new PIN ( " _RED_("fail") " )");
     }
@@ -745,9 +758,9 @@ static int CmdEM4x70SetKey(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "lf em 4x70 setkey",
                   "Write new 96-bit key to tag\n",
-                  "lf em 4x70 setkey -k F32AA98CF5BE4ADFA6D3480B   (pm3 test key)\n"
-                  "lf em 4x70 setkey -k A090A0A02080000000000000   (research paper key)\n"
-                  "lf em 4x70 setkey -k 022A028C02BE000102030405   (autorecovery test key)\n"
+                  "lf em 4x70 setkey -k F32AA98CF5BE4ADFA6D3480B   ( pm3 test key )\n"
+                  "lf em 4x70 setkey -k A090A0A02080000000000000   ( research paper key )\n"
+                  "lf em 4x70 setkey -k 022A028C02BE000102030405   ( autorecovery test key )\n"
                  );
 
     void *argtable[] = {
@@ -774,6 +787,9 @@ static int CmdEM4x70SetKey(const char *Cmd) {
     if (PM3_ETIMEOUT == result) {
         PrintAndLogEx(WARNING, "timeout while waiting for reply");
         return PM3_ETIMEOUT;
+    } else if (PM3_ENODATA == result) {
+        em_print_no_tag();
+        return result;
     } else if (PM3_SUCCESS != result) {
         PrintAndLogEx(FAILED, "Writing new key " _RED_("fail"));
         return result;
@@ -818,6 +834,9 @@ static int CmdEM4x70SetKey(const char *Cmd) {
     if (PM3_ETIMEOUT == result) {
         PrintAndLogEx(WARNING, "timeout while waiting for reply");
         return result;
+    } else if (PM3_ENODATA == result) {
+        em_print_no_tag();
+        return result;
     } else if (PM3_SUCCESS != result) {
         PrintAndLogEx(FAILED, "Authenticating with new key ( " _RED_("fail") " )");
         return result;
@@ -849,10 +868,10 @@ static int CmdEM4x70Recover_ParseArgs(const char *Cmd, em4x70_cmd_input_recover_
     CLIParserInit(
         &ctx,
         "lf em 4x70 recover",
-        "After obtaining key bits 95..48 (such as via 'lf em 4x70 brute'), this command will recover\n"
+        "After obtaining key bits 95..48 ( such as via 'lf em 4x70 brute' ), this command will recover\n"
         "key bits 47..00.  By default, this process does NOT require a tag to be present.\n"
         "\n"
-        "By default, the potential keys are shown (typically 1-6) along with a corresponding\n"
+        "By default, the potential keys are shown ( typically 1-6 ) along with a corresponding\n"
         "'lf em 4x70 auth' command that will authenticate, if that potential key is correct.\n"
         "The user can copy/paste these commands when the tag is present to manually check\n"
         "which of the potential keys is correct.\n"
@@ -861,9 +880,9 @@ static int CmdEM4x70Recover_ParseArgs(const char *Cmd, em4x70_cmd_input_recover_
         //   "be used to authenticate against the tag, and then any potential keys will be automatically\n"
         //   "be checked for correctness against the tag, reducing manual steps.\n"
         ,
-        "lf em 4x70 recover --key F32AA98CF5BE --rnd 45F54ADA252AAC --frn 4866BB70 --grn 9BD180   (pm3 test key)\n"
-        "lf em 4x70 recover --key A090A0A02080 --rnd 3FFE1FB6CC513F --frn F355F1A0 --grn 609D60   (research paper key)\n"
-        "lf em 4x70 recover --key 022A028C02BE --rnd 7D5167003571F8 --frn 982DBCC0 --grn 36C0E0   (autorecovery test key)\n"
+        "lf em 4x70 recover --key F32AA98CF5BE --rnd 45F54ADA252AAC --frn 4866BB70 --grn 9BD180   ( pm3 test key )\n"
+        "lf em 4x70 recover --key A090A0A02080 --rnd 3FFE1FB6CC513F --frn F355F1A0 --grn 609D60   ( research paper key )\n"
+        "lf em 4x70 recover --key 022A028C02BE --rnd 7D5167003571F8 --frn 982DBCC0 --grn 36C0E0   ( autorecovery test key )\n"
     );
 
     void *argtable[] = {
@@ -1034,7 +1053,7 @@ static int CmdEM4x70AutoRecover_ParseArgs(const char *Cmd, em4x70_cmd_input_reco
         "This command will perform automatic recovery of the key from a writable tag.\n"
         "All steps are possible to do manually.  The corresponding sequence, if done\n"
         "manually, is as follows:\n"
-        "1. Verify passed parameters authenticate with the tag (safety check)\n"
+        "1. Verify passed parameters authenticate with the tag ( safety check )\n"
         "   " _YELLOW_("lf em 4x70 auth --rnd <rnd_1> --frn <frn_1>") "\n"
         "2. Brute force the key bits in block 9\n"
         "   " _YELLOW_("lf em 4x70 write -b 9 -d 0000") "\n"
@@ -1050,7 +1069,7 @@ static int CmdEM4x70AutoRecover_ParseArgs(const char *Cmd, em4x70_cmd_input_reco
         "   " _YELLOW_("lf em 4x70 write -b 7 -d <key_block_7>") "\n"
         "5. Recover potential values of the lower 48 bits of the key\n"
         "   " _YELLOW_("lf em 4x70 recover --key <key_block_9><key_block_8><key_block_7> --rnd <rnd_1> --frn <frn_1>") "\n"
-        "6. Verify which potential key is actually on the tag (using a different rnd/frn combination)\n"
+        "6. Verify which potential key is actually on the tag ( using a different rnd/frn combination )\n"
         "   " _YELLOW_("lf em 4x70 auth --rnd <rnd_2> --frn <frn_N>") "\n"
         "7. Print the validated key\n"
         "\n"
@@ -1062,9 +1081,9 @@ static int CmdEM4x70AutoRecover_ParseArgs(const char *Cmd, em4x70_cmd_input_reco
         //   "be used to authenticate against the tag, and then any potential keys will be automatically\n"
         //   "be checked for correctness against the tag, reducing manual steps.\n"
         ,
-        "lf em 4x70 autorecover --rnd 45F54ADA252AAC --frn 4866BB70 --grn 9BD180   (pm3 test key)\n"
-        "lf em 4x70 autorecover --rnd 3FFE1FB6CC513F --frn F355F1A0 --grn 609D60   (research paper key)\n"
-        "lf em 4x70 autorecover --rnd 7D5167003571F8 --frn 982DBCC0 --grn 36C0E0   (autorecovery test key)\n"
+        "lf em 4x70 autorecover --rnd 45F54ADA252AAC --frn 4866BB70 --grn 9BD180   ( pm3 test key )\n"
+        "lf em 4x70 autorecover --rnd 3FFE1FB6CC513F --frn F355F1A0 --grn 609D60   ( research paper key )\n"
+        "lf em 4x70 autorecover --rnd 7D5167003571F8 --frn 982DBCC0 --grn 36C0E0   ( autorecovery test key )\n"
     );
 
     void *argtable[] = {
@@ -1141,7 +1160,7 @@ static int CmdEM4x70AutoRecover(const char *Cmd) {
 
     // 1. Verify passed parameters authenticate with the tag (safety check)
     //    lf em 4x70 auth --rnd <rnd_1> --frn <frn_1>
-    PrintAndLogEx(INFO, "Step 1. Verifying passed parameters authenticate with the tag (safety check)");
+    PrintAndLogEx(INFO, "Step 1. Verifying passed parameters authenticate with the tag ( safety check )");
     PrintAndLogEx(HINT, "Hint:        " _YELLOW_("lf em 4x70 auth --rnd %s --frn %s"), rnd_string, frn_string);
 
     em4x70_cmd_input_auth_t opts_auth = {
@@ -1155,6 +1174,9 @@ static int CmdEM4x70AutoRecover(const char *Cmd) {
 
     if (PM3_ETIMEOUT == result) {
         PrintAndLogEx(WARNING, "timeout while waiting for reply");
+        return result;
+    } else if (PM3_ENODATA == result) {
+        em_print_no_tag();
         return result;
     } else if (PM3_SUCCESS != result) {
         PrintAndLogEx(FAILED, "Authenticating with provided values ( " _RED_("fail") " )");
@@ -1199,7 +1221,11 @@ static int CmdEM4x70AutoRecover(const char *Cmd) {
             PrintAndLogEx(HINT, "Hint: Block %d data may have been overwritten. Manually restart at step %d", block, step);
             return result;
         } else if (PM3_SUCCESS != result) {
-            PrintAndLogEx(FAILED, "Writing block %d ( " _RED_("fail") " )", block);
+            if (PM3_ENODATA == result) {
+                em_print_no_tag();
+            } else {
+                PrintAndLogEx(FAILED, "Writing block %d ( " _RED_("fail") " )", block);
+            }
             PrintAndLogEx(HINT, "Hint: Block %d data was overwritten.  Manually restart at step %d", block, step);
             return result;
         }
@@ -1221,7 +1247,11 @@ static int CmdEM4x70AutoRecover(const char *Cmd) {
             PrintAndLogEx(HINT, "Hint: Block %d data was overwritten. Manually restart at step %d", block, step);
             return result;
         } else if (PM3_SUCCESS != result) {
-            PrintAndLogEx(FAILED, "Writing block %d ( " _RED_("fail") " )", block);
+            if (PM3_ENODATA == result) {
+                em_print_no_tag();
+            } else {
+                PrintAndLogEx(FAILED, "Writing block %d ( " _RED_("fail") " )", block);
+            }
             PrintAndLogEx(HINT, "Hint: Block %d data was overwritten. Manually restart at step %d", block, step);
             return result;
         } else {
@@ -1254,11 +1284,15 @@ static int CmdEM4x70AutoRecover(const char *Cmd) {
 
         if (PM3_ETIMEOUT == result) {
             PrintAndLogEx(FAILED, "timeout while waiting for reply");
-            PrintAndLogEx(HINT, "Hint: Block %d data (" _GREEN_("%02X%02X") ") may need to be rewritten", block, brute.partial_key[0], brute.partial_key[1]);
+            PrintAndLogEx(HINT, "Hint: Block %d data ( " _GREEN_("%02X%02X") " ) may need to be rewritten", block, brute.partial_key[0], brute.partial_key[1]);
             return result;
         } else if (PM3_SUCCESS != result) {
-            PrintAndLogEx(FAILED, "Writing block %d ( " _RED_("fail") " )", block);
-            PrintAndLogEx(HINT, "Hint: Block %d data (" _GREEN_("%02X%02X") ") may need to be rewritten", block, brute.partial_key[0], brute.partial_key[1]);
+            if (PM3_ENODATA == result) {
+                em_print_no_tag();
+            } else {
+                PrintAndLogEx(FAILED, "Writing block %d ( " _RED_("fail") " )", block);
+            }
+            PrintAndLogEx(HINT, "Hint: Block %d data ( " _GREEN_("%02X%02X") " ) may need to be rewritten", block, brute.partial_key[0], brute.partial_key[1]);
             return result;
         }
 
@@ -1388,9 +1422,9 @@ static int CmdEM4x70Calc_ParseArgs(const char *Cmd, em4x70_cmd_input_calculate_t
         "lf em 4x70 calc",
         "Calculates both the reader and tag challenge for a user-provided key and rnd.\n"
         ,
-        "lf em 4x70 calc --key F32AA98CF5BE4ADFA6D3480B --rnd 45F54ADA252AAC   (pm3 test key)\n"          // --frn 4866BB70 --grn 9BD180
-        "lf em 4x70 calc --key A090A0A02080000000000000 --rnd 3FFE1FB6CC513F   (research paper key)\n"    // --frn F355F1A0 --grn 609D60
-        "lf em 4x70 calc --key 022A028C02BE000102030405 --rnd 7D5167003571F8   (autorecovery test key)\n" // --frn 982DBCC0 --grn 36C0E0
+        "lf em 4x70 calc --key F32AA98CF5BE4ADFA6D3480B --rnd 45F54ADA252AAC   ( pm3 test key )\n"          // --frn 4866BB70 --grn 9BD180
+        "lf em 4x70 calc --key A090A0A02080000000000000 --rnd 3FFE1FB6CC513F   ( research paper key )\n"    // --frn F355F1A0 --grn 609D60
+        "lf em 4x70 calc --key 022A028C02BE000102030405 --rnd 7D5167003571F8   ( autorecovery test key )\n" // --frn 982DBCC0 --grn 36C0E0
     );
     void *argtable[] = {
         arg_param_begin,

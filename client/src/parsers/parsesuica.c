@@ -14,6 +14,7 @@
 // See LICENSE.txt for the text of the license.
 //-----------------------------------------------------------------------------
 // Japan IC transit card parser for FeliCa dumps
+// Station names from resources/stations/suica_*.json, Metrodroid data/suica (GPLv3).
 //-----------------------------------------------------------------------------
 
 #include "parsesuica.h"
@@ -42,6 +43,9 @@ typedef struct {
 static const uint16_t suica_hayakaken[] = {
     0x1f88, 0x1f8a, 0x2048, 0x204a, 0x2448, 0x244a, 0x2488, 0x248a, 0x24c8, 0x24ca, 0x2508,
     0x250a, 0x2548, 0x254a
+};
+static const uint16_t suica_icsca[] = {
+    0xbd48, 0xbd4a, 0xbd88, 0xbd8a, 0xbdc8, 0xbdca, 0xbe08, 0xbe0a, 0xbe48, 0xbe4b
 };
 static const uint16_t suica_icoca[] = { 0x1a48, 0x1a4a, 0x1a88, 0x1a8a, 0x9608, 0x960a };
 static const uint16_t suica_kitaca[] = {
@@ -74,6 +78,7 @@ static const uint16_t suica_toica[] = {
 static const suica_issuer_t suica_issuers[] = {
     { "Hayakaken", suica_hayakaken, ARRAYLEN(suica_hayakaken) },
     { "ICOCA", suica_icoca, ARRAYLEN(suica_icoca) },
+    { "ICsca", suica_icsca, ARRAYLEN(suica_icsca) },
     { "Kitaca", suica_kitaca, ARRAYLEN(suica_kitaca) },
     { "manaca", suica_manaca, ARRAYLEN(suica_manaca) },
     { "nimoca", suica_nimoca, ARRAYLEN(suica_nimoca) },
@@ -249,6 +254,8 @@ typedef struct {
     uint16_t from;
     uint16_t to;
     uint16_t balance;
+    uint16_t serial;
+    uint8_t gate;
     uint8_t region;
 } suica_trip_t;
 
@@ -273,7 +280,54 @@ static void suica_read_trip(const uint8_t *d, suica_trip_t *t) {
     t->from = MemBeToUint2byte(d + 6);
     t->to = MemBeToUint2byte(d + 8);
     t->balance = MemLeToUint2byte(d + 10);
+    t->gate = d[3];
+    t->serial = MemBeToUint2byte(d + 13);
     t->region = d[15];
+}
+
+// Code plus name from the table, id 0 is none
+static void suica_station_str(char *out, size_t outlen, const char *table, uint16_t code, uint32_t id) {
+    char sid[12];
+    snprintf(sid, sizeof(sid), "%08X", id);
+    const char *name = (id == 0) ? NULL : transit_station_field(table, sid, "name");
+    snprintf(out, outlen, "%04X%s%s%s", code, name ? " ( " : "", name ? name : "", name ? " )" : "");
+}
+
+// Metrodroid keys: rail area (region bits 7..6) << 16 | line << 8 | station, bus line << 8 | stop, low bytes only
+static void suica_rail_str(char *out, size_t outlen, uint8_t region, uint16_t code) {
+    suica_station_str(out, outlen, "suica_rail", code, ((uint32_t)(region >> 6) << 16) | code);
+}
+
+// byte 3, entry / exit kind per TransitICScanner jpIC; NULL for 00 and unknown codes
+static const char *suica_gate_name(uint8_t g) {
+    switch (g) {
+        case 0x01:
+            return "entry";
+        case 0x02:
+            return "exit";
+        case 0x03:
+            return "pass entry";
+        case 0x04:
+            return "pass exit";
+        case 0x0E:
+            return "booth exit";
+        case 0x0F:
+            return "bus";
+        case 0x12:
+            return "fare adjustment";
+        case 0x17:
+            return "transfer";
+        case 0x21:
+            return "bus transfer";
+        default:
+            return NULL;
+    }
+}
+
+static void suica_bus_str(char *out, size_t outlen, uint16_t line, uint16_t stop) {
+    char s[96];
+    suica_station_str(s, sizeof(s), "suica_bus", stop, ((uint32_t)(line & 0xFF) << 8) | (stop & 0xFF));
+    snprintf(out, outlen, "line %04X stop %s", line, s);
 }
 
 static void suica_print_trip(uint16_t idx, const suica_trip_t *t, const suica_trip_t *older) {
@@ -285,12 +339,33 @@ static void suica_print_trip(uint16_t idx, const suica_trip_t *t, const suica_tr
     }
 
     // no stations for sales and refills, one for bus and ticket machines
-    char from[8] = "", to[8] = "";
+    char where[200] = "";
     if (t->sale == false && t->process != SUICA_PROCESS_CHARGE) {
-        snprintf(from, sizeof(from), "%04X", t->from);
-        if (t->console != SUICA_CONSOLE_BUS && suica_is_tvm(t->console) == false) {
-            snprintf(to, sizeof(to), "%04X", t->to);
+        if (t->console == SUICA_CONSOLE_BUS) {
+            suica_bus_str(where, sizeof(where), t->from, t->to);
+        } else {
+            char from[96];
+            suica_rail_str(from, sizeof(from), t->region, t->from);
+            if (suica_is_tvm(t->console)) {
+                snprintf(where, sizeof(where), "%s", from);
+            } else {
+                char to[96];
+                suica_rail_str(to, sizeof(to), t->region, t->to);
+                snprintf(where, sizeof(where), "%s -> %s", from, to);
+            }
         }
+    }
+
+    if (t->gate != 0x00) {
+        const char *g = suica_gate_name(t->gate);
+        size_t n = strlen(where);
+        char kind[24];
+        if (g != NULL) {
+            snprintf(kind, sizeof(kind), "%s", g);
+        } else {
+            snprintf(kind, sizeof(kind), "gate %02X", t->gate);
+        }
+        snprintf(where + n, sizeof(where) - n, "%s%s", (n > 0) ? ", " : "", kind);
     }
 
     char fare[24] = "";
@@ -300,18 +375,23 @@ static void suica_print_trip(uint16_t idx, const suica_trip_t *t, const suica_tr
     char bal[24];
     transit_money_str(bal, sizeof(bal), t->balance, 0, NULL);
 
-    PrintAndLogEx(INFO, " %2u | %-16s | %-17s | %-20s | %-4s | %-4s | %6s | %6s",
+    PrintAndLogEx(INFO, " %2u | %-16s | %-17s | %-20s | %6s | %7s | %5u | %s",
                   idx, date, suica_console_name(t->console), suica_process_name(t->process),
-                  from, to, fare, bal);
+                  fare, bal, t->serial, where);
 }
 
 //-----------------------------------------------------------------------------
 // Detection and printing
 //-----------------------------------------------------------------------------
 
-static const transit_felica_service_t *suica_history(const transit_felica_card_t *card) {
+// IruCa keeps the same layout in its own system
+static const transit_felica_system_t *suica_system(const transit_felica_card_t *card) {
     const transit_felica_system_t *sys = transit_felica_find_system(card, SUICA_SYSTEM_CODE);
-    return transit_felica_find_service(sys, SUICA_SERVICE_HISTORY);
+    return (sys != NULL) ? sys : transit_felica_find_system(card, IRUCA_SYSTEM_CODE);
+}
+
+static const transit_felica_service_t *suica_history(const transit_felica_card_t *card) {
+    return transit_felica_find_service(suica_system(card), SUICA_SERVICE_HISTORY);
 }
 
 bool is_valid_suica_card(const transit_felica_card_t *card) {
@@ -320,7 +400,8 @@ bool is_valid_suica_card(const transit_felica_card_t *card) {
 }
 
 transit_id_t suica_identify(const uint16_t *system_codes, size_t count) {
-    return transit_felica_has_system_code(system_codes, count, SUICA_SYSTEM_CODE) ? TRANSIT_ID_MATCH : TRANSIT_ID_NONE;
+    return (transit_felica_has_system_code(system_codes, count, SUICA_SYSTEM_CODE) ||
+            transit_felica_has_system_code(system_codes, count, IRUCA_SYSTEM_CODE)) ? TRANSIT_ID_MATCH : TRANSIT_ID_NONE;
 }
 
 int suica_parser_parse(const transit_felica_card_t *card) {
@@ -329,7 +410,7 @@ int suica_parser_parse(const transit_felica_card_t *card) {
         return PM3_EINVARG;
     }
 
-    const transit_felica_system_t *sys = transit_felica_find_system(card, SUICA_SYSTEM_CODE);
+    const transit_felica_system_t *sys = suica_system(card);
     const transit_felica_service_t *h = suica_history(card);
 
     uint16_t codes[256];
@@ -339,7 +420,7 @@ int suica_parser_parse(const transit_felica_card_t *card) {
     }
 
     transit_print_header("Japan IC transit card");
-    transit_print_kv("Card", _YELLOW_("%s"), suica_card_name(codes, ncodes));
+    transit_print_kv("Card", _YELLOW_("%s"), (sys->system_code == IRUCA_SYSTEM_CODE) ? "IruCa" : suica_card_name(codes, ncodes));
     transit_print_kv("IDm", "%s", sprint_hex_inrow(sys->idm, sizeof(sys->idm)));
 
     suica_trip_t latest;
@@ -364,8 +445,8 @@ int suica_parser_parse(const transit_felica_card_t *card) {
 
     PrintAndLogEx(INFO, "");
     PrintAndLogEx(INFO, "History, newest first. Stations are line/station codes, region per record");
-    PrintAndLogEx(INFO, "  # | Date             | Terminal          | Process              | From | To   |   Fare | Balance");
-    PrintAndLogEx(INFO, "----+------------------+-------------------+----------------------+------+------+--------+--------");
+    PrintAndLogEx(INFO, "  # | Date             | Terminal          | Process              |   Fare | Balance |   Seq | Stations");
+    PrintAndLogEx(INFO, "----+------------------+-------------------+----------------------+--------+---------+-------+---------");
 
     uint16_t shown = 0;
     for (uint16_t i = 0; i < h->block_count; i++) {
@@ -423,6 +504,7 @@ int suica_selftest(void) {
     ok &= suica_check_name("identify ICOCA", suica_icoca, ARRAYLEN(suica_icoca), "ICOCA");
     ok &= suica_check_name("identify nimoca", suica_nimoca, ARRAYLEN(suica_nimoca), "nimoca");
     ok &= suica_check_name("identify Hayakaken", suica_hayakaken, ARRAYLEN(suica_hayakaken), "Hayakaken");
+    ok &= suica_check_name("identify ICsca", suica_icsca, ARRAYLEN(suica_icsca), "ICsca");
 
     // open services only, shared by PASMO and Suica
     const uint16_t ambiguous[] = { 0x8b, 0x90f, 0x108f, 0x10cb, 0x184b, 0x194b, 0x234b, 0x238b, 0x23cb };
@@ -443,6 +525,8 @@ int suica_selftest(void) {
     b0[9] = 0x3D;
     b0[10] = 0xD2;  // 1234 little endian
     b0[11] = 0x04;
+    b0[13] = 0x01;  // serial 300 big endian
+    b0[14] = 0x2C;
     b1[0] = 0x07;
     b1[1] = 0x02;
     transit_set_bits_be(b1, SUICA_BLOCK_SIZE, 32, 7, 19);
@@ -461,7 +545,18 @@ int suica_selftest(void) {
     ok &= transit_check("day", t0.day, 3);
     ok &= transit_check("entry line/station", t0.from, 0xE329);
     ok &= transit_check("exit line/station", t0.to, 0xE33D);
+    char buf[200];
+    suica_rail_str(buf, sizeof(buf), t0.region, t0.to);
+    ok &= transit_check_str("exit station", buf, "E33D ( Omotesand\xC5\x8D )");
+    suica_rail_str(buf, sizeof(buf), 0x40, 0x8128);
+    ok &= transit_check_str("area 1 station", buf, "8128 ( Takahata )");
+    suica_bus_str(buf, sizeof(buf), 0x1204, 0x00C8);
+    ok &= transit_check_str("bus stop", buf, "line 1204 stop 00C8 ( Nakasuji-eki )");
     ok &= transit_check("balance", t0.balance, 1234);
+    ok &= transit_check("serial", t0.serial, 300);
+    ok &= transit_check_str("gate exit", suica_gate_name(0x02), "exit");
+    ok &= transit_check_str("gate bus transfer", suica_gate_name(0x21), "bus transfer");
+    ok &= transit_check("gate 05 unknown", suica_gate_name(0x05) == NULL, 1);
     ok &= transit_check("fare from older record", t1.balance - t0.balance, 166);
     ok &= transit_check("empty record unused", t2.used, 0);
 
@@ -489,9 +584,12 @@ int suica_selftest(void) {
     ok &= transit_check("detected", is_valid_suica_card(&card), 1);
     ok &= transit_check("parse", (uint64_t)suica_parser_parse(&card), PM3_SUCCESS);
 
+    sys.system_code = IRUCA_SYSTEM_CODE;
+    ok &= transit_check("IruCa detected", is_valid_suica_card(&card), 1);
     sys.system_code = 0x8008;
     ok &= transit_check("other system not detected", is_valid_suica_card(&card), 0);
     ok &= transit_felica_check_identify("identify", SUICA_SYSTEM_CODE, "Japan IC", TRANSIT_ID_MATCH);
+    ok &= transit_felica_check_identify("identify IruCa", IRUCA_SYSTEM_CODE, "Japan IC", TRANSIT_ID_MATCH);
     ok &= transit_felica_check_identify("other system not identified", 0x8008, "Japan IC", TRANSIT_ID_NONE);
 
     return transit_selftest_result("Japan IC", ok);

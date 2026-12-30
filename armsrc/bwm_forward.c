@@ -18,6 +18,7 @@
 #include "pm3_cmd.h"    // PM3_CMD_DATA_SIZE, PM3_* return codes
 #include "ticks_apis.h" // SpinDelay
 #include "string.h"
+#include "commonutil.h" // ARRAYLEN
 
 #ifndef MIN
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
@@ -109,6 +110,7 @@ void bwm_fwd_on_frame_error(void) {
 #define BWM_TAG_TRIES       6
 typedef enum { TAG_PENDING = 0, TAG_ON, TAG_REFUSED, TAG_IDLE } bwm_tag_state_t;
 static bwm_tag_state_t s_tag_state = TAG_PENDING;
+static bool s_local = false;              // the ESP accepted the local endpoint
 static uint8_t s_tag_tries = 0;
 static uint32_t s_tag_last = 0;          // tick of the last failed try
 static bool s_fast_tried = false;         // BWM_UART_BAUD_FAST attempted
@@ -121,6 +123,14 @@ bool bwm_fwd_tagged(void) {
 
 bool bwm_fwd_reply_is_wifi(void) {
     return bwm_fwd_tagged() && s_reply_ep == BWM_EP_WIFI;
+}
+
+bool bwm_fwd_local(void) {
+    return bwm_fwd_tagged() && s_local;
+}
+
+bool bwm_fwd_reply_is_local(void) {
+    return bwm_fwd_local() && s_reply_ep == BWM_EP_LOCAL;
 }
 
 static void tag_retrigger(void) {
@@ -141,6 +151,7 @@ void bwm_fwd_tag_poll(void) {
     int r = bwm_esp_set_forward_tagged(true, &applied);
     if (r == PM3_SUCCESS && applied) {
         s_tag_state = TAG_ON;
+        s_local = (applied == 2);
         if ((BWM_UART_BAUD_FAST != 0) && (s_fast_tried == false) && (bwm_uart_get_baud() < BWM_UART_BAUD_FAST)) {
             s_fast_tried = true;
             (void)bwm_fwd_negotiate_baud(BWM_UART_BAUD_FAST);
@@ -251,15 +262,18 @@ void bwm_fwd_pump(void) {
     bwm_pump();
 }
 
-// Stay on the current endpoint while it has data, else take the other one.
+// Stay on the current endpoint while it has data, else take the next one,
+// clients before the local endpoint.
 static uint16_t pick_rx_ep(void) {
-    uint8_t other = (s_rx_ep == BWM_EP_BLE) ? BWM_EP_WIFI : BWM_EP_BLE;
     if (bwm_fifo_count_ep(s_rx_ep) > 0) {
         return bwm_fifo_count_ep(s_rx_ep);
     }
-    if (bwm_fifo_count_ep(other) > 0) {
-        s_rx_ep = other;
-        return bwm_fifo_count_ep(other);
+    static const uint8_t order[] = { BWM_EP_BLE, BWM_EP_WIFI, BWM_EP_LOCAL };
+    for (size_t i = 0; i < ARRAYLEN(order); i++) {
+        if (bwm_fifo_count_ep(order[i]) > 0) {
+            s_rx_ep = order[i];
+            return bwm_fifo_count_ep(order[i]);
+        }
     }
     return 0;
 }

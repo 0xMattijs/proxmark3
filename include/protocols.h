@@ -170,6 +170,12 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define ISO14443A_CMD_READBLOCK     0x30
 #define ISO14443A_CMD_WUPA          0x52
 #define ISO14443A_CMD_OPTS          0x35
+// Type A timeslot, ISO14443-3 Annex C. SEL_t / HLTA_t carry CID_t in b6 b3-b1
+#define ISO14443A_CMD_REQ_ID        0x08
+#define ISO14443A_CMD_SEL_T         0x40
+#define ISO14443A_CMD_HLTA_T        0x18
+// NTT IC telephone card: READ | CID_t, block * 8, 00
+#define ICTEL_CMD_READ              0x20
 #define ISO14443A_CMD_ANTICOLL_OR_SELECT     0x93
 #define ISO14443A_CMD_ANTICOLL_OR_SELECT_2   0x95
 #define ISO14443A_CMD_ANTICOLL_OR_SELECT_3   0x97
@@ -263,7 +269,6 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 // bit 4 - turn off FPGA
 // bit 5 - set datain instead of issuing USB reply (called via ARM for StandAloneMode14a)
 // bit 6 - wipe tag.
-// bit 7 - use USCUID/GDM (20/23) magic wakeup
 #define MAGIC_UID                   0x01
 #define MAGIC_WUPC                  0x02
 #define MAGIC_HALT                  0x04
@@ -271,7 +276,6 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define MAGIC_OFF                   0x10
 #define MAGIC_DATAIN                0x20
 #define MAGIC_WIPE                  0x40
-#define MAGIC_GDM_ALT_WUPC          0x80
 #define MAGIC_SINGLE                (MAGIC_HALT | MAGIC_INIT | MAGIC_OFF) //0x1E
 
 // by CMD_HF_MIFARE_CIDENT / Flags
@@ -290,6 +294,7 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define MAGIC_FLAG_GDM_WUP_20      0x0800
 #define MAGIC_FLAG_GDM_WUP_40      0x1000
 #define MAGIC_FLAG_GDM_WUP_40_ZUID 0x2000
+#define MAGIC_FLAG_OTP2            0x4000
 
 
 // Commands for configuration of Gen4 GTU cards.
@@ -480,6 +485,7 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define ISO15693_LOCK_DSFID                  0x2A
 #define ISO15693_GET_SYSTEM_INFO             0x2B
 #define ISO15693_READ_MULTI_SECSTATUS        0x2C
+#define ISO15693_EXT_READBLOCK               0x30  // 2 byte block number
 // NXP/Philips custom commands
 #define ISO15693_INVENTORY_READ              0xA0
 #define ISO15693_FAST_INVENTORY_READ         0xA1
@@ -505,6 +511,26 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define ISO15693_64BIT_PASSWORD_PROTECTION   0xBB
 #define ISO15693_STAYQUIET_PERSISTENT        0xBC
 #define ISO15693_READ_SIGNATURE              0xBD
+
+// GET SYSTEM INFO info flags, optional fields in the answer
+#define ISO15693_SYSINFO_DSFID               0x01
+#define ISO15693_SYSINFO_AFI                 0x02
+#define ISO15693_SYSINFO_MEMSIZE             0x04
+#define ISO15693_SYSINFO_ICREF               0x08
+
+// SLIX PROTECT PAGE access conditions, low page. High page is << 4
+#define ISO15693_SLIX_PROT_READ              0x01
+#define ISO15693_SLIX_PROT_WRITE             0x02
+#define ISO15693_SLIX_PROT_HI_SHIFT          4
+
+// GET NXP SYSTEM INFO feature flags, byte 0
+#define ISO15693_NXP_FEAT_INVREAD_EXT        0x20
+#define ISO15693_NXP_FEAT_CID                0x80
+
+// INVENTORY READ, extended mode bit in the mask length, and extended options
+#define ISO15693_INVREAD_EXTENDED            0x80
+#define ISO15693_INVREAD_CID_RESPONSE        0x08
+#define ISO15693_INVREAD_SKIP_DATA           0x10
 
 //
 #define ISO15693_MAGIC_WRITE                 0xE0
@@ -656,6 +682,10 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define ISO7816_UNKNOWN                         0x6F00 // No precise diagnosis
 
 
+// MIFARE DESFire value file option byte
+#define MFDES_VALUE_OPT_LIMITED_CREDIT   0x01
+#define MFDES_VALUE_OPT_FREE_GETVALUE    0x02
+
 // MIFARE DESFire command set:
 #define MFDES_AUTHENTICATE               0x0A  // AUTHENTICATE_NATIVE
 #define MFDES_AUTHENTICATE_ISO           0x1A  // AUTHENTICATE_STANDARD
@@ -772,6 +802,10 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define MFP_VCSUPPORTLASTISOL3          0x4B
 #define MFP_ISOSELECT                   0xA4
 
+// MIFARE Plus status codes
+#define MFP_STATUS_OK                   0x90
+#define MFP_STATUS_NOT_AVAILABLE        0x0B // command code not available at the current card state
+
 #define MFP_GETVERSION                  0x60 // same as DESFIRE
 #define MFP_ADDITIONALFRAME             0xAF
 #define MFP_SETCONFIGSL1                0x44
@@ -855,11 +889,15 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define T5555_MODULATION_PSK1           0x00000010
 #define T5555_MODULATION_PSK2           0x00000020
 #define T5555_MODULATION_PSK3           0x00000030
-#define T5555_MODULATION_FSK1           0x00000040
-#define T5555_MODULATION_FSK2           0x00000050
+#define T5555_MODULATION_FSK1a          0x00000040
+#define T5555_MODULATION_FSK2a          0x00000050
 #define T5555_MODULATION_BIPHASE        0x00000060
 #define T5555_MODULATION_DIRECT         0x00000070
 #define T5555_INVERT_OUTPUT             0x00000080
+// same names as T55x7: on a Q5 the inverse output bit selects FSK1, FSK2 and diphase (Q5B Table 1)
+#define T5555_MODULATION_FSK1           (T5555_MODULATION_FSK1a | T5555_INVERT_OUTPUT)
+#define T5555_MODULATION_FSK2           (T5555_MODULATION_FSK2a | T5555_INVERT_OUTPUT)
+#define T5555_MODULATION_DIPHASE        (T5555_MODULATION_BIPHASE | T5555_INVERT_OUTPUT)
 #define T5555_PSK_RF_2                  0
 #define T5555_PSK_RF_4                  0x00000100
 #define T5555_PSK_RF_8                  0x00000200
@@ -868,8 +906,8 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 #define T5555_SET_BITRATE(x)            (((x-2)/2)<<12)
 #define T5555_GET_BITRATE(x)            ((((x >> 12) & 0x3F)*2)+2)
 #define T5555_BITRATE_SHIFT             12 //(RF=2n+2)   ie 64=2*0x1F+2   or n = (RF-2)/2
-#define T5555_FAST_WRITE                0x00004000
-#define T5555_PAGE_SELECT               0x00008000
+#define T5555_FAST_WRITE                0x00040000
+#define T5555_PAGE_SELECT               0x00080000
 #define T5555_FIXED                     0x60000000
 
 #define T55XX_WRITE_TIMEOUT 1500
@@ -912,24 +950,29 @@ ISO 7816-4 Basic interindustry commands. For command APDU's.
 //           Higher set bits may delay the response beyond the reader timeout.
 //           Observed: omitted~=38%, 00/01=100%, 0F=97%, 4F=50%, 64/65~=10%, FF=0%.
 // Response: CMD | 01 01 | Selector | IDm[8] | CTX[2]
+//           CTX is the key version the reader passes to its SAM for Auth1.
+// Unlike FeliCa (response code = CMD + 1), every SEAC response echoes CMD.
 #define FELICA_SEAC_POLLING_CMD                         0x00
 
 // Request:  CMD | 01 01 | Selector | IDm[8] | Challenge1a[8]
 // Response: CMD | 01 01 | Selector | Challenge1b[8] | Challenge2a[8] | Trailer[1]
+//           An all-zero Challenge1a is the reader's presence re-check, not an authentication.
 #define FELICA_SEAC_AUTHENTICATION1_CMD                 0x01
 
 // Request:  CMD | 01 01 | Selector | Challenge2b[8]
 // Response: CMD | 01 01 | Selector | ProtectedIDi[8]
 #define FELICA_SEAC_AUTHENTICATION2_CMD                 0x02
 
-// Request/response: CMD | ProtectedBody[N]
+// Request/response: CMD | ProtectedBody[N], N <= 64
 #define FELICA_SEAC_WRITE_CMD                           0x03
 
-// Request/response: CMD | ProtectedBody[N]
+// Request/response: CMD | ProtectedBody[N], N <= 64
 #define FELICA_SEAC_READ_CMD                            0x04
 
 // Request/response: CMD | ProtectedBody[N]
+//           Read or write with N > 64, and every format.
 #define FELICA_SEAC_EXTENDED_CMD                        0xFF
+#define FELICA_SEAC_SHORT_BODY_MAX_LEN                  64U
 
 
 // FeliCa protocol
