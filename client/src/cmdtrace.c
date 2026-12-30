@@ -1723,9 +1723,6 @@ static int trace_to_pcapng(const uint8_t *trace, uint32_t trace_len, pcapng_buf_
     uint32_t tracepos = 0;
     while (is_last_record(tracepos, trace_len) == false) {
         const tracelog_hdr_t *hdr = (const tracelog_hdr_t *)(trace + tracepos);
-        if (hdr->data_len == 0) {
-            break;
-        }
 
         uint32_t rec_len = TRACELOG_HDR_LEN + hdr->data_len + TRACELOG_PARITY_LEN(hdr);
         if (tracepos + rec_len > trace_len) {
@@ -1746,10 +1743,13 @@ static int trace_to_pcapng(const uint8_t *trace, uint32_t trace_len, pcapng_buf_
         uint64_t ticks = offset + hdr->timestamp;
         prev_end = ticks + hdr->duration;
 
-        // 1/13.56 MHz ticks to ns
-        uint64_t ns = (ticks * 100000) / 1356;
-        if (pcapng_write_frame(b, ns, hdr->isResponse, hdr->frame, hdr->data_len) == false) {
-            return PM3_EMALLOC;
+        // skip empty markers (e.g. an iCLASS SOF-only response) but keep the timing
+        if (hdr->data_len > 0) {
+            // 1/13.56 MHz ticks to ns
+            uint64_t ns = (ticks * 100000) / 1356;
+            if (pcapng_write_frame(b, ns, hdr->isResponse, hdr->frame, hdr->data_len) == false) {
+                return PM3_EMALLOC;
+            }
         }
         tracepos += rec_len;
     }
