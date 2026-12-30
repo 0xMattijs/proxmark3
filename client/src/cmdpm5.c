@@ -46,6 +46,9 @@
 // How long to wait for the device to answer a single command line.
 #define PM5_ICSD_TIMEOUT_MS 5000
 
+// Commands quicker than this give no beep
+#define PM5_BEEP_MIN_MS 5000
+
 // USB ID of the Nikola T. Lab iCS Decoder, its CH341 serial chip
 #define PM5_ICSD_NIKOLA_VID 0x1A86
 #define PM5_ICSD_NIKOLA_PID 0x5523
@@ -59,7 +62,7 @@ static int CmdHelpPm5Icsd(const char *Cmd);
 
 static void pm5_icsd_print(const PacketResponseNG *resp) {
     if (resp->length == 0) {
-        PrintAndLogEx(NORMAL, "(no response)");
+        PrintAndLogEx(NORMAL, "( no response )");
         return;
     }
     uint16_t n = resp->length;
@@ -77,21 +80,21 @@ static bool pm5_icsd_not_built(const PacketResponseNG *resp) {
     if (resp->status != PM3_ENOTIMPL) {
         return false;
     }
-    PrintAndLogEx(FAILED, "firmware not built with " _YELLOW_("PLATFORM_EXTRAS=ICSD") " (see Makefile.platform.sample)");
+    PrintAndLogEx(FAILED, "firmware not built with " _YELLOW_("PLATFORM_EXTRAS=ICSD") " ( see Makefile.platform.sample )");
     return true;
 }
 
 // Send an arbitrary command line via CMD_PM5_ICSD_RAW and print the reply.
 static int pm5_icsd_send_raw(const char *cmdline) {
     if (cmdline == NULL || strlen(cmdline) > 61) {
-        PrintAndLogEx(FAILED, "ICSD command too long (max 61 bytes)");
+        PrintAndLogEx(FAILED, "ICSD command too long ( max 61 bytes )");
         return PM3_EINVARG;
     }
     clearCommandBuffer();
     SendCommandNG(CMD_PM5_ICSD_RAW, (uint8_t *)cmdline, (uint16_t)strlen(cmdline));
     PacketResponseNG resp;
     if (WaitForResponseTimeout(CMD_PM5_ICSD_RAW, &resp, PM5_ICSD_TIMEOUT_MS) == false) {
-        PrintAndLogEx(WARNING, "timeout waiting for the ICSD device (is one attached as USB host?)");
+        PrintAndLogEx(WARNING, "timeout waiting for the ICSD device ( is one attached as USB host? )");
         return PM3_ETIMEOUT;
     }
     if (pm5_icsd_not_built(&resp)) {
@@ -266,7 +269,7 @@ static int pm5_icsd_send_rd(bool cm, bool verbose, uint32_t *reads, bool *missin
     SendCommandNG(CMD_PM5_ICSD_RD, NULL, 0);
     PacketResponseNG resp;
     if (WaitForResponseTimeout(CMD_PM5_ICSD_RD, &resp, PM5_ICSD_TIMEOUT_MS) == false) {
-        PrintAndLogEx(WARNING, "timeout waiting for the ICSD device (is one attached as USB host?)");
+        PrintAndLogEx(WARNING, "timeout waiting for the ICSD device ( is one attached as USB host? )");
         return PM3_ETIMEOUT;
     }
     if (pm5_icsd_not_built(&resp)) {
@@ -347,7 +350,7 @@ static int CmdPm5IcsdStatus(const char *Cmd) {
     SendCommandNG(CMD_PM5_ICSD_STATUS, NULL, 0);
     PacketResponseNG resp;
     if (WaitForResponseTimeout(CMD_PM5_ICSD_STATUS, &resp, PM5_ICSD_TIMEOUT_MS) == false) {
-        PrintAndLogEx(WARNING, "timeout waiting for ICSD host telemetry (is one attached as USB host?)");
+        PrintAndLogEx(WARNING, "timeout waiting for ICSD host telemetry ( is one attached as USB host? )");
         return PM3_ETIMEOUT;
     }
     if (pm5_icsd_not_built(&resp)) {
@@ -371,11 +374,11 @@ static int CmdPm5IcsdStatus(const char *Cmd) {
     PrintAndLogEx(SUCCESS, "ICSD USB host telemetry:");
     PrintAndLogEx(NORMAL, "  initialized : %s", initialized ? "yes" : "no");
     PrintAndLogEx(NORMAL, "  connected   : %s", connected ? "yes" : "no");
-    PrintAndLogEx(NORMAL, "  global_state: %s (%u)",
+    PrintAndLogEx(NORMAL, "  global_state: %s ( %u )",
                   global_state < 15 ? gstate_names[global_state] : "UNKNOWN", global_state);
-    PrintAndLogEx(NORMAL, "  enum_state  : %s (%u)",
+    PrintAndLogEx(NORMAL, "  enum_state  : %s ( %u )",
                   enum_state < 11 ? enum_names[enum_state] : "UNKNOWN", enum_state);
-    PrintAndLogEx(NORMAL, "  req_state   : %s (%u)",
+    PrintAndLogEx(NORMAL, "  req_state   : %s ( %u )",
                   req_state < 14 ? req_names[req_state] : "UNKNOWN", req_state);
     PrintAndLogEx(NORMAL, "  conn_sts    : %u", conn_sts);
     PrintAndLogEx(NORMAL, "  port_enable : %u", port_enable);
@@ -405,7 +408,7 @@ static int CmdPm5IcsdBrute(const char *Cmd) {
 static int CmdPm5IcsdRd(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "pm5 icsd rd",
-                  "Read a card frame from the ICSD device (sends \"RD\").\n"
+                  "Read a card frame from the ICSD device ( sends \"RD\" ).\n"
                   "A Nikola T. Lab iCS Decoder gets RD once per connection, then rd listens for one second.",
                   "pm5 icsd rd\n"
                   "pm5 icsd rd -v   -> Wiegand formats and clone commands of the card\n"
@@ -440,11 +443,11 @@ static int CmdPm5IcsdRd(const char *Cmd) {
 static int CmdPm5IcsdDump(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "pm5 icsd dump",
-                  "Dump a slot from the ICSD device (sends \"DUMP <slot>\").",
+                  "Dump a slot from the ICSD device ( sends \"DUMP <slot>\" ).",
                   "pm5 icsd dump 1");
     void *argtable[] = {
         arg_param_begin,
-        arg_str0(NULL, NULL, "<slot>", "slot number to dump (0-7)"),
+        arg_str0(NULL, NULL, "<slot>", "slot number to dump ( 0-7 )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -463,7 +466,7 @@ static int CmdPm5IcsdDump(const char *Cmd) {
 static int CmdPm5IcsdMode(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "pm5 icsd mode",
-                  "Set the ICSD device mode (sends \"MODE <bridge|sniff>\").",
+                  "Set the ICSD device mode ( sends \"MODE <bridge|sniff>\" ).",
                   "pm5 icsd mode --mode bridge");
     void *argtable[] = {
         arg_param_begin,
@@ -482,7 +485,7 @@ static int CmdPm5IcsdMode(const char *Cmd) {
 static int CmdPm5IcsdTimeout(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "pm5 icsd timeout",
-                  "Set the ICSD device response timeout (sends \"TIMEOUT <ms>\").",
+                  "Set the ICSD device response timeout ( sends \"TIMEOUT <ms>\" ).",
                   "pm5 icsd timeout --ms 500");
     void *argtable[] = {
         arg_param_begin,
@@ -542,7 +545,7 @@ static int CmdPm5IcsdRaw(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str1(NULL, NULL, "<cmd>", "raw command string (e.g. \"Who\")"),
+        arg_str1(NULL, NULL, "<cmd>", "raw command string ( e.g. \"Who\" )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -553,17 +556,17 @@ static int CmdPm5IcsdRaw(const char *Cmd) {
 
 static command_t IcsdCommandTable[] = {
     {"help",    CmdHelpPm5Icsd,    AlwaysAvailable, "This help"},
-    {"bits",    CmdPm5IcsdBits,    IfPm5,           "Query bit config (sends \"BITS\")"},
-    {"brute",   CmdPm5IcsdBrute,   IfPm5,           "Start brute force (sends \"BRUTE\")"},
-    {"clear",   CmdPm5IcsdClear,   IfPm5,           "Clear device state (sends \"CLEAR\")"},
-    {"dump",    CmdPm5IcsdDump,    IfPm5,           "Dump a slot (sends \"DUMP <slot>\")"},
+    {"bits",    CmdPm5IcsdBits,    IfPm5,           "Query bit config ( sends \"BITS\" )"},
+    {"brute",   CmdPm5IcsdBrute,   IfPm5,           "Start brute force ( sends \"BRUTE\" )"},
+    {"clear",   CmdPm5IcsdClear,   IfPm5,           "Clear device state ( sends \"CLEAR\" )"},
+    {"dump",    CmdPm5IcsdDump,    IfPm5,           "Dump a slot ( sends \"DUMP <slot>\" )"},
     {"init",    CmdPm5IcsdInit,    IfPm5,           "Start the CEP USB host again after an error"},
-    {"mode",    CmdPm5IcsdMode,    IfPm5,           "Set mode (sends \"MODE <bridge|sniff>\")"},
+    {"mode",    CmdPm5IcsdMode,    IfPm5,           "Set mode ( sends \"MODE <bridge|sniff>\" )"},
     {"raw",     CmdPm5IcsdRaw,     IfPm5,           "Send an arbitrary command string"},
-    {"rd",      CmdPm5IcsdRd,      IfPm5,           "Read a card frame (sends \"RD\")"},
+    {"rd",      CmdPm5IcsdRd,      IfPm5,           "Read a card frame ( sends \"RD\" )"},
     {"status",  CmdPm5IcsdStatus,  IfPm5,           "State of the USB host and USB ID of the device"},
-    {"timeout", CmdPm5IcsdTimeout, IfPm5,           "Set device timeout (sends \"TIMEOUT <ms>\")"},
-    {"who",     CmdPm5IcsdWho,     IfPm5,           "Identify the device (sends \"Who\")"},
+    {"timeout", CmdPm5IcsdTimeout, IfPm5,           "Set device timeout ( sends \"TIMEOUT <ms>\" )"},
+    {"who",     CmdPm5IcsdWho,     IfPm5,           "Identify the device ( sends \"Who\" )"},
     {NULL, NULL, NULL, NULL}
 };
 
@@ -652,8 +655,8 @@ static int CmdPm5Factory(const char *Cmd) {
         }
 
         if (datalen != resp.length) {
-            PrintAndLogEx(WARNING, _RED_("The length of the data to write (%zu) does not match the length "
-                                         "of the factory data read from device (%u)."), datalen, (unsigned int)resp.length);
+            PrintAndLogEx(WARNING, _RED_("The length of the data to write ( %zu ) does not match the length "
+                                         "of the factory data read from device ( %u )."), datalen, (unsigned int)resp.length);
             free(data);
             return PM3_EINVARG;
         }
@@ -774,11 +777,11 @@ static int CmdPM5QCTest(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0("t", "timeout", "<s>", "test sequence timeout in seconds (default 20)"),
+        arg_u64_0("t", "timeout", "<s>", "test sequence timeout in seconds ( default 20 )"),
         arg_u64_0(NULL, "iolow", "<index>", "drive PM5 test IO <index> low"),
         arg_u64_0(NULL, "iohigh", "<index>", "drive PM5 test IO <index> high"),
         arg_u64_0(NULL, "ioreset", "<index>", "reset PM5 test IO <index> to default"),
-        arg_str0(NULL, "pwd", "<hex>", "QC test password in hex (required for IO tests)"),
+        arg_str0(NULL, "pwd", "<hex>", "QC test password in hex ( required for IO tests )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -831,7 +834,7 @@ static int CmdPM5QCTest(const char *Cmd) {
             .status = io_status,
         };
 
-        PrintAndLogEx(INFO, "Performing PM5 IO QC test (index %u, status %u)...", io_index, io_status);
+        PrintAndLogEx(INFO, "Performing PM5 IO QC test ( index %u, status %u )...", io_index, io_status);
 
         clearCommandBuffer();
         SendCommandNG(CMD_PM5_QC_TEST_IO, (uint8_t *)&payload, sizeof(payload));
@@ -844,7 +847,7 @@ static int CmdPM5QCTest(const char *Cmd) {
         }
 
         if (resp.status != PM3_SUCCESS) {
-            PrintAndLogEx(ERR, "failed to perform IO QC test on PM5 (wrong password?)");
+            PrintAndLogEx(ERR, "failed to perform IO QC test on PM5 ( wrong password? )");
             return resp.status;
         }
         PrintAndLogEx(INFO, "PM5 IO QC test successful.");
@@ -857,20 +860,28 @@ static int CmdPM5QCTest(const char *Cmd) {
     }
 
     PrintAndLogEx(INFO, "Performing QC test for the PM5...");
+    PrintAndLogEx(INFO, "Check the antenna LEDs, the RGB LED, the four LEDs and the buzzer,");
+    PrintAndLogEx(INFO, "then press the " _GREEN_("pm3 button") " within %u s to pass", timeout_ms / 1000);
 
     clearCommandBuffer();
     SendCommandNG(CMD_PM5_QC_TEST_HW, (uint8_t *)&timeout_ms, sizeof(timeout_ms));
 
     PacketResponseNG resp;
     // wait a bit longer than the device side sequence timeout, with headroom for RTC drift
-    if (WaitForResponseTimeout(CMD_PM5_QC_TEST_HW, &resp, timeout_ms + (timeout_ms / 5) + 1000) == false) {
+    if (WaitForResponseTimeoutW(CMD_PM5_QC_TEST_HW, &resp, timeout_ms + (timeout_ms / 5) + 1000, false) == false) {
         SendCommandNG(CMD_BREAK_LOOP, NULL, 0);
         PrintAndLogEx(WARNING, "command execution time out");
         return PM3_ETIMEOUT;
     }
 
     if (resp.status != PM3_SUCCESS) {
-        PrintAndLogEx(ERR, "failed to perform QC test on PM5, failed item: %d", resp.data.asBytes[0]);
+        static const char *const items[] = {
+            "antenna LED controller does not answer",
+            "RGB LED controller does not answer",
+            "LEDs, buzzer or button: no press in time, or button held at start",
+        };
+        uint8_t item = resp.data.asBytes[0];
+        PrintAndLogEx(ERR, "PM5 QC test failed, item %u: %s", item, (item < ARRAYLEN(items)) ? items[item] : "unknown");
         return resp.status;
     }
     PrintAndLogEx(INFO, "PM5 QC test successful.");
@@ -948,7 +959,7 @@ static int CmdRtttl(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_str0("f", "file", "<path>", "RTTTL text file"),
-        arg_str0("d", "data", "<text>", "RTTTL string (quote it)"),
+        arg_str0("d", "data", "<text>", "RTTTL string ( quote it )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -979,7 +990,7 @@ static int CmdRtttl(const char *Cmd) {
         PrintAndLogEx(WARNING, "RTTTL payload exceeds this link's negotiated limit; nothing sent");
         return PM3_EINVARG;
     }
-    PrintAndLogEx(INFO, "Playing %u notes/pauses, %u ms (%zu text bytes)",
+    PrintAndLogEx(INFO, "Playing %u notes/pauses, %u ms ( %zu text bytes )",
                   (unsigned int)parser.event_count,
                   (unsigned int)parser.total_duration_ms, length);
     PrintAndLogEx(INFO, "Press " _GREEN_("pm5 button") " or " _GREEN_("<Enter>") " to abort playback");
@@ -1037,12 +1048,52 @@ static int CmdRtttl(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+void pm5_beep_done(int result, uint64_t elapsed_ms) {
+    if (g_session.beep == false || elapsed_ms < PM5_BEEP_MIN_MS) {
+        return;
+    }
+
+    // the user stopped it, no need to call for attention
+    if (result == PM3_EOPABORTED) {
+        return;
+    }
+
+    if (g_session.pm3_present == false || IfPm5() == false || IsCommunicationThreadDead()) {
+        return;
+    }
+
+    const char *filename = (result == PM3_SUCCESS) ? "beep_done.rtttl" : "beep_fail.rtttl";
+    uint8_t *data = NULL;
+    size_t length = 0;
+    if (loadFile_safeEx(filename, "", (void **)&data, &length, false) != PM3_SUCCESS) {
+        return;
+    }
+
+    rtttl_parser_t parser;
+    if (rtttl_init(&parser, (const char *)data, length) != RTTTL_OK || length + 1U > g_conn.max_cmd_data_size) {
+        PrintAndLogEx(WARNING, "Can't play `" _YELLOW_("%s") "`", filename);
+        free(data);
+        return;
+    }
+
+    uint8_t text[RTTTL_MAX_TEXT_SIZE + 1U] = {0};
+    memcpy(text, data, length);
+    free(data);
+
+    clearCommandBuffer();
+    SendCommandNG(CMD_PM5_RTTTL, text, length + 1U);
+
+    // no kbd_enter_pressed here, it would eat typed ahead commands
+    PacketResponseNG resp;
+    WaitForResponseTimeoutW(CMD_PM5_RTTTL, &resp, parser.total_duration_ms + 2000U, false);
+}
+
 static int CmdPowerSave(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "pm5 powersave",
                   "Show or set the PM5 power-save idle. Default is " _GREEN_("on") ": between commands the\n"
                   "core drops from 288 to 48 MHz with the PLL off, the FPGA clock stopped and the\n"
-                  "CPU halted (WFI) until the next interrupt or the 1 ms wake tick. Commands run\n"
+                  "CPU halted ( WFI ) until the next interrupt or the 1 ms wake tick. Commands run\n"
                   "at full speed; turn it off to keep the core at 288 MHz and spinning.\n"
                   _YELLOW_("Runtime only:") " resets to on at each boot. See `hw status` for the idle stats.",
                   "pm5 powersave          --> show the current state\n"
@@ -1071,7 +1122,7 @@ static int CmdPowerSave(const char *Cmd) {
     SendCommandNG(CMD_PM5_POWERSAVE, &payload, (on || off) ? sizeof(payload) : 0);
     PacketResponseNG resp;
     if (WaitForResponseTimeout(CMD_PM5_POWERSAVE, &resp, 2500) == false) {
-        PrintAndLogEx(WARNING, "command timeout (is this a PM5?)");
+        PrintAndLogEx(WARNING, "command timeout ( is this a PM5? )");
         return PM3_ETIMEOUT;
     }
     if ((resp.status != PM3_SUCCESS) || (resp.length < 1)) {
@@ -1088,14 +1139,14 @@ static command_t Pm5CommandTable[] = {
     {"ant",           CmdPM5Ant,     IfPm5StdAnt,     "Control the antennal of pm5"},
     {"factory",       CmdPm5Factory, IfI2cEeprom,     "Get/Set the PM5 factory data"},
     {"fpga",          CmdFPGA,       IfPm5,           "{ FPGA commands... }"},
-    {"powersave",     CmdPowerSave,  IfPm5,           "Show/set the PM5 power-save idle (runtime only)"},
-    {"qc",            CmdPM5QCTest,  IfPm5,           "Perform QC test (hardware or IO) for the PM5"},
+    {"powersave",     CmdPowerSave,  IfPm5,           "Show/set the PM5 power-save idle ( runtime only )"},
+    {"qc",            CmdPM5QCTest,  IfPm5,           "Perform QC test ( hardware or IO ) for the PM5"},
     {"rtttl",         CmdRtttl,      IfPm5,           "Play an RTTTL string or file on the PM5 buzzer"},
     {"-------------", CmdHelpPm5,    AlwaysAvailable, "------------------------ " _CYAN_("Addon") " ------------------------"},
-    {"cep",           CmdCep,        IfCep,           "{ CEP (Type-C Extended Port) commands... }"},
-    {"icsd",          CmdPm5Icsd,    IfPm5,           "{ ICSD (USB host CDC) commands... }"},
+    {"cep",           CmdCep,        IfCep,           "{ CEP ( Type-C Extended Port ) commands... }"},
+    {"icsd",          CmdPm5Icsd,    IfPm5,           "{ ICSD ( USB host CDC ) commands... }"},
     {"-------------", CmdHelpPm5,    AlwaysAvailable, "------------------- " _CYAN_("Battery module") " --------------------"},
-    {"bwm",           CmdBwm,        IfBwm,           "{ BWM (battery/wireless module) commands... }"},
+    {"bwm",           CmdBwm,        IfBwm,           "{ BWM ( battery/wireless module ) commands... }"},
     {NULL, NULL, NULL, NULL}
 };
 

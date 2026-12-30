@@ -27,10 +27,17 @@ MYINCLUDES += -I../../common/lz4
 MYSRCS += lz4hc.c lz4.c
 MYCFLAGS += -DLZ4_MEMORY_USAGE=20  -Wno-redundant-decls -Wno-old-style-definition -Wno-missing-prototypes -Wno-missing-declarations
 
+# firmware log text, the decoder is shared with the firmware
+MYSRCPATHS += ../../common
+MYINCLUDES += -I../../common
+MYSRCS += logtext.c logtext_compress.c
+
 BINS = fpga_compress
 
+CFLAGS ?= $(DEFCFLAGS:-O3=-O1)
 include ../../Makefile.host
 
+$(OBJDIR)/fpga_compress.o $(MYOBJS): Makefile
 fpga_compress: $(OBJDIR)/fpga_compress.o $(MYOBJS)
 
 tarbin: $(BINS)

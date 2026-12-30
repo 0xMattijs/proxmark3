@@ -18,6 +18,7 @@
 
 #include "cmdlfem410x.h"
 #include "cmdlfem4x50.h"
+#include "cmdlfem.h"         // em_print_no_tag
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
@@ -75,7 +76,7 @@ static void em410x_construct_emul_graph(uint8_t *uid, uint8_t clock, uint8_t gap
         for (uint8_t j = 0; j < 8; j++) {
             bs[j] = (uid[i] >> (7 - j) & 1);
         }
-        PrintAndLogEx(DEBUG, "EM ID[%d] 0x%02x (%s)", i, uid[i], sprint_bytebits_bin(bs, 4));
+        PrintAndLogEx(DEBUG, "EM ID[%d] 0x%02x ( %s )", i, uid[i], sprint_bytebits_bin(bs, 4));
 
         for (uint8_t j = 0; j < 2; j++) {
             // append each bit
@@ -137,7 +138,7 @@ void printEM410x(uint32_t hi, uint64_t id, bool verbose, int type) {
         uint64_t data = (id << 20) >> 20;
         PrintAndLogEx(SUCCESS, "    Data after ID: "_GREEN_("%011" PRIX64), data);
         if ((data & 0xFFFFFFFF) == 0) {
-            PrintAndLogEx(SUCCESS, "    Possibly an Electra (RO), 0x"_GREEN_("%03" PRIX64)" = "_GREEN_("%03" PRIu64), data >> 32, data >> 32);
+            PrintAndLogEx(SUCCESS, "    Possibly an Electra ( RO ), 0x"_GREEN_("%03" PRIX64)" = "_GREEN_("%03" PRIu64), data >> 32, data >> 32);
         }
         PrintAndLogEx(SUCCESS, "    Short ID details:");
         // Convert back to Short ID
@@ -309,7 +310,7 @@ int AskEm410xDemod(int clk, int invert, int maxErr, size_t maxLen, bool amplify,
 static int CmdEM410xWatch(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "lf em 410x watch",
-                  "Enables Electro Marine (EM) compatible reader mode printing details of scanned tags.\n"
+                  "Enables Electro Marine ( EM ) compatible reader mode printing details of scanned tags.\n"
                   "Run until the button is pressed or another USB command is issued.",
                   "lf em 410x watch"
                  );
@@ -351,8 +352,8 @@ static int CmdEM410xDemod(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0(NULL, "clk", "<dec>", "clock (default autodetect)"),
-        arg_u64_0(NULL, "err", "<dec>", "maximum allowed errors (default 100)"),
+        arg_u64_0(NULL, "clk", "<dec>", "clock ( default autodetect )"),
+        arg_u64_0(NULL, "err", "<dec>", "maximum allowed errors ( default 100 )"),
         arg_u64_0(NULL, "len", "<dec>", "maximum length"),
         arg_lit0("i", "invert", "invert output"),
         arg_lit0("a", "amp", "amplify signal"),
@@ -416,8 +417,8 @@ static int CmdEM410xReader(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0(NULL, "clk", "<dec>", "clock (default autodetect)"),
-        arg_u64_0(NULL, "err", "<dec>", "maximum allowed errors (default 100)"),
+        arg_u64_0(NULL, "clk", "<dec>", "clock ( default autodetect )"),
+        arg_u64_0(NULL, "err", "<dec>", "maximum allowed errors ( default 100 )"),
         arg_u64_0(NULL, "len", "<dec>", "maximum length"),
         arg_lit0("i", "invert", "invert output"),
         arg_lit0("a", "amp", "amplify signal"),
@@ -442,18 +443,27 @@ static int CmdEM410xReader(const char *Cmd) {
         PrintAndLogEx(INFO, "Press " _GREEN_("<Enter>") " to exit");
     }
 
+    int res;
     do {
         uint32_t hi = 0;
         uint64_t lo = 0;
-        lf_read(false, 12288);
-        AskEm410xDemod(clk, invert, max_err, max_len, amplify, &hi, &lo, verbose);
+        res = lf_read_ex(false, 12288, !cm);
+        if (res == PM3_EOPABORTED) {
+            return PM3_SUCCESS;
+        }
+        // a failed read leaves the previous samples in the graph buffer
+        if (res == PM3_SUCCESS) {
+            if ((AskEm410xDemod(clk, invert, max_err, max_len, amplify, &hi, &lo, verbose) != PM3_SUCCESS) && (cm == false)) {
+                em_print_no_tag();
+            }
+        }
 
         if (break_first && gs_em410xid != 0) {
             break;
         }
     } while (cm && (kbd_enter_pressed() == false));
 
-    return PM3_SUCCESS;
+    return cm ? PM3_SUCCESS : res;
 }
 
 // emulate an EM410X tag
@@ -463,7 +473,7 @@ static int CmdEM410xSim(const char *Cmd) {
     CLIParserInit(&ctx, "lf em 410x sim",
                   "Enables simulation of EM 410x card.\n"
                   "Simulation runs until the button is pressed or another USB command is issued.\n"
-                  "Most common readers expects the code to be sent in loop without a break (i.e. --gap 0).\n"
+                  "Most common readers expects the code to be sent in loop without a break ( i.e. --gap 0 ).\n"
                   "For other, more advanced readers there might be a need to set a non-zero gap value.",
                   "lf em 410x sim --id 0F0368568B\n"
                   "lf em 410x sim --id 0F0368568B --clk 32\n"
@@ -472,9 +482,9 @@ static int CmdEM410xSim(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0(NULL, "clk", "<dec>", "<32|64> clock (default 64)"),
-        arg_str1(NULL, "id", "<hex>", "EM Tag ID number (5 hex bytes)"),
-        arg_u64_0(NULL, "gap", "<dec>", "gap (0's) between ID repeats (default 0)"),
+        arg_u64_0(NULL, "clk", "<dec>", "<32|64> clock ( default 64 )"),
+        arg_str1(NULL, "id", "<hex>", "EM Tag ID number ( 5 hex bytes )"),
+        arg_u64_0(NULL, "gap", "<dec>", "gap ( 0's ) between ID repeats ( default 0 )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -488,7 +498,7 @@ static int CmdEM410xSim(const char *Cmd) {
     CLIParserFree(ctx);
 
     if (uid_len != 5) {
-        PrintAndLogEx(FAILED, "EM ID must include 5 hex bytes (10 hex symbols), got " _YELLOW_("%u"), uid_len);
+        PrintAndLogEx(FAILED, "EM ID must include 5 hex bytes ( 10 hex symbols ), got " _YELLOW_("%u"), uid_len);
         return PM3_EINVARG;
     }
 
@@ -510,10 +520,10 @@ static int CmdEM410xBrute(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0(NULL, "clk", "<dec>", "<32|64> clock (default 64)"),
-        arg_u64_0(NULL, "delay", "<dec>", "pause delay in milliseconds between UIDs simulation (default 1000ms)"),
+        arg_u64_0(NULL, "clk", "<dec>", "<32|64> clock ( default 64 )"),
+        arg_u64_0(NULL, "delay", "<dec>", "pause delay in milliseconds between UIDs simulation ( default 1000ms )"),
         arg_str1("f", "file", "<hex>", "file with EM Tag IDs, one id per line"),
-        arg_u64_0(NULL, "gap", "<dec>", "gap (0's) between ID repeats (default 20)"),
+        arg_u64_0(NULL, "gap", "<dec>", "gap ( 0's ) between ID repeats ( default 20 )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -649,8 +659,8 @@ static int CmdEM410xClone(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0(NULL, "clk", "<dec>", "<16|32|40|64> clock (default 64)"),
-        arg_str1(NULL, "id", "<hex>", "EM Tag ID number (5 hex bytes)"),
+        arg_u64_0(NULL, "clk", "<dec>", "<16|32|40|64> clock ( default 64 )"),
+        arg_str1(NULL, "id", "<hex>", "EM Tag ID number ( 5 hex bytes )"),
         arg_lit0(NULL, "q5", "optional - specify writing to Q5/T5555 tag"),
         arg_lit0(NULL, "em", "optional - specify writing to EM4305/4469 tag"),
         arg_lit0(NULL, "hts", "optional - specify writing to Hitag S/8211/8268/8310 tag"),
@@ -692,7 +702,7 @@ static int CmdEM410xClone(const char *Cmd) {
     }
 
     uint64_t id = bytes_to_num(uid, uid_len);
-    PrintAndLogEx(SUCCESS, "Preparing to clone EM4102 to " _YELLOW_("%s") " tag with EM Tag ID " _GREEN_("%010" PRIX64) " (RF/%d)",
+    PrintAndLogEx(SUCCESS, "Preparing to clone EM4102 to " _YELLOW_("%s") " tag with EM Tag ID " _GREEN_("%010" PRIX64) " ( RF/%d )",
                   q5 ? "Q5/T5555" : (em ? "EM4305/4469" : (hts ? "Hitag S/82xx" : (htu ? "Hitag µ/82xx" : "T55x7"))), id, clk);
 
     uint8_t data[8] = {0xFF, 0x80}; // EM410X_HEADER 9 bits of one

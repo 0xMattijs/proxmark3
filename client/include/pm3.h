@@ -36,6 +36,11 @@ bool pm3_send_command_ng(pm3 *dev, unsigned int cmd, const unsigned char *data, 
 // buffer (len 0) means timeout. The caller frees *resp_out.
 void pm3_wait_for_response_timeout(pm3 *dev, unsigned int cmd, size_t ms_timeout,
                                    unsigned char **resp_out, size_t *resp_len);
+// Runs cmd as pm3_console(), handing its output to cb while it is printed, as grabbed output:
+// usually one line ending in '\n'; progress updates start with '\r' and have no '\n'.
+// cb may run on the comms thread, under the print lock: it must not call pm3_* functions.
+typedef void (*pm3_output_cb_t)(const char *text, void *ctx);
+int pm3_console_stream(pm3 *dev, const char *cmd, pm3_output_cb_t cb, void *ctx, bool quiet);
 const char *pm3_grabbed_output_get(pm3 *dev);
 const char *pm3_name_get(pm3 *dev);
 void pm3_close(pm3 *dev);

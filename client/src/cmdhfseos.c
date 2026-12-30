@@ -50,6 +50,11 @@ static uint8_t zeros[16] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 #define MAX_SEOS_AID_LEN 16
 #define SEOS_MAX_KEYS 16
 
+// CLA INS P1 P2, Lc, 255 bytes, Le
+#define SEOS_SHORT_APDU_MAX 261
+// longest cryptogram in it: Lc also counts 85 81 L, 97 00, 8E 08 and the MAC
+#define SEOS_CRYPTOGRAM_MAX 240
+
 static int CmdHelp(const char *Cmd);
 
 typedef struct {
@@ -239,7 +244,7 @@ static void generate_command_wrapping(uint8_t *command_Header, int command_heade
     uint8_t padded_encrypted_Command[padded_unencrypted_Command_len];
     create_cryptogram(diversified_enc_key, padded_unencrypted_Command, padded_encrypted_Command, padded_unencrypted_Command_len, encryption_algorithm);
 
-    uint8_t enc_len = (uint8_t)padded_unencrypted_Command_len;
+    int enc_len = padded_unencrypted_Command_len;
     uint8_t asn1_tag_cryptograph[3];
     int cryptogram_tag_len;
     if (enc_len < 128) {
@@ -337,9 +342,9 @@ static int seos_follow_get_response(uint8_t *assembled, size_t *assembled_len, s
         int res = ExchangeAPDU14a(get_resp, sizeof(get_resp), false, true, response, PM3_CMD_DATA_SIZE, &chunk_len);
         if (res != PM3_SUCCESS) {
             if (res == PM3_EAPDU_FAIL) {
-                PrintAndLogEx(ERR, "Get Response exchange failed (APDU timeout or no reply)");
+                PrintAndLogEx(ERR, "Get Response exchange failed ( APDU timeout or no reply )");
             } else {
-                PrintAndLogEx(ERR, "Get Response exchange failed (%d)", res);
+                PrintAndLogEx(ERR, "Get Response exchange failed ( %d )", res);
             }
             return res;
         }
@@ -425,9 +430,9 @@ static int seos_get_data(uint8_t *rndICC, uint8_t *rndIFD, uint8_t *diversified_
     int res = ExchangeAPDU14a(aGET_CHALLENGE, aGET_CHALLENGE_n, activate_field, keep_field_on, response, sizeof(response), &resplen);
     if (res != PM3_SUCCESS) {
         if (res == PM3_EAPDU_FAIL) {
-            PrintAndLogEx(ERR, "Get Data exchange failed (APDU timeout or no reply)");
+            PrintAndLogEx(ERR, "Get Data exchange failed ( APDU timeout or no reply )");
         } else {
-            PrintAndLogEx(ERR, "Get Data exchange failed (%d)", res);
+            PrintAndLogEx(ERR, "Get Data exchange failed ( %d )", res);
         }
         DropField();
         return res;
@@ -441,7 +446,7 @@ static int seos_get_data(uint8_t *rndICC, uint8_t *rndIFD, uint8_t *diversified_
         return leftover_res;
     }
     if (sw != ISO7816_OK) {
-        PrintAndLogEx(ERR, "Get Data Failed (%04x - %s).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
+        PrintAndLogEx(ERR, "Get Data Failed ( %04x - %s ).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
         DropField();
         return PM3_ESOFT;
     }
@@ -498,7 +503,7 @@ static int seos_get_data(uint8_t *rndICC, uint8_t *rndIFD, uint8_t *diversified_
         //PrintAndLogEx(SUCCESS, "Decrypted........................ " _YELLOW_("%s"), sprint_hex_inrow(decrypted, cryptogram_length));
 
         // Parse TLV: tag can be 1 or 2 bytes
-        int offset = 0;
+        size_t offset = 0;
         uint8_t tag[2] = {0x00, 0x00};
         int tag_len = 1;
 
@@ -513,12 +518,17 @@ static int seos_get_data(uint8_t *rndICC, uint8_t *rndIFD, uint8_t *diversified_
             offset += 1;
         }
 
-        // Get length byte
-        uint8_t length_byte = decrypted[offset];
-        offset += 1;
+        // Get length, 81 xx from 128 on
+        size_t value_len = 0;
+        if (asn1_get_tag_length(decrypted, &value_len, &offset, cryptogram_length) != 0 ||
+                value_len > cryptogram_length - offset) {
+            PrintAndLogEx(ERR, "Get Data value length invalid");
+            DropField();
+            return PM3_ESOFT;
+        }
 
         // Extract the value
-        getDataSize = length_byte;
+        getDataSize = (int)value_len;
         memcpy(sioOutput, decrypted + offset, getDataSize);
         *sio_size = getDataSize;
 
@@ -560,15 +570,20 @@ static int seos_write_data(uint8_t *rndICC, uint8_t *rndIFD, uint8_t *diversifie
     // ff 00 [04] 12 34 56 78
     // ff 00 = BER-TLV tag of the data object to be written
 
-    uint8_t unencrypted_command[write_data_tag_len + 1 + sio_size];
+    uint8_t unencrypted_command[write_data_tag_len + 2 + sio_size];
     memcpy(unencrypted_command, write_data_tag, write_data_tag_len);
+    int unencrypted_command_len = write_data_tag_len;
 
-    unencrypted_command[write_data_tag_len] = sio_size;
-    memcpy(unencrypted_command + write_data_tag_len + 1, sio, sio_size);
+    // the length is 81 xx from 128 on
+    if (sio_size > 0x7F) {
+        unencrypted_command[unencrypted_command_len++] = 0x81;
+    }
 
-    int unencrypted_command_len = ARRAYLEN(unencrypted_command);
+    unencrypted_command[unencrypted_command_len++] = sio_size;
+    memcpy(unencrypted_command + unencrypted_command_len, sio, sio_size);
+    unencrypted_command_len += sio_size;
 
-    uint8_t command_buffer[254];
+    uint8_t command_buffer[SEOS_SHORT_APDU_MAX];
     int command_len = 0;
 
     // PrintAndLogEx(SUCCESS, "Raw Command...................... " _YELLOW_("%s"), sprint_hex_inrow(unencrypted_command, unencrypted_command_len));
@@ -590,22 +605,22 @@ static int seos_write_data(uint8_t *rndICC, uint8_t *rndIFD, uint8_t *diversifie
     bool activate_field = false;
     bool keep_field_on = true;
 
-    uint8_t aUPDATE_CHALLENGE[254];
+    uint8_t aUPDATE_CHALLENGE[SEOS_SHORT_APDU_MAX];
     int aUPDATE_CHALLENGE_n = command_len;
     param_gethex_to_eol(completedCommandChar, 0, aUPDATE_CHALLENGE, sizeof(aUPDATE_CHALLENGE), &aUPDATE_CHALLENGE_n);
     int res = ExchangeAPDU14a(aUPDATE_CHALLENGE, aUPDATE_CHALLENGE_n, activate_field, keep_field_on, response, sizeof(response), &resplen);
     if (res != PM3_SUCCESS) {
         if (res == PM3_EAPDU_FAIL) {
-            PrintAndLogEx(ERR, "Update Data exchange failed (APDU timeout or no reply)");
+            PrintAndLogEx(ERR, "Update Data exchange failed ( APDU timeout or no reply )");
         } else {
-            PrintAndLogEx(ERR, "Update Data exchange failed (%d)", res);
+            PrintAndLogEx(ERR, "Update Data exchange failed ( %d )", res);
         }
         DropField();
         return res;
     }
     uint16_t sw = get_sw(response, resplen);
     if (sw != ISO7816_OK) {
-        PrintAndLogEx(ERR, "Update Data Failed (%04x - %s).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
+        PrintAndLogEx(ERR, "Update Data Failed ( %04x - %s ).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
         DropField();
         return PM3_ESOFT;
     }
@@ -731,7 +746,7 @@ static int seos_challenge_get(uint8_t *RNDICC, uint8_t RNDICC_len, uint8_t keysl
 
     uint16_t sw = get_sw(response, resplen);
     if (sw != ISO7816_OK) {
-        PrintAndLogEx(ERR, "Get Challenge Failed (%04x - %s).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
+        PrintAndLogEx(ERR, "Get Challenge Failed ( %04x - %s ).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
         DropField();
         return PM3_ESOFT;
     }
@@ -917,7 +932,7 @@ static int select_df_decode(uint8_t *response, uint8_t response_length, int *ALG
 
         if (tag == 0xCD) {
             if (tag_len < 2) {
-                PrintAndLogEx(ERR, "Malformed ADF response: ALGORITHM_INFO (CD) length %u is too short", tag_len);
+                PrintAndLogEx(ERR, "Malformed ADF response: ALGORITHM_INFO ( CD ) length %u is too short", tag_len);
                 return PM3_ESOFT;
             }
             *ALGORITHM_INFO_value1 = response[i + 2];
@@ -925,7 +940,7 @@ static int select_df_decode(uint8_t *response, uint8_t response_length, int *ALG
             has_algorithm_info = true;
         } else if (tag == 0x85) {
             if (tag_len == 0 || tag_len > 64) {
-                PrintAndLogEx(ERR, "Malformed ADF response: CRYPTOGRAM (85) length %u, expected 1..64", tag_len);
+                PrintAndLogEx(ERR, "Malformed ADF response: CRYPTOGRAM ( 85 ) length %u, expected 1..64", tag_len);
                 return PM3_ESOFT;
             }
             memcpy(CRYPTOGRAM_encrypted_data, &response[i + 2], tag_len);
@@ -933,7 +948,7 @@ static int select_df_decode(uint8_t *response, uint8_t response_length, int *ALG
             has_cryptogram = true;
         } else if (tag == 0x8E) {
             if (tag_len != 8) {
-                PrintAndLogEx(ERR, "Malformed ADF response: MAC (8E) length %u, expected 8", tag_len);
+                PrintAndLogEx(ERR, "Malformed ADF response: MAC ( 8E ) length %u, expected 8", tag_len);
                 return PM3_ESOFT;
             }
             memcpy(MAC_value, &response[i + 2], tag_len);
@@ -945,13 +960,13 @@ static int select_df_decode(uint8_t *response, uint8_t response_length, int *ALG
 
     if (has_algorithm_info == false || (plaintext_adf == false && (has_cryptogram == false || has_mac == false))) {
         if (has_algorithm_info == false) {
-            PrintAndLogEx(ERR, "ADF response missing ALGORITHM_INFO tag (CD)");
+            PrintAndLogEx(ERR, "ADF response missing ALGORITHM_INFO tag ( CD )");
         }
         if (plaintext_adf == false && has_cryptogram == false) {
-            PrintAndLogEx(ERR, "ADF response missing CRYPTOGRAM tag (85)");
+            PrintAndLogEx(ERR, "ADF response missing CRYPTOGRAM tag ( 85 )");
         }
         if (plaintext_adf == false && has_mac == false) {
-            PrintAndLogEx(ERR, "ADF response missing MAC tag (8E)");
+            PrintAndLogEx(ERR, "ADF response missing MAC tag ( 8E )");
         }
         PrintAndLogEx(ERR, "Raw ADF response.................. %s", sprint_hex_inrow(response, response_length));
         return PM3_ESOFT;
@@ -978,15 +993,15 @@ static int select_df_decode(uint8_t *response, uint8_t response_length, int *ALG
 
     PrintAndLogEx(INFO, "--- " _CYAN_("Raw ADF Information") " ---------------------------");
     if (algorithm_name1 != NULL) {
-        PrintAndLogEx(SUCCESS, "algoIdCipher (Encryption)........ "_YELLOW_("%i (%s)"), ALGORITHM_INFO_value1_n, algorithm_name1);
+        PrintAndLogEx(SUCCESS, "algoIdCipher ( Encryption )...... "_YELLOW_("%i") " ( " _YELLOW_("%s") " )", ALGORITHM_INFO_value1_n, algorithm_name1);
     } else {
-        PrintAndLogEx(ERR, "algoIdCipher (Encryption)........ %d (Unknown)", ALGORITHM_INFO_value1_n);
+        PrintAndLogEx(ERR, "algoIdCipher ( Encryption )...... %d ( unknown )", ALGORITHM_INFO_value1_n);
     }
 
     if (algorithm_name2 != NULL) {
-        PrintAndLogEx(SUCCESS, "algoIdHash (MAC)................. "_YELLOW_("%i (%s)"), ALGORITHM_INFO_value2_n, algorithm_name2);
+        PrintAndLogEx(SUCCESS, "algoIdHash ( MAC )............... "_YELLOW_("%i") " ( " _YELLOW_("%s") " )", ALGORITHM_INFO_value2_n, algorithm_name2);
     } else {
-        PrintAndLogEx(ERR, "algoIdHash (MAC)............... %d (Unknown)", ALGORITHM_INFO_value2_n);
+        PrintAndLogEx(ERR, "algoIdHash ( MAC )............. %d ( unknown )", ALGORITHM_INFO_value2_n);
     }
 
     if (plaintext_adf == false) {
@@ -1228,7 +1243,7 @@ static int seos_mutual_auth(uint8_t *adfOID, size_t adfoid_len, uint8_t *randomI
 
     uint16_t sw = get_sw(response, resplen);
     if (sw != ISO7816_OK) {
-        PrintAndLogEx(ERR, "Mutual Auth Request Failed (%04x - %s).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
+        PrintAndLogEx(ERR, "Mutual Auth Request Failed ( %04x - %s ).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
         DropField();
         return PM3_ESOFT;
     }
@@ -1309,13 +1324,13 @@ static int seos_try_aid_select(const uint8_t *aid, int aid_len, bool activate_fi
     }
 
     if (resplen < 2) {
-        PrintAndLogEx(ERR, "Selecting SEOS applet aid %s failed (short response).", sprint_hex_inrow(aid, aid_len));
+        PrintAndLogEx(ERR, "Selecting SEOS applet aid %s failed ( short response ).", sprint_hex_inrow(aid, aid_len));
         return PM3_EWRONGANSWER;
     }
 
     uint16_t sw = get_sw(response, resplen);
     if (sw != ISO7816_OK) {
-        PrintAndLogEx(ERR, "Selecting SEOS applet aid %s failed (%04x - %s).", sprint_hex_inrow(aid, aid_len), sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
+        PrintAndLogEx(ERR, "Selecting SEOS applet aid %s failed ( %04x - %s ).", sprint_hex_inrow(aid, aid_len), sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
         return PM3_ESOFT;
     }
 
@@ -1414,7 +1429,7 @@ static int seos_pacs_adf_select(char *oid, int oid_len, uint8_t *data_tag, int d
 
     uint16_t sw = get_sw(response, resplen);
     if (sw != ISO7816_OK) {
-        PrintAndLogEx(ERR, "Selecting ADF file failed (%04x - %s).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
+        PrintAndLogEx(ERR, "Selecting ADF file failed ( %04x - %s ).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
         DropField();
         return PM3_ESOFT;
     }
@@ -1437,7 +1452,7 @@ static int seos_pacs_adf_select(char *oid, int oid_len, uint8_t *data_tag, int d
     uint8_t Diversified_New_MACKey[24] = {0};
 
     if (resplen <= 2) {
-        PrintAndLogEx(ERR, "Selecting ADF file failed (short response).");
+        PrintAndLogEx(ERR, "Selecting ADF file failed ( short response ).");
         return PM3_EWRONGANSWER;
     }
     resplen -= 2;
@@ -1571,7 +1586,7 @@ static int seos_adf_select(char *oid, int oid_len, int privacy_key_index, int au
 
     uint16_t sw = get_sw(response, resplen);
     if (sw != ISO7816_OK) {
-        PrintAndLogEx(ERR, "Selecting ADF file failed (%04x - %s).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
+        PrintAndLogEx(ERR, "Selecting ADF file failed ( %04x - %s ).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
         DropField();
         return PM3_ESOFT;
     }
@@ -1586,7 +1601,7 @@ static int seos_adf_select(char *oid, int oid_len, int privacy_key_index, int au
     uint8_t RNDICC[8] = {0};
 
     if (resplen <= 2) {
-        PrintAndLogEx(ERR, "Selecting ADF file failed (short response).");
+        PrintAndLogEx(ERR, "Selecting ADF file failed ( short response ).");
         return PM3_EWRONGANSWER;
     }
     resplen -= 2;
@@ -1642,7 +1657,7 @@ static int seos_gdf_select(int key_index) {
 
     uint16_t sw = get_sw(response, resplen);
     if (sw != ISO7816_OK) {
-        PrintAndLogEx(ERR, "Get Global_df failed (%04x - %s).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
+        PrintAndLogEx(ERR, "Get Global_df failed ( %04x - %s ).", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
         DropField();
         return PM3_ESOFT;
     }
@@ -1657,7 +1672,7 @@ static int seos_gdf_select(int key_index) {
     uint8_t RNDICC[8] = {0};
 
     if (resplen <= 2) {
-        PrintAndLogEx(ERR, "Get Global_df failed (short response).");
+        PrintAndLogEx(ERR, "Get Global_df failed ( short response ).");
         return PM3_EWRONGANSWER;
     }
     resplen -= 2;
@@ -1853,7 +1868,7 @@ static int CmdHfSeosInfo(const char *Cmd) {
                   "and which aidlist.json AIDs it has, then\n"
                   "requests the unauthenticated information from the default ADF of a SEOS card\n"
                   "- If the card is a SEOS card\n"
-                  "- Are static RND.ICC keys used (can detect SEOS default keyset)\n"
+                  "- Are static RND.ICC keys used ( can detect SEOS default keyset )\n"
                   "- What encryption and hashing algorithm is use\n\n"
                   "By default:\n"
                   "  - Privacy Key: 0\n"
@@ -1910,7 +1925,7 @@ static int CmdHfSeosInfo(const char *Cmd) {
 static int CmdHfSeosGDF(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf seos gdf",
-                  "Get Global Data File (GDF) from SEOS card\n\n"
+                  "Get Global Data File ( GDF ) from SEOS card\n\n"
                   "By default:\n"
                   "  - Privacy Key: 3\n",
                   "hf seos gdf\n"
@@ -1962,7 +1977,7 @@ static int CmdHfSeosPACS(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("o", "oid", "<hex>", "<0-100> hex bytes for OID (Default: 2B0601040181E438010102011801010202)"),
+        arg_str0("o", "oid", "<hex>", "<0-32> hex bytes for OID ( Default: 2B0601040181E438010102011801010202 )"),
         arg_str0(NULL, "privacy-key", "<idx>", "Privacy key slot index. The selected slot provides both privacy encryption and MAC subkeys and is sent as the privacy slot identifier"),
         arg_str0(NULL, "auth-key", "<idx>", "Auth key slot index. The selected slot provides the auth key and is sent as the auth slot identifier"),
         arg_str0(NULL, "aid", "<hex>", "Use a custom SEOS AID"),
@@ -1974,7 +1989,7 @@ static int CmdHfSeosPACS(const char *Cmd) {
     uint8_t data_tag[2] = {0xff, 0x00};
 
     int oid_len = 0;
-    uint8_t oid_hex[256] = {0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE4, 0x38, 0x01, 0x01, 0x02, 0x01, 0x18, 0x01, 0x01, 0x02, 0x02};
+    uint8_t oid_hex[MAX_OID_LEN] = {0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE4, 0x38, 0x01, 0x01, 0x02, 0x01, 0x18, 0x01, 0x01, 0x02, 0x02};
     CLIGetHexWithReturn(ctx, 1, oid_hex, &oid_len);
 
     int privacy_key_index = 0;
@@ -2039,12 +2054,12 @@ static int CmdHfSeosWrite(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("t", "tag", "<hex>", "<0-100> hex bytes for tag to read (Default: FF00)"),
-        arg_str0("o", "oid", "<hex>", "<0-100> hex bytes for OID (Default: 2B0601040181E438010102011801010202)"),
+        arg_str0("t", "tag", "<hex>", "<0-16> hex bytes for tag to write ( Default: FF00 )"),
+        arg_str0("o", "oid", "<hex>", "<0-32> hex bytes for OID ( Default: 2B0601040181E438010102011801010202 )"),
         arg_str0(NULL, "privacy-key", "<idx>", "Privacy key slot index. The selected slot provides both privacy encryption and MAC subkeys and is sent as the privacy slot identifier"),
         arg_str0(NULL, "auth-key", "<idx>", "Auth key slot index. The selected slot provides the auth key and is sent as the auth slot identifier"),
         arg_str0(NULL, "aid", "<hex>", "Use a custom SEOS AID"),
-        arg_str0("d", "data", "<hex>", "<0-128> hex bytes for data (Must be valid BER-TLV)"),
+        arg_str0("d", "data", "<hex>", "hex bytes for data, up to 235 with the default tag ( Must be valid BER-TLV )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -2054,7 +2069,7 @@ static int CmdHfSeosWrite(const char *Cmd) {
     CLIGetHexWithReturn(ctx, 1, data_tag, &data_tag_len);
 
     int oid_len = 0;
-    uint8_t oid_hex[256] = {0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE4, 0x38, 0x01, 0x01, 0x02, 0x01, 0x18, 0x01, 0x01, 0x02, 0x02};
+    uint8_t oid_hex[MAX_OID_LEN] = {0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE4, 0x38, 0x01, 0x01, 0x02, 0x01, 0x18, 0x01, 0x01, 0x02, 0x02};
     CLIGetHexWithReturn(ctx, 2, oid_hex, &oid_len);
 
     int privacy_key_index = 2;
@@ -2088,6 +2103,10 @@ static int CmdHfSeosWrite(const char *Cmd) {
         return res;
     }
 
+    if (data_tag_len == 0) {
+        data_tag_len = 2;
+    }
+
     // Fall back to default OID
     if (oid_len == 0) {
         oid_len = 17;
@@ -2110,13 +2129,20 @@ static int CmdHfSeosWrite(const char *Cmd) {
         return PM3_ESOFT;
     }
 
+    // less the tag, the length 81 xx and one byte of padding
+    int data_max = SEOS_CRYPTOGRAM_MAX - data_tag_len - 3;
+    if (data_len > data_max) {
+        PrintAndLogEx(ERR, "Data is %d bytes, max %d with a tag of %d bytes", data_len, data_max, data_tag_len);
+        return PM3_EINVARG;
+    }
+
     return seos_write((char *)oid, oid_len, data_tag, data_tag_len, privacy_key_index, auth_key_index, data, data_len, aid, aid_len);
 }
 
 static int CmdHfSeosADF(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf seos adf",
-                  "Make a GET DATA request to an Application Data File (ADF) of a SEOS Tag\n"
+                  "Make a GET DATA request to an Application Data File ( ADF ) of a SEOS Tag\n"
                   "The ADF is meant to be read by an application\n"
                   "You still need the valid authentication keys to read a card\n\n"
                   "By default:\n"
@@ -2134,8 +2160,8 @@ static int CmdHfSeosADF(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("t", "tag", "<hex>", "<0-100> hex bytes for tag to read (Default: FF00)"),
-        arg_str0("o", "oid", "<hex>", "<0-100> hex bytes for OID (Default: 2B0601040181E438010102011801010202)"),
+        arg_str0("t", "tag", "<hex>", "<0-16> hex bytes for tag to read ( Default: FF00 )"),
+        arg_str0("o", "oid", "<hex>", "<0-32> hex bytes for OID ( Default: 2B0601040181E438010102011801010202 )"),
         arg_str0(NULL, "privacy-key", "<idx>", "Privacy key slot index. The selected slot provides both privacy encryption and MAC subkeys and is sent as the privacy slot identifier"),
         arg_str0(NULL, "auth-key", "<idx>", "Auth key slot index. The selected slot provides the auth key and is sent as the auth slot identifier"),
         arg_str0(NULL, "aid", "<hex>", "Use a custom SEOS AID"),
@@ -2148,7 +2174,7 @@ static int CmdHfSeosADF(const char *Cmd) {
     CLIGetHexWithReturn(ctx, 1, data_tag, &data_tag_len);
 
     int oid_len = 0;
-    uint8_t oid_hex[256] = {0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE4, 0x38, 0x01, 0x01, 0x02, 0x01, 0x18, 0x01, 0x01, 0x02, 0x02};
+    uint8_t oid_hex[MAX_OID_LEN] = {0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE4, 0x38, 0x01, 0x01, 0x02, 0x01, 0x18, 0x01, 0x01, 0x02, 0x02};
     CLIGetHexWithReturn(ctx, 2, oid_hex, &oid_len);
 
     int privacy_key_index = 0;
@@ -2221,24 +2247,24 @@ static int CmdHfSeosSim(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("t", "tag", "<hex>", "<0-100> hex bytes for tag to simulate (Default: FF00)"),
-        arg_str0("o", "oid", "<hex>", "<0-100> hex bytes for OID (Default: 2B0601040181E438010102011801010202)"),
+        arg_str0("t", "tag", "<hex>", "<0-8> hex bytes for tag to simulate ( Default: FF00 )"),
+        arg_str0("o", "oid", "<hex>", "<0-32> hex bytes for OID ( Default: 2B0601040181E438010102011801010202 )"),
         arg_str0(NULL, "privacy-key", "<idx>", "Privacy key slot index. The selected slot provides both privacy encryption and MAC subkeys"),
         arg_str0(NULL, "auth-key", "<idx>", "Auth key slot index. The selected slot provides the auth key"),
-        arg_str0(NULL, "div", "<hex>", "<0-16> hex bytes for diversifier (Equivalent of UID)"),
-        arg_str0("d", "data", "<hex>", "<0-128> hex bytes for data (Must be valid BER-TLV)"),
-        arg_str0("u", "uid", "<hex>", "<0-10> hex bytes for UID (Must be a RID i.e. [0]=0x08)"),
-        arg_lit0("l", "legacy", "Use legacy algorithms (3DES/SHA1)"),
+        arg_str0(NULL, "div", "<hex>", "<0-16> hex bytes for diversifier ( Equivalent of UID )"),
+        arg_str0("d", "data", "<hex>", "<0-128> hex bytes for data ( Must be valid BER-TLV )"),
+        arg_str0("u", "uid", "<hex>", "<0-10> hex bytes for UID ( Must be a RID i.e. [0]=0x08 )"),
+        arg_lit0("l", "legacy", "Use legacy algorithms ( 3DES/SHA1 )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
 
     int data_tag_len = 0;
-    uint8_t data_tag[16] = {0xff, 0x00};
+    uint8_t data_tag[8] = {0xff, 0x00};
     CLIGetHexWithReturn(ctx, 1, data_tag, &data_tag_len);
 
     int oid_len = 0;
-    uint8_t oid[256] = {0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE4, 0x38, 0x01, 0x01, 0x02, 0x01, 0x18, 0x01, 0x01, 0x02, 0x02};
+    uint8_t oid[MAX_OID_LEN] = {0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE4, 0x38, 0x01, 0x01, 0x02, 0x01, 0x18, 0x01, 0x01, 0x02, 0x02};
     CLIGetHexWithReturn(ctx, 2, oid, &oid_len);
 
     int privacy_key_index = 2;
@@ -2261,11 +2287,11 @@ static int CmdHfSeosSim(const char *Cmd) {
     }
 
     int diversifier_len = 0;
-    uint8_t diversifier[256] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07};
+    uint8_t diversifier[MAX_DIVERSIFIER_LEN] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07};
     CLIGetHexWithReturn(ctx, 5, diversifier, &diversifier_len);
 
     int data_len = 0;
-    uint8_t data[256] = {};
+    uint8_t data[128] = {};
     CLIGetHexWithReturn(ctx, 6, data, &data_len);
 
     int uid_len = 0;
@@ -2298,6 +2324,12 @@ static int CmdHfSeosSim(const char *Cmd) {
     if (data_len == 0) {
         PrintAndLogEx(ERR, "Data to simulate must be supplied");
         return PM3_ESOFT;
+    }
+
+    // SELECT ADF returns both in 48 bytes, each with its tag and length
+    if (oid_len + diversifier_len > 44) {
+        PrintAndLogEx(ERR, "OID and diversifier too long, max 44 bytes together, got %d", oid_len + diversifier_len);
+        return PM3_EINVARG;
     }
 
     seos_emulate_req_t request = {
@@ -2358,7 +2390,7 @@ static int CmdHfSeosManageKeys(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_int0(NULL, "ki", "<dec>", "Specify key index to set key in memory"),
-        arg_str0(NULL, "privacy", "<hex>", "Privacy key as 32 hex bytes (enc || mac)"),
+        arg_str0(NULL, "privacy", "<hex>", "Privacy key as 32 hex bytes ( enc || mac )"),
         arg_str0(NULL, "auth", "<hex>", "Auth key as 16 hex bytes"),
 
         arg_str0("f", "file", "<fn>", "Specify a filename for load / save operations"),
@@ -2366,7 +2398,7 @@ static int CmdHfSeosManageKeys(const char *Cmd) {
         arg_lit0(NULL, "load", "Load keys to memory from file specified by filename"),
 
         arg_lit0("p", "print", "Print keys loaded into memory"),
-        arg_lit0("v", "verbose", "verbose (print all key info)"),
+        arg_lit0("v", "verbose", "verbose ( print all key info )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -2400,7 +2432,7 @@ static int CmdHfSeosManageKeys(const char *Cmd) {
     CLIParserFree(ctx);
 
     if (do_update == false && do_save == false && do_load == false && do_print == false) {
-        PrintAndLogEx(ERR, "No operation specified (load, save, or print)\n");
+        PrintAndLogEx(ERR, "No operation specified ( load, save, or print )\n");
         return PM3_EINVARG;
     }
     if ((do_save + do_load + do_update) > 1) {

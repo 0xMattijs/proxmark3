@@ -22,6 +22,7 @@
 #include "legic.h"              /* legic_card_select_t struct */
 
 #include "proxmark3_arm.h"
+#include "appmain.h"
 #include "cmd.h"
 #include "BigBuf.h"
 #include "fpga_loader.h"
@@ -65,7 +66,7 @@ static uint32_t last_frame_end; /* ts of last bit of previews rx or tx frame */
 #define LEGIC_CARD_MEMSIZE 1024 /* The largest Legic Prime card is 1k */
 #define WRITE_LOWERLIMIT      4 /* UID and MCC are not writable */
 
-static uint32_t input_threshold = 8; /* heuristically determined, lower values */
+static uint32_t input_threshold = LEGIC_THRESHOLD_DEFAULT; /* heuristically determined, lower values */
 /* lead to detecting false ack during write */
 
 //-----------------------------------------------------------------------------
@@ -288,6 +289,7 @@ static int init_card(uint8_t cardtype, legic_card_select_t *p_card) {
 static void init_reader(void) {
     // configure FPGA
     FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    hf_field_claim(FPGA_MAJOR_MODE_HF_READER);
     FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_READER | FPGA_HF_READER_SUBCARRIER_212_KHZ | FPGA_HF_READER_MODE_RECEIVE_IQ);
     SetAdcMuxFor(ADC_MUXSEL_HIPKD);
     LED_A_ON();

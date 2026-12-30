@@ -929,63 +929,17 @@ int DetectASKClock(uint8_t *dest, size_t size, int *clock, int maxErr) {
     return bestStart[best];
 }
 
-int DetectStrongNRZClk(const uint8_t *dest, size_t size, int peak, int low, bool *strong) {
-    //find shortest transition from high to low
-    *strong = false;
-    size_t i = 0;
-    size_t transition1 = 0;
-    int lowestTransition = 255;
-    bool lastWasHigh = false;
-    size_t transitionSampleCount = 0;
-    //find first valid beginning of a high or low wave
-    while ((dest[i] >= peak || dest[i] <= low) && (i < size))
-        ++i;
-    while ((dest[i] < peak && dest[i] > low) && (i < size))
-        ++i;
-
-    lastWasHigh = (dest[i] >= peak);
-
-    if (i == size)
-        return 0;
-
-    transition1 = i;
-
-    for (; i < size; i++) {
-        if ((dest[i] >= peak && !lastWasHigh) || (dest[i] <= low && lastWasHigh)) {
-            lastWasHigh = (dest[i] >= peak);
-            if (i - transition1 < lowestTransition)
-                lowestTransition = i - transition1;
-            transition1 = i;
-        } else if (dest[i] < peak && dest[i] > low) {
-            transitionSampleCount++;
-        }
-    }
-    if (lowestTransition == 255)
-        lowestTransition = 0;
-
-    if (g_debugMode == 2) prnt("DEBUG NRZ: detectstrongNRZclk smallest wave: %d", lowestTransition);
-    // if less than 10% of the samples were not peaks (or 90% were peaks) then we have a strong wave
-    if (transitionSampleCount / size < 10) {
-        *strong = true;
-        lowestTransition = getClosestClock(lowestTransition);
-    }
-    return lowestTransition;
-}
-
-// detect nrz clock by reading #peaks vs no peaks(or errors)
-int DetectNRZClock(uint8_t *dest, size_t size, int clock, size_t *clockStartIdx) {
-    size_t i = 0;
-    uint16_t clk[] = {8, 16, 32, 40, 50, 64, 100, 128, 255, 272, 384};
-    size_t loopCnt = 4096;  //don't need to loop through entire array...
+// detect nrz clock from the runs between level changes: the largest bit rate
+// that nearly every run is a whole multiple of (half that rate fits too)
+int DetectNRZClock(const uint8_t *dest, size_t size, int clock) {
+    const uint16_t clk[] = {8, 16, 32, 40, 50, 64, 100, 128, 255, 272, 384};
+    const uint16_t rates[] = {8, 16, 32, 40, 50, 64, 100, 128};
 
     //if we already have a valid clock quit
-    for (; i < ARRAYLEN(clk); ++i)
+    for (size_t i = 0; i < ARRAYLEN(clk); ++i)
         if (clk[i] == clock) return clock;
 
     if (size < 20) return 0;
-    // size must be larger than 20 here
-    if (size < loopCnt) loopCnt = size - 20;
-
 
     // just noise - no super good detection. good enough
     if (signalprop.isnoise) {
@@ -993,110 +947,63 @@ int DetectNRZClock(uint8_t *dest, size_t size, int clock, size_t *clockStartIdx)
         return 0;
     }
 
-    //get high and low peak
-    int peak, low;
-    //getHiLo(dest, loopCnt, &peak, &low, 90, 90);
-    getHiLo(&peak, &low, 90, 90);
+    // hysteresis at the 25 % / 75 % points
+    const int mid = (signalprop.high + signalprop.low) / 2;
+    const int quarter = (signalprop.high - signalprop.low) / 4;
 
-    bool strong = false;
-    int lowestTransition = DetectStrongNRZClk(dest, size - 20, peak, low, &strong);
-    if (strong) return lowestTransition;
-    size_t ii;
-    uint8_t clkCnt;
-    uint8_t tol = 0;
-    uint16_t smplCnt = 0;
-    int16_t peakcnt = 0;
-    int16_t peaksdet[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    uint16_t minPeak = 255;
-    bool firstpeak = true;
-    //test for large clipped waves - ignore first peak
-    for (i = 0; i < loopCnt; i++) {
-        if (dest[i] >= peak || dest[i] <= low) {
-            if (firstpeak) continue;
-            smplCnt++;
-        } else {
-            firstpeak = false;
-            if (smplCnt > 0) {
-                if (minPeak > smplCnt && smplCnt > 7) minPeak = smplCnt;
-                peakcnt++;
-                if (g_debugMode == 2) prnt("DEBUG NRZ: minPeak: %d, smplCnt: %d, peakcnt: %d", minPeak, smplCnt, peakcnt);
-                smplCnt = 0;
+    uint16_t runs[512];
+    size_t nruns = 0;
+    int state = 0;
+    size_t last = 0;
+    bool partial = true;
+
+    for (size_t i = 0; i < size && nruns < ARRAYLEN(runs); i++) {
+
+        int next = state;
+        if (dest[i] >= mid + quarter) {
+            next = 1;
+        } else if (dest[i] <= mid - quarter) {
+            next = -1;
+        }
+
+        if (next == state) {
+            continue;
+        }
+
+        // the run before the first level change has no known start
+        if (state != 0 && partial == false) {
+            runs[nruns++] = MIN(i - last, UINT16_MAX);
+        }
+
+        if (state != 0) {
+            partial = false;
+        }
+
+        state = next;
+        last = i;
+    }
+
+    if (nruns < 8) return 0;
+
+    int best = 0;
+    for (size_t c = 0; c < ARRAYLEN(rates); c++) {
+
+        size_t good = 0;
+        for (size_t i = 0; i < nruns; i++) {
+            const int k = MAX((runs[i] + (rates[c] / 2)) / rates[c], 1);
+            if (ABS(runs[i] - (k * rates[c])) <= (rates[c] / 4)) {
+                good++;
             }
         }
-    }
-    if (minPeak < 8) return 0;
 
-    bool errBitHigh = 0, bitHigh = 0, lastPeakHigh = 0;
-    uint8_t ignoreCnt = 0, ignoreWindow = 4;
-    int lastBit = 0;
-    size_t bestStart[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    peakcnt = 0;
-    //test each valid clock from smallest to greatest to see which lines up
-    for (clkCnt = 0; clkCnt < ARRAYLEN(bestStart); ++clkCnt) {
-        //ignore clocks smaller than smallest peak
-        if (clk[clkCnt] < minPeak - (clk[clkCnt] / 4)) continue;
-        //try lining up the peaks by moving starting point (try first 256)
-        for (ii = 20; ii < loopCnt; ++ii) {
-            if ((dest[ii] >= peak) || (dest[ii] <= low)) {
-                peakcnt = 0;
-                bitHigh = false;
-                ignoreCnt = 0;
-                lastBit = ii - clk[clkCnt];
-                //loop through to see if this start location works
-                for (i = ii; i < size - 20; ++i) {
-                    //if we are at a clock bit
-                    if ((i >= lastBit + clk[clkCnt] - tol) && (i <= lastBit + clk[clkCnt] + tol)) {
-                        //test high/low
-                        if (dest[i] >= peak || dest[i] <= low) {
-                            //if same peak don't count it
-                            if ((dest[i] >= peak && !lastPeakHigh) || (dest[i] <= low && lastPeakHigh)) {
-                                peakcnt++;
-                            }
-                            lastPeakHigh = (dest[i] >= peak);
-                            bitHigh = true;
-                            errBitHigh = false;
-                            ignoreCnt = ignoreWindow;
-                            lastBit += clk[clkCnt];
-                        } else if (i == lastBit + clk[clkCnt] + tol) {
-                            lastBit += clk[clkCnt];
-                        }
-                        //else if not a clock bit and no peaks
-                    } else if (dest[i] < peak && dest[i] > low) {
-                        if (ignoreCnt == 0) {
-                            bitHigh = false;
-                            if (errBitHigh == true)
-                                peakcnt--;
-                            errBitHigh = false;
-                        } else {
-                            ignoreCnt--;
-                        }
-                        // else if not a clock bit but we have a peak
-                    } else if ((dest[i] >= peak || dest[i] <= low) && (!bitHigh)) {
-                        //error bar found no clock...
-                        errBitHigh = true;
-                    }
-                }
-                if (peakcnt > peaksdet[clkCnt]) {
-                    bestStart[clkCnt] = ii;
-                    peaksdet[clkCnt] = peakcnt;
-                }
-            }
+        // 90 % of the runs
+        if ((good * 10) >= (nruns * 9)) {
+            best = rates[c];
         }
     }
 
-    uint8_t best = 0;
-    for (int m = ARRAYLEN(peaksdet) - 1; m >= 0; m--) {
-        if ((peaksdet[m] >= (peaksdet[best] - 1)) && (peaksdet[m] <= peaksdet[best] + 1) && lowestTransition) {
-            if (clk[m] > (lowestTransition - (clk[m] / 8)) && clk[m] < (lowestTransition + (clk[m] / 8))) {
-                best = m;
-            }
-        } else if (peaksdet[m] > peaksdet[best]) {
-            best = m;
-        }
-        if (g_debugMode == 2) prnt("DEBUG NRZ: Clk: %d, peaks: %d, minPeak: %d, bestClk: %d, lowestTrs: %d", clk[m], peaksdet[m], minPeak, clk[best], lowestTransition);
-    }
-    *clockStartIdx = bestStart[best];
-    return clk[best];
+    if (g_debugMode == 2) prnt("DEBUG NRZ: %zu runs, clock %d", nruns, best);
+    return best;
 }
 
 // countFC is to detect the field clock lengths.
@@ -1232,6 +1139,8 @@ int DetectPSKClock(uint8_t *dest, size_t size, int clock, size_t *firstPhaseShif
     size_t i = findModStart(dest, size, *fc);
 
     firstFullWave = pskFindFirstPhaseShift(dest, size, curPhase, i, *fc, &fullWaveLen);
+    // stays 0 for a trace without a phase shift. The 160 below is only where the clock search starts
+    *firstPhaseShift = firstFullWave;
     if (firstFullWave == 0) {
         // no phase shift detected - could be all 1's or 0's - doesn't matter where we start
         // so skip a little to ensure we are past any Start Signal
@@ -1239,7 +1148,6 @@ int DetectPSKClock(uint8_t *dest, size_t size, int clock, size_t *firstPhaseShif
         fullWaveLen = 0;
     }
 
-    *firstPhaseShift = firstFullWave;
     if (g_debugMode == 2) prnt("DEBUG PSK: firstFullWave: %zu, waveLen: %d", firstFullWave, fullWaveLen);
 
     // Avoid autodetect if user selected a clock
@@ -1548,6 +1456,19 @@ bool DetectST(uint8_t *buffer, size_t *size, int *foundclock, size_t *ststart, s
                 dataloc++;
             }
         }
+
+        // the copy ends a few samples into the next ST, a partial edge there splices into a spike
+        if (i == datalen && i > (size_t)(2 * tol)) {
+            const int mid = (high + low) / 2;
+            const size_t seg_end = newloc + i;
+            const uint8_t ref = buffer[seg_end - tol - 1];
+            for (size_t k = seg_end - tol; k < seg_end; k++) {
+                if ((buffer[k] < mid) != (ref < mid)) {
+                    memset(buffer + k, ref, seg_end - k);
+                    break;
+                }
+            }
+        }
         newloc += i;
         //skip next ST  -  we just assume it will be there from now on...
         if (g_debugMode == 2) prnt("DEBUG STT: skipping STT at %zu to %zu", dataloc, dataloc + (clk * 4));
@@ -1718,6 +1639,11 @@ static uint16_t cleanAskRawDemod(uint8_t *bits, size_t *size, int clk, int inver
     uint8_t cl_4 = clk / 4;
     uint8_t cl_2 = clk / 2;
     bool waveHigh = true;
+
+    // a high in the first sample alone is a stray sample, not a wave
+    if (*size > 1 && bits[0] >= high && bits[1] < high) {
+        pos = 1;
+    }
 
     getNextHigh(bits, *size, high, &pos);
 //    getNextLow(bits, *size, low, &pos);
@@ -1913,8 +1839,7 @@ int nrzRawDemod(uint8_t *dest, size_t *size, int *clk, const int *invert, int *s
         return -1;
     }
 
-    size_t clkStartIdx = 0;
-    *clk = DetectNRZClock(dest, *size, *clk, &clkStartIdx);
+    *clk = DetectNRZClock(dest, *size, *clk);
     if (*clk == 0) return -2;
 
     size_t i;
@@ -2062,11 +1987,18 @@ static size_t aggregate_bits(uint8_t *dest, size_t size, uint8_t clk, uint8_t in
     uint8_t lastval = dest[0];
     size_t i = 0;
     size_t numBits = 0;
-    uint32_t n = 1;
+    // waves in the current run.  The loop counts dest[i - 1] when it reaches dest[i], so n starts at 0.
+    // One wave too many rounds a two wave lead-in up to a whole bit.
+    uint32_t n = 0;
     uint8_t hclk = clk / 2;
+    // length in samples of all the waves up to dest[i - 1].  A 1 is a wave of fclow samples, a 0 a wave of fchigh
+    size_t lead = 0;
 
     for (i = 1; i < size; i++) {
         n++;
+        if (numBits == 0) {
+            lead += (dest[i - 1] == 1) ? fclow : fchigh;
+        }
         if (dest[i] == lastval) continue; //skip until we hit a transition
 
         //find out how many bits (n) we collected (use 1/2 clk tolerance)
@@ -2090,13 +2022,9 @@ static size_t aggregate_bits(uint8_t *dest, size_t size, uint8_t clk, uint8_t in
 
         //first transition - save startidx
         if (numBits == 0) {
-            if (lastval == 1) {  //high to low
-                *startIdx += (fclow * i) - (n * clk);
-                if (g_debugMode == 2) prnt("DEBUG (aggregate_bits) FSK startIdx %i, fclow*idx %zu, n*clk %u", *startIdx, fclow * i, n * clk);
-            } else {
-                *startIdx += (fchigh * i) - (n * clk);
-                if (g_debugMode == 2) prnt("DEBUG (aggregate_bits) FSK startIdx %i, fchigh*idx %zu, n*clk %u", *startIdx, fchigh * i, n * clk);
-            }
+            // the first n bits end where lead ends.  Any skipped lead-in waves come before them.
+            *startIdx += (int)lead - (int)(n * clk);
+            if (g_debugMode == 2) prnt("DEBUG (aggregate_bits) FSK startIdx %i, lead %zu, n*clk %u", *startIdx, lead, n * clk);
         }
 
         //add to our destination the bits we collected
@@ -2342,7 +2270,7 @@ int Em410xDecode(uint8_t *bits, size_t *size, size_t *start_idx, uint32_t *hi, u
     size_t sidx = *start_idx + sizeof(preamble);
     // not 128 or 55..
     size_t fmt = period;
-    if (fix != -1) {
+    if (fix != -1 && period != 64 && period != 128) {
         fmt = 80;
     }
 
