@@ -1697,7 +1697,21 @@ static bool pcapng_write_frame(pcapng_buf_t *b, uint64_t ts, bool is_response, c
     return ok;
 }
 
-// ISO14443-A trace to pcapng, caller frees b->buf
+// pcapng uses LINKTYPE_ISO_14443, which Wireshark dissects as ISO 14443-A or -B.
+// These -t protocols ride on ISO 14443 A/B and share the 13.56 MHz trace timebase.
+static bool pcapng_iso14443_type(const char *type) {
+    static const char *const supported[] = {
+        "14a", "14b", "mf", "mfp", "des", "seos", "lto", "calypso", "cryptorf", "fmcos20",
+    };
+    for (size_t i = 0; i < ARRAYLEN(supported); i++) {
+        if (strcmp(type, supported[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ISO 14443 A/B trace to pcapng, caller frees b->buf
 static int trace_to_pcapng(const uint8_t *trace, uint32_t trace_len, pcapng_buf_t *b) {
     if (pcapng_write_header(b) == false) {
         return PM3_EMALLOC;
@@ -1751,10 +1765,11 @@ static int CmdTraceSave(const char *Cmd) {
                   "Use `-1` to save the client side trace buffer instead, ie a trace\n"
                   "loaded with `trace load` or downloaded by an earlier `trace list`\n"
                   "File extension is <.trace>, or <.pcapng> with `--pcapng`\n"
-                  "pcapng needs the trace protocol, only `-t 14a` is supported",
+                  "pcapng needs the trace protocol with `-t`, ISO 14443 A/B only",
                   "trace save -f mytracefile       -> download from device, w/o file extension\n"
                   "trace save -1 -f mytracefile    -> use trace buffer\n"
-                  "trace save -f mytracefile --pcapng -t 14a  -> save 14a trace for Wireshark"
+                  "trace save -f mytracefile --pcapng -t 14a  -> save a 14a trace for Wireshark\n"
+                  "trace save -f mytracefile --pcapng -t 14b  -> save a 14b trace for Wireshark"
                  );
 
     void *argtable[] = {
@@ -1762,7 +1777,7 @@ static int CmdTraceSave(const char *Cmd) {
         arg_lit0("1", "buffer", "use data from trace buffer"),
         arg_str1("f", "file", "<fn>", "Specify trace file to save"),
         arg_lit0(NULL, "pcapng", "save as pcapng for Wireshark"),
-        arg_str0("t", "type", "<str>", "trace protocol, required with --pcapng (14a)"),
+        arg_str0("t", "type", "<str>", "trace protocol, required with --pcapng (ISO 14443 A/B)"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -1779,9 +1794,11 @@ static int CmdTraceSave(const char *Cmd) {
     str_lower(type);
     CLIParserFree(ctx);
 
-    // the trace does not record its protocol
-    if (use_pcapng && strcmp(type, "14a") != 0) {
-        PrintAndLogEx(FAILED, "pcapng export needs `" _YELLOW_("-t 14a") "`, other protocols are not supported");
+    // the trace does not record its protocol, the user states it with -t.
+    // pcapng uses LINKTYPE_ISO_14443, so only ISO 14443 A/B protocols map cleanly.
+    if (use_pcapng && pcapng_iso14443_type(type) == false) {
+        PrintAndLogEx(FAILED, "pcapng export supports ISO 14443 A/B only, use `"
+                      _YELLOW_("-t 14a|14b|mf|mfp|des|seos|lto|calypso|cryptorf|fmcos20") "`");
         return PM3_EINVARG;
     }
 
