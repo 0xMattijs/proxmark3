@@ -1635,6 +1635,7 @@ static int CmdTraceLoad(const char *Cmd) {
 #define PCAPNG_LINKTYPE_ISO14443  264   // DLT_ISO_14443, https://www.kaiser.cx/pcap-iso14443.html
 #define PCAPNG_LINKTYPE_UPPER_PDU 252   // LINKTYPE_WIRESHARK_UPPER_PDU, carries the dissector name in-band
 #define PM3_ISO15693_DISSECTOR    "pm3_iso15693"  // Wireshark Lua dissector, tools/wireshark/iso15693.lua
+#define PM3_ICLASS_DISSECTOR      "pm3_iclass"    // Wireshark Lua dissector, tools/wireshark/iclass.lua
 #define PCAPNG_TSRESOL_NS         9     // if_tsresol, 10^-9 s
 
 typedef struct {
@@ -1774,13 +1775,16 @@ static bool pcapng_iso15693_type(const char *type) {
     return false;
 }
 
+// iCLASS / picopass, exported under LINKTYPE_WIRESHARK_UPPER_PDU for the shipped Lua dissector
+static bool pcapng_iclass_type(const char *type) {
+    return (strcmp(type, "iclass") == 0);
+}
+
 // trace to pcapng under the given link type, caller frees b->buf
-static int trace_to_pcapng(const uint8_t *trace, uint32_t trace_len, pcapng_buf_t *b, uint16_t linktype) {
+static int trace_to_pcapng(const uint8_t *trace, uint32_t trace_len, pcapng_buf_t *b, uint16_t linktype, const char *pdu_name) {
     if (pcapng_write_header(b, linktype) == false) {
         return PM3_EMALLOC;
     }
-    // LINKTYPE_WIRESHARK_UPPER_PDU carries the dissector name in each packet
-    const char *pdu_name = (linktype == PCAPNG_LINKTYPE_UPPER_PDU) ? PM3_ISO15693_DISSECTOR : NULL;
 
     uint64_t offset = 0;
     uint64_t prev_end = 0;
@@ -1830,13 +1834,14 @@ static int CmdTraceSave(const char *Cmd) {
                   "Use `-1` to save the client side trace buffer instead, ie a trace\n"
                   "loaded with `trace load` or downloaded by an earlier `trace list`\n"
                   "File extension is <.trace>, or <.pcapng> with `--pcapng`\n"
-                  "pcapng needs the trace protocol with `-t`, ISO 14443 A/B or ISO 15693\n"
-                  "(ISO 15693 needs the Wireshark Lua dissector in tools/wireshark/)",
+                  "pcapng needs the trace protocol with `-t`, ISO 14443 A/B, ISO 15693 or iCLASS\n"
+                  "(ISO 15693 and iCLASS need the Wireshark Lua dissectors in tools/wireshark/)",
                   "trace save -f mytracefile       -> download from device, w/o file extension\n"
                   "trace save -1 -f mytracefile    -> use trace buffer\n"
                   "trace save -f mytracefile --pcapng -t 14a  -> save a 14a trace for Wireshark\n"
                   "trace save -f mytracefile --pcapng -t 14b  -> save a 14b trace for Wireshark\n"
-                  "trace save -f mytracefile --pcapng -t 15   -> save an ISO 15693 trace for Wireshark"
+                  "trace save -f mytracefile --pcapng -t 15   -> save an ISO 15693 trace for Wireshark\n"
+                  "trace save -f mytracefile --pcapng -t iclass -> save an iCLASS trace for Wireshark"
                  );
 
     void *argtable[] = {
@@ -1844,7 +1849,7 @@ static int CmdTraceSave(const char *Cmd) {
         arg_lit0("1", "buffer", "use data from trace buffer"),
         arg_str1("f", "file", "<fn>", "Specify trace file to save"),
         arg_lit0(NULL, "pcapng", "save as pcapng for Wireshark"),
-        arg_str0("t", "type", "<str>", "trace protocol, required with --pcapng (ISO 14443 A/B, 15693)"),
+        arg_str0("t", "type", "<str>", "trace protocol, required with --pcapng (ISO 14443 A/B, 15693, iCLASS)"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -1865,14 +1870,19 @@ static int CmdTraceSave(const char *Cmd) {
     // ISO 14443 A/B -> LINKTYPE_ISO_14443 (Wireshark dissects natively);
     // ISO 15693 -> LINKTYPE_WIRESHARK_UPPER_PDU, naming the shipped Wireshark Lua dissector in-band.
     uint16_t pcapng_linktype = PCAPNG_LINKTYPE_ISO14443;
+    const char *pcapng_pdu_name = NULL;
     if (use_pcapng) {
         if (pcapng_iso14443_type(type)) {
             pcapng_linktype = PCAPNG_LINKTYPE_ISO14443;
         } else if (pcapng_iso15693_type(type)) {
             pcapng_linktype = PCAPNG_LINKTYPE_UPPER_PDU;
+            pcapng_pdu_name = PM3_ISO15693_DISSECTOR;
+        } else if (pcapng_iclass_type(type)) {
+            pcapng_linktype = PCAPNG_LINKTYPE_UPPER_PDU;
+            pcapng_pdu_name = PM3_ICLASS_DISSECTOR;
         } else {
-            PrintAndLogEx(FAILED, "pcapng export supports ISO 14443 A/B and ISO 15693, use `"
-                          _YELLOW_("-t 14a|14b|mf|mfp|des|seos|lto|calypso|cryptorf|fmcos20|15") "`");
+            PrintAndLogEx(FAILED, "pcapng export supports ISO 14443 A/B, ISO 15693 and iCLASS, use `"
+                          _YELLOW_("-t 14a|14b|mf|mfp|des|seos|lto|calypso|cryptorf|fmcos20|15|iclass") "`");
             return PM3_EINVARG;
         }
     }
@@ -1911,7 +1921,7 @@ static int CmdTraceSave(const char *Cmd) {
         }
 
         pcapng_buf_t pcap = {0};
-        res = trace_to_pcapng(trace, trace_len, &pcap, pcapng_linktype);
+        res = trace_to_pcapng(trace, trace_len, &pcap, pcapng_linktype, pcapng_pdu_name);
         if (res == PM3_SUCCESS) {
             res = saveFile(filename, ".pcapng", pcap.buf, pcap.len);
         } else {
