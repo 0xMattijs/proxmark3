@@ -29,7 +29,7 @@ module fpga_hf(
     input ncs,
     input [7:0] adc_d,
     //input cross_hi,
-    //input cross_lo,
+    input cross_lo,
     input mosi,
     input ssp_dout,
     input ce,  // 复位输入，常态高
@@ -47,6 +47,7 @@ module fpga_hf(
     //output pwr_oe3,
     output pwr_oe4,
     output dbg,
+    output pan_hf_en,
     output reg [11:0] pwm_duty = 12'h800
 );
 
@@ -58,6 +59,11 @@ wire cross_hi = 1'b0;
 
 wire [2:0] major_mode;
 assign major_mode = ce ? conf_word[8:6] : 3'b111;
+
+// Field-detect low-power idle: conf_word[0] set while in field-detect mode powers
+// the analog unit down (PAN_EN low) and freezes the detector.
+wire fd_sleep = (major_mode == `FPGA_MAJOR_MODE_HF_FIELD_DETECT) && conf_word[0];
+assign pan_hf_en = ~fd_sleep;
 
 //-----------------------------------------------------------------------------
 // The SPI receiver. This sets up the configuration word, which the rest of
@@ -124,6 +130,7 @@ wire mux3_pwr_lo, mux3_pwr_hi, mux3_pwr_oe1, mux3_pwr_oe2, mux3_pwr_oe3, mux3_pw
 wire mux4_ssp_din, mux4_ssp_frame, mux4_ssp_clk, mux4_adc_clk;
 wire mux4_pwr_lo, mux4_pwr_hi, mux4_pwr_oe1, mux4_pwr_oe2, mux4_pwr_oe3, mux4_pwr_oe4, mux4_debug;
 wire mux5_ssp_din, mux5_ssp_frame, mux5_ssp_clk;
+wire mux6_ssp_din, mux6_ssp_frame, mux6_ssp_clk, mux6_adc_clk;
 wire pwr_oe3;  // no pin on the PM5
 
 //   HF reader
@@ -238,6 +245,26 @@ hi_get_trace gt(
     .ssp_clk      (mux5_ssp_clk)
 );
 
+//   HF field detector (passive dual-band presence)
+hi_field_detect hfd(
+    .ck_1356meg  (ck_1356meg),
+    .adc_d       (adc_d),
+    .cross_lo    (cross_lo),
+    .threshold   ({2'b00, hf_edge_detect_threshold}),
+    .sleep       (fd_sleep),
+
+    .ssp_din     (mux6_ssp_din),
+    .ssp_frame   (mux6_ssp_frame),
+    .ssp_clk     (mux6_ssp_clk),
+    .adc_clk     (mux6_adc_clk),
+    .pwr_lo      (),
+    .pwr_hi      (),
+    .pwr_oe1     (),
+    .pwr_oe2     (),
+    .pwr_oe3     (),
+    .pwr_oe4     ()
+);
+
 // These assignments must agree with the defines in fpgaloader.h
 
 // Major modes High Frequency
@@ -259,7 +286,7 @@ mux8 mux_ssp_clk (
     .x3     (mux3_ssp_clk   ),
     .x4     (mux4_ssp_clk   ),
     .x5     (mux5_ssp_clk   ),
-    .x6     (1'b0           ),
+    .x6     (mux6_ssp_clk   ),
     .x7     (1'b0           )
 );
 
@@ -272,7 +299,7 @@ mux8 mux_ssp_din (
     .x3     (mux3_ssp_din   ),
     .x4     (mux4_ssp_din   ),
     .x5     (mux5_ssp_din   ),
-    .x6     (1'b0           ),
+    .x6     (mux6_ssp_din   ),
     .x7     (1'b0           )
 );
 
@@ -285,7 +312,7 @@ mux8 mux_ssp_frame (
     .x3     (mux3_ssp_frame ),
     .x4     (mux4_ssp_frame ),
     .x5     (mux5_ssp_frame ),
-    .x6     (1'b0           ),
+    .x6     (mux6_ssp_frame ),
     .x7     (1'b0           )
 );
 
@@ -376,7 +403,7 @@ mux8 mux_adc_clk (
     .x3     (mux3_adc_clk   ),
     .x4     (mux4_adc_clk   ),
     .x5     (1'b0           ),
-    .x6     (1'b0           ),
+    .x6     (mux6_adc_clk   ),
     .x7     (1'b0           )
 );
 

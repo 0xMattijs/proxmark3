@@ -26,6 +26,9 @@
 #include "fpga.h"
 #include "appmain.h"
 #include "cmd.h"
+#include "i2c_apis.h"
+#include "ant_apis.h"
+#include "pm5_power.h"
 
 #ifdef PM5
 // the AT32 TI-mode SPI resyncs on every 8-bit frame pulse, so read bytes
@@ -300,3 +303,102 @@ void HfPlotDownload(void) {
     reply_ng(CMD_FPGAMEM_DOWNLOAD, PM3_SUCCESS, (uint8_t *)&done, sizeof(done));
     LED_B_OFF();
 }
+
+#if defined(PM5)
+
+// Track HFLED/LFLED on the antenna controller without disturbing the LF
+// frequency/Q tuning bits in the same MAP register (read-modify-write).
+static void field_detect_set_leds(uint8_t lf, uint8_t hf) {
+    uint8_t map = 0;
+    if (I2C_BufferRead(&map, 1, PM5_ANT_REG_MAP, PM5_ANT_I2C_ADDR << 1) <= 0) {
+        return;
+    }
+    uint8_t next = map & ~(PM5_ANT_MAP_HF_LED | PM5_ANT_MAP_LF_LED);
+    if (hf) next |= PM5_ANT_MAP_HF_LED;
+    if (lf) next |= PM5_ANT_MAP_LF_LED;
+    if (next != map && I2C_BufferWrite(&next, 1, PM5_ANT_REG_MAP, PM5_ANT_I2C_ADDR << 1)) {
+        ant_map_sync(next);
+    }
+}
+
+// Read one measurement window of the field-detect status stream.  The poll loop
+// stays tight (time checked every 2000 iterations) so the ~1.7 MHz SSP stream is
+// not lost to SSC overflow.
+static void field_detect_window(uint16_t duration_ms, uint8_t *lf_out, uint8_t *hf_out) {
+    uint8_t lf = 0, hf = 0;
+    uint32_t start = GetTickCount();
+    uint16_t interval = 0;
+    bool done = false;
+    while (done == false) {
+        WDT_HIT();
+        if (FPGA_SSC_RX_Ready()) {
+            uint8_t b = (uint8_t)FPGA_SSC_RX_Value();
+            lf |= (b & 0x01);
+            hf |= ((b >> 1) & 0x01);
+        }
+        if (++interval >= 2000) {
+            interval = 0;
+            if (GetTickCountDelta(start) >= duration_ms) {
+                done = true;
+            }
+        }
+    }
+    *lf_out = lf;
+    *hf_out = hf;
+}
+
+// Passive dual-band field detector: arm HF major mode 6 and read the status byte
+// it streams over SSP.  bit0 = LF reader field, bit1 = HF reader field.  In
+// continuous mode the antenna HFLED/LFLED track the fields live until the button
+// is pressed.
+int HfFieldDetect(uint8_t threshold, uint16_t duration_ms, bool continuous, uint16_t gap_ms, uint8_t *lf_present, uint8_t *hf_present) {
+
+    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    SetAdcMuxFor(ADC_MUXSEL_HIPKD);
+
+    // the detector reuses the HF sniffer's 8-bit SSP framing
+    FpgaSetupSsc(FPGA_MAJOR_MODE_HF_SNIFF);
+    FpgaUpdateFrameMode(8, false, false);
+
+    FpgaSendCommand(FPGA_CMD_SET_EDGE_DETECT_THRESHOLD, threshold);
+    FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_FIELD_DETECT);
+    SpinDelay(10);
+
+    uint8_t lf = 0, hf = 0;
+
+    if (continuous) {
+        StartTicks();
+        I2C_init(true);
+        while (BUTTON_PRESS() == false) {
+            field_detect_window(duration_ms, &lf, &hf);
+            field_detect_set_leds(lf, hf);
+
+            if (gap_ms > 0) {
+                // Low-power duty cycle: power the analog unit down via PAN_EN
+                // (conf_word[0] in field-detect mode) and halt the core with the
+                // power-save WFI until the gap elapses, then re-arm and settle.
+                FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_FIELD_DETECT | 1);
+                uint32_t gap_start = GetTickCount();
+                while (BUTTON_PRESS() == false && GetTickCountDelta(gap_start) < gap_ms) {
+                    pm5_power_idle();
+                }
+                FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_FIELD_DETECT);
+                SpinDelay(10);  // let the analog unit settle after power-up
+                // Discard one window so a power-up envelope transient is not OR'd
+                // into the next real sample as a false HF present.
+                uint8_t junk_lf, junk_hf;
+                field_detect_window(20, &junk_lf, &junk_hf);
+            }
+        }
+        field_detect_set_leds(0, 0);   // clear the LEDs on exit
+    } else {
+        field_detect_window(duration_ms, &lf, &hf);
+    }
+
+    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+
+    *lf_present = lf;
+    *hf_present = hf;
+    return PM3_SUCCESS;
+}
+#endif

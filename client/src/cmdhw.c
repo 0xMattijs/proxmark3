@@ -1807,6 +1807,86 @@ int set_fpga_mode(uint8_t mode) {
     return resp.status;
 }
 
+static int CmdFieldDetect(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hw fielddetect",
+                  "Passively detect whether an external HF (13.56 MHz) and/or LF (125 kHz) reader\n"
+                  "field is present near the antenna. PM5 only; needs an FPGA image built with the\n"
+                  "field detector. The device transmits nothing while sensing.",
+                  "hw fielddetect\n"
+                  "hw fielddetect --thr 20 --ms 300\n"
+                  "hw fielddetect -@               -> continuous live probe, drives the antenna LEDs\n"
+                  "hw fielddetect -@ --gap 250     -> low-power duty cycle: sense, sleep 250 ms, repeat\n");
+
+    void *argtable[] = {
+        arg_param_begin,
+        arg_int0(NULL, "thr", "<dec>", "HF envelope threshold, 0-63 (default 16)"),
+        arg_int0(NULL, "ms", "<dec>", "sensing window in milliseconds, 1-10000 (default 200)"),
+        arg_lit0("@", "continuous", "run until the Proxmark button is pressed; drive the antenna HF/LF LEDs"),
+        arg_int0(NULL, "gap", "<dec>", "low-power idle gap between samples in ms, 0-10000 (default 0; needs -@)"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+    int thr = arg_get_int_def(ctx, 1, 16);
+    int ms = arg_get_int_def(ctx, 2, 200);
+    bool continuous = arg_get_lit(ctx, 3);
+    int gap = arg_get_int_def(ctx, 4, 0);
+    CLIParserFree(ctx);
+
+    if (thr < 0 || thr > 63) {
+        PrintAndLogEx(WARNING, "threshold must be between 0 and 63");
+        return PM3_EINVARG;
+    }
+    if (ms < 1 || ms > 10000) {
+        PrintAndLogEx(WARNING, "window must be between 1 and 10000 ms");
+        return PM3_EINVARG;
+    }
+    if (gap < 0 || gap > 10000) {
+        PrintAndLogEx(WARNING, "gap must be between 0 and 10000 ms");
+        return PM3_EINVARG;
+    }
+    if (gap > 0 && continuous == false) {
+        PrintAndLogEx(WARNING, "--gap only applies to the continuous probe; add -@");
+        return PM3_EINVARG;
+    }
+
+    uint8_t payload[6] = {
+        (uint8_t)thr,
+        (uint8_t)(ms & 0xff), (uint8_t)((ms >> 8) & 0xff),
+        continuous ? 1 : 0,
+        (uint8_t)(gap & 0xff), (uint8_t)((gap >> 8) & 0xff)
+    };
+
+    clearCommandBuffer();
+    SendCommandNG(CMD_HF_FIELD_DETECT, payload, sizeof(payload));
+
+    if (continuous) {
+        if (gap > 0) {
+            PrintAndLogEx(INFO, "Low-power field detect - sampling, then idling %d ms between samples.", gap);
+        } else {
+            PrintAndLogEx(INFO, "Live field detect - the antenna HF/LF LEDs track nearby reader fields.");
+        }
+        PrintAndLogEx(INFO, "Tap the " _YELLOW_("Proxmark button") " to stop.");
+    }
+
+    PacketResponseNG resp;
+    uint32_t timeout = continuous ? 300000 : (uint32_t)(ms + 2000);
+    if (WaitForResponseTimeout(CMD_HF_FIELD_DETECT, &resp, timeout) == false) {
+        PrintAndLogEx(WARNING, "field detect command timeout");
+        return PM3_ETIMEOUT;
+    }
+    if (resp.status != PM3_SUCCESS || resp.length < 2) {
+        PrintAndLogEx(WARNING, "field detect failed - is this a PM5 running the field-detect FPGA image?");
+        return resp.status;
+    }
+
+    bool lf = resp.data.asBytes[0];
+    bool hf = resp.data.asBytes[1];
+    PrintAndLogEx(INFO, "HF (13.56 MHz) reader field: %s", hf ? _GREEN_("present") : _RED_("absent"));
+    PrintAndLogEx(INFO, "LF (125 kHz)  reader field: %s", lf ? _GREEN_("present") : _RED_("absent"));
+    return PM3_SUCCESS;
+}
+
 static command_t CommandTable[] = {
     {"help", CmdHelp, AlwaysAvailable, "This help"},
     {"-------------", CmdHelp, AlwaysAvailable, "----------------------- " _CYAN_("Operation") " -----------------------"},
@@ -1832,6 +1912,7 @@ static command_t CommandTable[] = {
     {"standalone", CmdStandalone, IfPm3Present, "Start installed standalone mode on device"},
     {"tia", CmdTia, IfPm3Present, "Trigger a Timing Interval Acquisition to re-adjust the RealTimeCounter divider"},
     {"tune", CmdTune, IfPm3Lf, "Measure tuning of device antenna"},
+    {"fielddetect", CmdFieldDetect, IfPm3Present, "Detect nearby HF/LF reader fields (PM5)"},
     {"decay", CmdDecay, IfPm3Present, "Measure HF antenna decay after field-off"},
     {NULL, NULL, NULL, NULL}
 };

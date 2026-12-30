@@ -2156,6 +2156,7 @@ typedef struct {
 #define CMD_HF_PLOT 0x0801
 
 // Fpga plot download
+#define CMD_HF_FIELD_DETECT 0x0804
 #define CMD_FPGAMEM_DOWNLOAD 0x0802
 #define CMD_FPGAMEM_DOWNLOADED 0x0803
 

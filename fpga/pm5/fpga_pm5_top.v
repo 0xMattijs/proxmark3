@@ -114,7 +114,7 @@ module fpga_top (
     end
     assign pwr_pwm = pwr_pwm_r;
 
-    assign pan_en = 1'b1;
+    assign pan_en = module_sel ? pan_hf_en : 1'b1;  // HF field-detect sleep powers the analog unit down
     assign pdp_en = 1'b1;
 
     assign pwr_hi = 1'bZ;  // PWRHI is replaced by the external gate; the two are wired in parallel, so float it
@@ -125,6 +125,7 @@ module fpga_top (
     wire pwr_lo_lf, pwr_oe1_lf, pwr_oe2_lf, pwr_oe4_lf, dbg_lf;
     wire ssp_din_hf, ssp_frame_hf, ssp_clk_hf, adc_clk_hf, miso_hf;
     wire pwr_lo_hf, pwr_oe1_hf, pwr_oe2_hf, pwr_oe4_hf, dbg_hf;
+    wire pan_hf_en;
 
     fpga_lf uut_lf (
         .pck0(pck0),
@@ -159,6 +160,7 @@ module fpga_top (
         .ncs(spi_ncs),
 
         .adc_d(adc_d[9:2]),
+        .cross_lo(cross_lo),
         .mosi(spi_mosi),
         .ssp_dout(ssp_dout),
         .ce(ce_hf),
@@ -174,6 +176,7 @@ module fpga_top (
         .pwr_oe2(pwr_oe2_hf),
         .pwr_oe4(pwr_oe4_hf),
         .dbg(dbg_hf),
+        .pan_hf_en(pan_hf_en),
 
         .pwm_duty(pwm_duty_hf)
     );

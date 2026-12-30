@@ -98,6 +98,7 @@
 #define FPGA_MAJOR_MODE_HF_SNIFF                    (3<<6)
 #define FPGA_MAJOR_MODE_HF_ISO18092                 (4<<6)
 #define FPGA_MAJOR_MODE_HF_GET_TRACE                (5<<6)
+#define FPGA_MAJOR_MODE_HF_FIELD_DETECT             (6<<6)
 #define FPGA_MAJOR_MODE_OFF                         (7<<6)
 
 // Options for LF_READER
