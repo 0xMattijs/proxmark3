@@ -3543,15 +3543,16 @@ static void PacketReceived(PacketCommandNG *packet) {
 
 #ifdef PM5
         case CMD_HF_FIELD_DETECT: {
-            if (packet->length != 4) {
+            if (packet->length != 6) {
                 reply_ng(CMD_HF_FIELD_DETECT, PM3_EINVARG, NULL, 0);
                 break;
             }
             uint8_t thr = packet->data.asBytes[0];
             uint16_t ms = packet->data.asBytes[1] | (packet->data.asBytes[2] << 8);
             bool continuous = (packet->data.asBytes[3] != 0);
+            uint16_t gap_ms = packet->data.asBytes[4] | (packet->data.asBytes[5] << 8);
             uint8_t lf = 0, hf = 0;
-            int res = HfFieldDetect(thr, ms, continuous, &lf, &hf);
+            int res = HfFieldDetect(thr, ms, continuous, gap_ms, &lf, &hf);
             uint8_t retval[2] = { lf, hf };
             reply_ng(CMD_HF_FIELD_DETECT, res, retval, sizeof(retval));
             break;

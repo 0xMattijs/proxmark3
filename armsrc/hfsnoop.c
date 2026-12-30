@@ -28,6 +28,7 @@
 #include "cmd.h"
 #include "i2c_apis.h"
 #include "ant_apis.h"
+#include "pm5_power.h"
 
 #ifdef PM5
 // the AT32 TI-mode SPI resyncs on every 8-bit frame pulse, so read bytes
@@ -350,7 +351,7 @@ static void field_detect_window(uint16_t duration_ms, uint8_t *lf_out, uint8_t *
 // it streams over SSP.  bit0 = LF reader field, bit1 = HF reader field.  In
 // continuous mode the antenna HFLED/LFLED track the fields live until the button
 // is pressed.
-int HfFieldDetect(uint8_t threshold, uint16_t duration_ms, bool continuous, uint8_t *lf_present, uint8_t *hf_present) {
+int HfFieldDetect(uint8_t threshold, uint16_t duration_ms, bool continuous, uint16_t gap_ms, uint8_t *lf_present, uint8_t *hf_present) {
 
     FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
     SetAdcMuxFor(ADC_MUXSEL_HIPKD);
@@ -371,6 +372,23 @@ int HfFieldDetect(uint8_t threshold, uint16_t duration_ms, bool continuous, uint
         while (BUTTON_PRESS() == false) {
             field_detect_window(duration_ms, &lf, &hf);
             field_detect_set_leds(lf, hf);
+
+            if (gap_ms > 0) {
+                // Low-power duty cycle: power the analog unit down via PAN_EN
+                // (conf_word[0] in field-detect mode) and halt the core with the
+                // power-save WFI until the gap elapses, then re-arm and settle.
+                FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_FIELD_DETECT | 1);
+                uint32_t gap_start = GetTickCount();
+                while (BUTTON_PRESS() == false && GetTickCountDelta(gap_start) < gap_ms) {
+                    pm5_power_idle();
+                }
+                FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_FIELD_DETECT);
+                SpinDelay(10);  // let the analog unit settle after power-up
+                // Discard one window so a power-up envelope transient is not OR'd
+                // into the next real sample as a false HF present.
+                uint8_t junk_lf, junk_hf;
+                field_detect_window(20, &junk_lf, &junk_hf);
+            }
         }
         field_detect_set_leds(0, 0);   // clear the LEDs on exit
     } else {

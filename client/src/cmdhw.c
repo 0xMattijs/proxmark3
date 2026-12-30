@@ -1815,19 +1815,22 @@ static int CmdFieldDetect(const char *Cmd) {
                   "field detector. The device transmits nothing while sensing.",
                   "hw fielddetect\n"
                   "hw fielddetect --thr 20 --ms 300\n"
-                  "hw fielddetect -@               -> continuous live probe, drives the antenna LEDs\n");
+                  "hw fielddetect -@               -> continuous live probe, drives the antenna LEDs\n"
+                  "hw fielddetect -@ --gap 250     -> low-power duty cycle: sense, sleep 250 ms, repeat\n");
 
     void *argtable[] = {
         arg_param_begin,
         arg_int0(NULL, "thr", "<dec>", "HF envelope threshold, 0-63 (default 16)"),
         arg_int0(NULL, "ms", "<dec>", "sensing window in milliseconds, 1-10000 (default 200)"),
         arg_lit0("@", "continuous", "run until the Proxmark button is pressed; drive the antenna HF/LF LEDs"),
+        arg_int0(NULL, "gap", "<dec>", "low-power idle gap between samples in ms, 0-10000 (default 0; needs -@)"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
     int thr = arg_get_int_def(ctx, 1, 16);
     int ms = arg_get_int_def(ctx, 2, 200);
     bool continuous = arg_get_lit(ctx, 3);
+    int gap = arg_get_int_def(ctx, 4, 0);
     CLIParserFree(ctx);
 
     if (thr < 0 || thr > 63) {
@@ -1838,14 +1841,31 @@ static int CmdFieldDetect(const char *Cmd) {
         PrintAndLogEx(WARNING, "window must be between 1 and 10000 ms");
         return PM3_EINVARG;
     }
+    if (gap < 0 || gap > 10000) {
+        PrintAndLogEx(WARNING, "gap must be between 0 and 10000 ms");
+        return PM3_EINVARG;
+    }
+    if (gap > 0 && continuous == false) {
+        PrintAndLogEx(WARNING, "--gap only applies to the continuous probe; add -@");
+        return PM3_EINVARG;
+    }
 
-    uint8_t payload[4] = { (uint8_t)thr, (uint8_t)(ms & 0xff), (uint8_t)((ms >> 8) & 0xff), continuous ? 1 : 0 };
+    uint8_t payload[6] = {
+        (uint8_t)thr,
+        (uint8_t)(ms & 0xff), (uint8_t)((ms >> 8) & 0xff),
+        continuous ? 1 : 0,
+        (uint8_t)(gap & 0xff), (uint8_t)((gap >> 8) & 0xff)
+    };
 
     clearCommandBuffer();
     SendCommandNG(CMD_HF_FIELD_DETECT, payload, sizeof(payload));
 
     if (continuous) {
-        PrintAndLogEx(INFO, "Live field detect - the antenna HF/LF LEDs track nearby reader fields.");
+        if (gap > 0) {
+            PrintAndLogEx(INFO, "Low-power field detect - sampling, then idling %d ms between samples.", gap);
+        } else {
+            PrintAndLogEx(INFO, "Live field detect - the antenna HF/LF LEDs track nearby reader fields.");
+        }
         PrintAndLogEx(INFO, "Tap the " _YELLOW_("Proxmark button") " to stop.");
     }
 

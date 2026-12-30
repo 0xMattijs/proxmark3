@@ -47,6 +47,7 @@ module fpga_hf(
     //output pwr_oe3,
     output pwr_oe4,
     output dbg,
+    output pan_hf_en,
     output reg [11:0] pwm_duty = 12'h800
 );
 
@@ -58,6 +59,11 @@ wire cross_hi = 1'b0;
 
 wire [2:0] major_mode;
 assign major_mode = ce ? conf_word[8:6] : 3'b111;
+
+// Field-detect low-power idle: conf_word[0] set while in field-detect mode powers
+// the analog unit down (PAN_EN low) and freezes the detector.
+wire fd_sleep = (major_mode == `FPGA_MAJOR_MODE_HF_FIELD_DETECT) && conf_word[0];
+assign pan_hf_en = ~fd_sleep;
 
 //-----------------------------------------------------------------------------
 // The SPI receiver. This sets up the configuration word, which the rest of
@@ -245,6 +251,7 @@ hi_field_detect hfd(
     .adc_d       (adc_d),
     .cross_lo    (cross_lo),
     .threshold   ({2'b00, hf_edge_detect_threshold}),
+    .sleep       (fd_sleep),
 
     .ssp_din     (mux6_ssp_din),
     .ssp_frame   (mux6_ssp_frame),

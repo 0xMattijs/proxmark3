@@ -26,6 +26,7 @@ module hi_field_detect(
     input [7:0] adc_d,
     input cross_lo,
     input [7:0] threshold,
+    input sleep,
 
     output ssp_din,
     output reg ssp_frame,
@@ -47,7 +48,7 @@ assign pwr_oe2 = 1'b0;
 assign pwr_oe3 = 1'b0;
 assign pwr_oe4 = 1'b0;
 
-assign adc_clk = ck_1356meg;
+assign adc_clk = sleep ? 1'b0 : ck_1356meg;  // gate the ADC clock while asleep
 
 // ~8192 carrier cycles per measurement window (~600 us).
 reg [12:0] win = 13'd0;
@@ -66,21 +67,34 @@ reg [9:0]  lf_edges = 10'd0;
 reg        lf_present = 1'b0;
 
 always @(posedge ck_1356meg) begin
-    win <= win + 1'b1;
-
-    if (adc_d < hf_min) hf_min <= adc_d;
-    if (adc_d > hf_max) hf_max <= adc_d;
-
-    cross_lo_1 <= cross_lo;
-    cross_lo_2 <= cross_lo_1;
-    if (cross_lo_1 ^ cross_lo_2) lf_edges <= lf_edges + 1'b1;
-
-    if (win_done) begin
-        hf_present <= ((hf_max - hf_min) > threshold);
-        lf_present <= (lf_edges > 10'd8);
+    if (sleep) begin
+        // Analog unit powered down (PAN_EN low); hold the detector in reset so it
+        // wakes on a clean window and never latches a power-up envelope transient.
+        win <= 13'd0;
         hf_min <= 8'hff;
         hf_max <= 8'h00;
         lf_edges <= 10'd0;
+        hf_present <= 1'b0;
+        lf_present <= 1'b0;
+        cross_lo_1 <= cross_lo;
+        cross_lo_2 <= cross_lo_1;
+    end else begin
+        win <= win + 1'b1;
+
+        if (adc_d < hf_min) hf_min <= adc_d;
+        if (adc_d > hf_max) hf_max <= adc_d;
+
+        cross_lo_1 <= cross_lo;
+        cross_lo_2 <= cross_lo_1;
+        if (cross_lo_1 ^ cross_lo_2) lf_edges <= lf_edges + 1'b1;
+
+        if (win_done) begin
+            hf_present <= ((hf_max - hf_min) > threshold);
+            lf_present <= (lf_edges > 10'd8);
+            hf_min <= 8'hff;
+            hf_max <= 8'h00;
+            lf_edges <= 10'd0;
+        end
     end
 end
 
