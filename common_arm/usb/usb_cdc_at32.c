@@ -35,6 +35,16 @@ static usbd_desc_t *get_device_descriptor(void) {
         .length = sizeof(devDescriptor),
         .descriptor = (uint8_t *) devDescriptor
     };
+#ifdef USB_CCID_IDENTITY
+    static usbd_desc_t ccid_device_descriptor = {
+        .length = sizeof(devDescriptor),
+        .descriptor = NULL
+    };
+    if (usb_desc_is_ccid()) {
+        ccid_device_descriptor.descriptor = (uint8_t *) usb_desc_ccid_device();
+        return &ccid_device_descriptor;
+    }
+#endif
     return &device_descriptor;
 }
 
@@ -56,6 +66,16 @@ static usbd_desc_t *get_device_configuration(void) {
         .length = sizeof(cfgDescriptor),
         .descriptor = (uint8_t *) cfgDescriptor
     };
+#ifdef USB_CCID_IDENTITY
+    static usbd_desc_t ccid_config_descriptor = {
+        .length = USB_CCID_CFG_DESC_LEN,
+        .descriptor = NULL
+    };
+    if (usb_desc_is_ccid()) {
+        ccid_config_descriptor.descriptor = (uint8_t *) usb_desc_ccid_config();
+        return &ccid_config_descriptor;
+    }
+#endif
     return &config_descriptor;
 }
 
@@ -88,6 +108,13 @@ static usbd_desc_t *get_device_lang_id(void) {
 static usbd_desc_t *get_device_manufacturer_string(void) {
     vp_desc.length = StrManufacturer[0];
     vp_desc.descriptor = (uint8_t *) StrManufacturer;
+#ifdef USB_CCID_IDENTITY
+    if (usb_desc_is_ccid()) {
+        const char *s = usb_desc_ccid_string(USB_MFC_STRING);
+        vp_desc.length = s[0];
+        vp_desc.descriptor = (uint8_t *) s;
+    }
+#endif
     return &vp_desc;
 }
 
@@ -98,6 +125,13 @@ static usbd_desc_t *get_device_manufacturer_string(void) {
 static usbd_desc_t *get_device_product_string(void) {
     vp_desc.length = StrProduct[0];
     vp_desc.descriptor = (uint8_t *) StrProduct;
+#ifdef USB_CCID_IDENTITY
+    if (usb_desc_is_ccid()) {
+        const char *s = usb_desc_ccid_string(USB_PRODUCT_STRING);
+        vp_desc.length = s[0];
+        vp_desc.descriptor = (uint8_t *) s;
+    }
+#endif
     return &vp_desc;
 }
 
@@ -367,7 +401,7 @@ static const usb_read_ng_config_t g_usb_read_ng_config = {
     .clear_ready = usb_read_ng_clear,
     .buffer = usb_read_ng_buffer,
     .buffer_size = sizeof(usb_read_ng_buffer),
-    .timeout = 0x1FFF
+    .idle_timeout_ms = 30
 };
 #endif
 
@@ -464,6 +498,10 @@ bool usb_poll_validate_length(void) {
     return false;
 }
 
+// A command can span several USB frames, so the read ends on idle time, not on a loop count
+#define USB_READ_IDLE_TIMEOUT_US 10000
+#define USB_READ_IDLE_STEP_US    10
+
 /**
  * Read available data from Endpoint 1 OUT (host to device, blocking read.)
  * @param data the data buffer read into.
@@ -474,7 +512,7 @@ uint32_t usb_read(uint8_t *data, size_t len) {
     if (len == 0) return 0; // invalid length
 
     uint16_t nbBytesRcv = 0;
-    uint16_t time_out = 0;
+    uint16_t idle_us = 0;
     uint16_t packetSize = 0;
 
     while (len) {
@@ -494,12 +532,15 @@ uint32_t usb_read(uint8_t *data, size_t len) {
         if (packetSize != 0) {
             len -= packetSize;
             nbBytesRcv += packetSize;
+            idle_us = 0;
+            continue;
         }
 
-        // simple timeout.
-        if (time_out++ == 0x1FFF) {
+        if (idle_us >= USB_READ_IDLE_TIMEOUT_US) {
             break;
         }
+        SpinDelayUs(USB_READ_IDLE_STEP_US);
+        idle_us += USB_READ_IDLE_STEP_US;
     }
 
     return nbBytesRcv;
@@ -722,6 +763,41 @@ int async_usb_write_stop(void) {
 
     return PM3_SUCCESS;
 }
+
+#ifndef AS_BOOTROM
+void usb_reenumerate(void) {
+    // drop the pull-up while the core still has its clock
+    usbd_disconnect(udev);
+    // long enough for the host to see the device leave
+    SpinDelay(400);
+    usb_disable();
+    usb_enable();
+}
+
+int usb_write_int(const uint8_t *data, size_t len) {
+    // usbd_ept_send() keeps the pointer until the host collects the packet
+    static uint8_t int_buf[USBD_CDC_CMD_MAXPACKET_SIZE];
+
+    if ((len == 0) || (len > sizeof(int_buf))) {
+        return PM3_EINVARG;
+    }
+
+    if (usb_check() == false) {
+        return PM3_EIO;
+    }
+
+    otg_eptin_type *ept_in = USB_INEPT(udev->usb_reg, (USBD_CDC_INT_EPT & 0x7F));
+    if (is_write_completed(ept_in) == false) {
+        return PM3_EIO;
+    }
+
+    for (size_t i = 0; i < len; i++) {
+        int_buf[i] = data[i];
+    }
+    usbd_ept_send(udev, USBD_CDC_INT_EPT, int_buf, len);
+    return PM3_SUCCESS;
+}
+#endif
 
 /**
  * Get endpoint buffer size.

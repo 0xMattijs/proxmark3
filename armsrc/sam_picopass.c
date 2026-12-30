@@ -288,12 +288,12 @@ static int sam_send_request_emulated(const uint8_t *const request, const uint8_t
     uint8_t *kc = emulator + (8 * 4);
 
     if (g_dbglevel >= DBG_DEBUG) {
-        Dbprintf("Emulate: epurse (blk2): %02x%02x%02x%02x%02x%02x%02x%02x",
+        Dbprintf("Emulate: epurse ( blk2 ): %02x%02x%02x%02x%02x%02x%02x%02x",
                  epurse[0], epurse[1], epurse[2], epurse[3],
                  epurse[4], epurse[5], epurse[6], epurse[7]);
-        Dbprintf("Emulate: KD    (blk3): %02x%02x%02x%02x%02x%02x%02x%02x",
+        Dbprintf("Emulate: KD    ( blk3 ): %02x%02x%02x%02x%02x%02x%02x%02x",
                  kd[0], kd[1], kd[2], kd[3], kd[4], kd[5], kd[6], kd[7]);
-        Dbprintf("Emulate: KC    (blk4): %02x%02x%02x%02x%02x%02x%02x%02x",
+        Dbprintf("Emulate: KC    ( blk4 ): %02x%02x%02x%02x%02x%02x%02x%02x",
                  kc[0], kc[1], kc[2], kc[3], kc[4], kc[5], kc[6], kc[7]);
     }
 
@@ -407,7 +407,7 @@ static int sam_send_request_emulated(const uint8_t *const request, const uint8_t
                             Dbprintf("Emulate: KD reader verify: calc=%02x%02x%02x%02x sam=%02x%02x%02x%02x %s",
                                      mac_r_verify[0], mac_r_verify[1], mac_r_verify[2], mac_r_verify[3],
                                      nfc_tx_buf[5], nfc_tx_buf[6], nfc_tx_buf[7], nfc_tx_buf[8],
-                                     (memcmp(mac_r_verify, nfc_tx_buf + 5, 4) == 0) ? "(KD OK)" : "(KD MISMATCH)");
+                                     (memcmp(mac_r_verify, nfc_tx_buf + 5, 4) == 0) ? "( KD OK )" : "( KD MISMATCH )");
                         }
                         opt_doTagMAC_2(*cipher_state, nfc_tx_buf + 1, mac, diversified_key);
                         if (g_dbglevel >= DBG_DEBUG) {
@@ -628,14 +628,14 @@ out:
  */
 int sam_picopass_get_pacs(PacketCommandNG *c) {
     const uint8_t flags = c->data.asBytes[0];
-    const bool disconnectAfter = !!(flags & BITMASK(0));
-    const bool skipDetect = !!(flags & BITMASK(1));
-    const bool breakOnNrMac = !!(flags & BITMASK(2));
-    const bool preventEpurseUpdate = !!(flags & BITMASK(3));
-    const bool shallow_mod = !!(flags & BITMASK(4));
-    const bool info = !!(flags & BITMASK(5));
-    const bool emulate_from_file = !!(flags & BITMASK(6));
-    const bool ext_reply = !!(flags & BITMASK(7));
+    const bool disconnectAfter = !!(flags & SAM_PICOPASS_DISCONNECT);
+    const bool skipDetect = !!(flags & SAM_PICOPASS_SKIP_DETECT);
+    const bool breakOnNrMac = !!(flags & SAM_PICOPASS_BREAK_NRMAC);
+    const bool preventEpurseUpdate = !!(flags & SAM_PICOPASS_PREVENT_EPURSE);
+    const bool shallow_mod = !!(flags & SAM_PICOPASS_SHALLOW_MOD);
+    const bool info = !!(flags & SAM_PICOPASS_INFO);
+    const bool emulate_from_file = !!(flags & SAM_PICOPASS_FROM_EMUL);
+    const bool ext_reply = !!(flags & SAM_PICOPASS_EXT_REPLY);
 
     uint8_t *cmd = c->data.asBytes + 1;
     uint16_t cmd_len = c->length - 1;

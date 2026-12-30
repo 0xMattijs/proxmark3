@@ -22,6 +22,8 @@
 #include "cmdparser.h"
 #include "cmdhf14a.h"
 #include "cmdhf14b.h"
+#include "cmdhf15.h"
+#include "cmdhffelica.h"
 #include "cmdhfmf.h"
 #include "cmdhfmfp.h"
 #include "cmdhfmfu.h"
@@ -72,7 +74,7 @@ static int CmdNfcDecode(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "nfc decode",
-                  "Decode and print NFC Data Exchange Format (NDEF)\n"
+                  "Decode and print NFC Data Exchange Format ( NDEF )\n"
                   "You must provide either data in hex or a filename, but not both",
                   "nfc decode -d 9101085402656e48656c6c6f5101085402656e576f726c64\n"
                   "nfc decode -d 0103d020240203e02c040300fe\n"
@@ -124,16 +126,11 @@ static int CmdNfcDecode(const char *Cmd) {
                 && bytes_read != MIFARE_1K_EV1_MAX_BYTES
                 && bytes_read != MIFARE_MINI_MAX_BYTES) {
 
-            uint8_t **pd = &tmp;
-            mfu_df_e df = detect_mfu_dump_format(pd, verbose);
-            if (df == MFU_DF_OLDBIN) {
-                tmp += OLD_MFU_DUMP_PREFIX_LENGTH + (4 * 4);
-                bytes_read -= OLD_MFU_DUMP_PREFIX_LENGTH + (4 * 4);
-            } else if (df == MFU_DF_NEWBIN) {
-                tmp += MFU_DUMP_PREFIX_LENGTH + (4 * 4);
+            // convert plain or old mfu format to new format
+            if (convert_mfu_dump_format(&dump, &bytes_read, verbose) == PM3_SUCCESS) {
+                tmp = dump + MFU_DUMP_PREFIX_LENGTH + (4 * 4);
                 bytes_read -= MFU_DUMP_PREFIX_LENGTH + (4 * 4);
             }
-            pd = NULL;
 
         } else  {
 
@@ -186,7 +183,7 @@ static int CmdNfcEncode(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "nfc encode",
-                  "Encode NFC Data Exchange Format (NDEF) records.\n"
+                  "Encode NFC Data Exchange Format ( NDEF ) records.\n"
                   "Combine several options to build a multi record message,\n"
                   "records are added in the order listed below.\n"
                   "\n"
@@ -206,7 +203,7 @@ static int CmdNfcEncode(const char *Cmd) {
         arg_param_begin,
         arg_str0(NULL, "uri",  "<str>", "URI record. URL, tel:, mailto:, ..."),
         arg_str0(NULL, "text", "<str>", "Text record"),
-        arg_str0(NULL, "lang", "<str>", "language code for the text record (default: en)"),
+        arg_str0(NULL, "lang", "<str>", "language code for the text record ( default: en )"),
         arg_str0(NULL, "aar",  "<str>", "Android Application Record, ie an app package name"),
         arg_lit0(NULL, "tlv",  "wrap message in a NFC Forum Type 2 tag TLV container"),
         arg_str0("f",  "file", "<fn>", "save raw bytes to file"),
@@ -365,9 +362,8 @@ static int CmdNFCType2Help(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
-/*
 static int CmdNFCType3Read(const char *Cmd) {
-    return CmdHFFelicaXXX(Cmd);
+    return CmdHFFelicaNdefRead(Cmd);
 }
 
 static int CmdNFCType3Help(const char *Cmd);
@@ -393,7 +389,6 @@ static int CmdNFCType3Help(const char *Cmd) {
     CmdsHelp(CommandNFCType3Table);
     return PM3_SUCCESS;
 }
-*/
 
 static int CmdNFCType4ARead(const char *Cmd) {
     return CmdHF14ANdefRead(Cmd);
@@ -467,9 +462,8 @@ static int CmdNFCType4BHelp(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
-/*
 static int CmdNFCType5Read(const char *Cmd) {
-    return CmdHF15XXX(Cmd);
+    return CmdHF15NdefRead(Cmd);
 }
 
 static int CmdNFCType5Help(const char *Cmd);
@@ -495,7 +489,6 @@ static int CmdNFCType5Help(const char *Cmd) {
     CmdsHelp(CommandNFCType5Table);
     return PM3_SUCCESS;
 }
-*/
 
 static int CmdNFCMFCRead(const char *Cmd) {
     return CmdHFMFNDEFRead(Cmd);
@@ -577,10 +570,10 @@ static command_t CommandTable[] = {
     {"--------",    CmdHelp,          AlwaysAvailable, "--------------------- " _CYAN_("NFC Tags") " --------------------"},
     {"type1",       CmdNFCType1,      AlwaysAvailable, "{ NFC Forum Tag Type 1...             }"},
     {"type2",       CmdNFCType2,      AlwaysAvailable, "{ NFC Forum Tag Type 2...             }"},
-//    {"type3",       CmdNFCType3,      AlwaysAvailable, "{ NFC Forum Tag Type 3...             }"},
+    {"type3",       CmdNFCType3,      AlwaysAvailable, "{ NFC Forum Tag Type 3...             }"},
     {"type4a",      CmdNFCType4A,     AlwaysAvailable, "{ NFC Forum Tag Type 4 ISO14443A...   }"},
     {"type4b",      CmdNFCType4B,     AlwaysAvailable, "{ NFC Forum Tag Type 4 ISO14443B...   }"},
-//    {"type5",       CmdNFCType5,      AlwaysAvailable, "{ NFC Forum Tag Type 5...             }"},
+    {"type5",       CmdNFCType5,      AlwaysAvailable, "{ NFC Forum Tag Type 5...             }"},
     {"mf",          CmdNFCMF,         AlwaysAvailable, "{ NFC Type MIFARE Classic/Plus Tag... }"},
     {"barcode",     CmdNFCBarcode,    AlwaysAvailable, "{ NFC Barcode Tag...                  }"},
 //    {"--------",    CmdHelp,          AlwaysAvailable, "--------------------- " _CYAN_("NFC peer-to-peer") " ------------"},

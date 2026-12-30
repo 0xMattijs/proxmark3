@@ -11,7 +11,10 @@ local Utils =
             io.write(message)
             io.flush()
             answer = io.read()
-            if answer == 'Y' or answer == "y" then
+            -- EOF on stdin, nobody can answer
+            if answer == nil then
+                return false
+            elseif answer == 'Y' or answer == "y" then
                 return true
             elseif answer == 'N' or answer == 'n' then
                 return false
@@ -51,6 +54,28 @@ local Utils =
         len = string.len(t)
         local  _,hex = bin.unpack(("H%d"):format(len),t)
         return hex
+    end,
+
+    -- Reads resources/<name>.json, next to the client binary, else via the pm3 search paths
+    ReadResourceJson = function(name)
+        local f = io.open(core.ewd()..'resources/'..name..'.json', 'r')
+        if f == nil then
+            local path, err = core.search_file('resources/'..name, '.json')
+            if path == nil then
+                return nil, err
+            end
+            f = io.open(path, 'r')
+            if f == nil then
+                return nil, string.format("Could not read file %s", path)
+            end
+        end
+        local t = f:read("*all")
+        f:close()
+        local obj, _, err = require('dkjson').decode(t, 1, nil)
+        if obj == nil then
+            return nil, err
+        end
+        return obj
     end,
 
     ------------ FILE WRITING (EML)

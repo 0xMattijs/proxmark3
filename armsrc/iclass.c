@@ -615,7 +615,7 @@ int do_iclass_simulation(int simulationMode, uint8_t *reader_mac_buf) {
         trace_data_size = 0;
 
         uint32_t reader_eof_time = 0;
-        len = GetIso15693CommandFromReader(receivedCmd, MAX_FRAME_SIZE, &reader_eof_time, allow_usb_interrupt);
+        len = GetIso15693CommandFromReader(receivedCmd, MAX_FRAME_SIZE, &reader_eof_time, allow_usb_interrupt, NULL);
         if (len == -2) {
             if (handle_live_updates == false) {
                 stopped_by_host = true;
@@ -941,7 +941,7 @@ int do_iclass_simulation(int simulationMode, uint8_t *reader_mac_buf) {
 
                     if (g_dbglevel ==  DBG_EXTENDED) {
                         Dbprintf("CSN: %02x %02x %02x %02x %02x %02x %02x %02x", csn[0], csn[1], csn[2], csn[3], csn[4], csn[5], csn[6], csn[7]);
-                        Dbprintf("RDR:  (len=%02d): %02x %02x %02x %02x %02x %02x %02x %02x %02x", len,
+                        Dbprintf("RDR:  ( len=%02d ): %02x %02x %02x %02x %02x %02x %02x %02x %02x", len,
                                  receivedCmd[0], receivedCmd[1], receivedCmd[2],
                                  receivedCmd[3], receivedCmd[4], receivedCmd[5],
                                  receivedCmd[6], receivedCmd[7], receivedCmd[8]);
@@ -1378,7 +1378,7 @@ int do_iclass_simulation_nonsec(void) {
         WDT_HIT();
 
         uint32_t reader_eof_time = 0;
-        len = GetIso15693CommandFromReader(receivedCmd, MAX_FRAME_SIZE, &reader_eof_time, true);
+        len = GetIso15693CommandFromReader(receivedCmd, MAX_FRAME_SIZE, &reader_eof_time, true, NULL);
         if (len == -2) {
             // Non-secure simulation has no live reload/update path; any USB
             // command interrupts the sim and is handled by the main dispatcher.
@@ -2208,7 +2208,7 @@ void iClass_Dump(uint8_t *msg) {
         if (res) {
             memcpy(dataout + (8 * i), resp, 8);
         } else {
-            Dbprintf("failed to read block %u ( 0x%02x)", i, i);
+            Dbprintf("failed to read block %u ( 0x%02x )", i, i);
             dumpsuccess = false;
         }
     }
@@ -2228,7 +2228,7 @@ void iClass_Dump(uint8_t *msg) {
 
         response.isOK = dumpsuccess;
         response.block_cnt = i - cmd->start_block;
-        response.bb_offset = dataout - BigBuf_get_addr();
+        response.bb_offset = BigBuf_offset(dataout);
         reply_ng(CMD_HF_ICLASS_DUMP, PM3_SUCCESS, (uint8_t *)&response, sizeof(response));
     }
 
@@ -2413,6 +2413,7 @@ void iClass_WriteBlock(uint8_t *msg) {
 
     uint8_t resp[10] = {0};
 
+    res = false;
     uint8_t tries = 3;
     while (tries-- > 0) {
 
@@ -2436,8 +2437,7 @@ void iClass_WriteBlock(uint8_t *msg) {
         }
     }
 
-    if (tries == 0) {
-        res = false;
+    if (res == false) {
         goto out;
     }
 
@@ -2541,6 +2541,7 @@ void iclass_credit_epurse(iclass_credit_epurse_t *payload) {
 
     uint8_t resp[10] = {0};
 
+    res = false;
     uint8_t tries = 3;
     while (tries-- > 0) {
 
@@ -2563,8 +2564,7 @@ void iclass_credit_epurse(iclass_credit_epurse_t *payload) {
         }
     }
 
-    if (tries == 0) {
-        res = false;
+    if (res == false) {
         goto out;
     }
 
@@ -2585,6 +2585,7 @@ void iclass_credit_epurse(iclass_credit_epurse_t *payload) {
 
     start_time = eof_time + DELAY_ICLASS_VICC_TO_VCD_READER;
 
+    res = false;
     tries = 3;
     while (tries-- > 0) {
 
@@ -2607,8 +2608,7 @@ void iclass_credit_epurse(iclass_credit_epurse_t *payload) {
         }
     }
 
-    if (tries == 0) {
-        res = false;
+    if (res == false) {
         goto out;
     }
 
@@ -2663,8 +2663,8 @@ static void iclass_cmp_print(uint8_t *b1, uint8_t *b2, const char *header1, cons
             sprintf(line2 + l2, "%1X", low2);
         }
     }
-    DbpString(line1);
-    DbpString(line2);
+    DbpStringEx(FLAG_LOG, line1, strlen(line1));
+    DbpStringEx(FLAG_LOG, line2, strlen(line2));
 }
 
 void iClass_TearBlock(iclass_tearblock_req_t *msg) {
@@ -2873,7 +2873,7 @@ void iClass_TearBlock(iclass_tearblock_req_t *msg) {
 
                 if (erase_phase) {
                     DbpString("");
-                    DbpString(_MAGENTA_("Tearing! Write phase (post erase)"));
+                    DbpString(_MAGENTA_("Tearing! Write phase") " ( " _MAGENTA_("post erase") " )");
                     iclass_cmp_print(data_read_orig, data_read, "Original: ", "Read:     ");
                 } else {
                     DbpString("");
@@ -3013,7 +3013,7 @@ void iClass_TearBlock(iclass_tearblock_req_t *msg) {
             read_ok = true;
             tear_success = true;
             DbpString("");
-            DbpString("tear success (expected values)!");
+            DbpString("tear success ( expected values )!");
         }
 
         loop_count++;
@@ -3512,7 +3512,7 @@ fast_restore:
         revert_retries++;
         if (revert_retries >= 7) { // must always be an odd number!
             DbpString("");
-            DbpString(_CYAN_("Last Written Key (fast): "));
+            DbpString(_CYAN_("Last Written Key") " ( " _CYAN_("fast") " ): ");
             Dbhexdump(8, fast_restore_key, false);
             Dbprintf(_RED_("Attempted to restore original key for %3d times and failed. Stopping. Card is likely unusable."), revert_retries);
         }

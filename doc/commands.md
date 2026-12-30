@@ -16,6 +16,7 @@ Check column "offline" for their availability.
 |`hints                  `|Y       |`Turn hints on / off`
 |`msleep                 `|Y       |`Add a pause in milliseconds`
 |`rem                    `|Y       |`Add a text line in log file`
+|`ws                     `|Y       |`Serve this client to a web browser over a WebSocket`
 |`quit                   `|Y       |``
 |`exit                   `|Y       |`Exit program`
 
@@ -37,6 +38,7 @@ Check column "offline" for their availability.
 |command                  |offline |description
 |-------                  |------- |-----------
 |`prefs get barmode      `|Y       |`Get bar mode preference`
+|`prefs get beep         `|N       |`Get command done beep preference`
 |`prefs get client.debug `|Y       |`Get client debug level preference`
 |`prefs get client.delay `|Y       |`Get client execution delay preference`
 |`prefs get client.timeout`|Y       |`Get client execution delay preference`
@@ -58,6 +60,7 @@ Check column "offline" for their availability.
 |-------                  |------- |-----------
 |`prefs set help         `|Y       |`This help`
 |`prefs set barmode      `|Y       |`Set bar mode`
+|`prefs set beep         `|N       |`Set PM5 beep when a slow command is done`
 |`prefs set client.debug `|Y       |`Set client debug level`
 |`prefs set client.delay `|Y       |`Set client execution delay`
 |`prefs set client.timeout`|Y       |`Set client communication timeout`
@@ -65,7 +68,7 @@ Check column "offline" for their availability.
 |`prefs set color        `|Y       |`Set color support`
 |`prefs set emoji        `|Y       |`Set emoji display`
 |`prefs set hints        `|Y       |`Set hint display`
-|`prefs set savepaths    `|Y       |`... to be adjusted next ... `
+|`prefs set savepaths    `|Y       |`Set file folders`
 |`prefs set output       `|Y       |`Set dump output style`
 |`prefs set plotsliders  `|Y       |`Set plot slider display`
 |`prefs set mqtt         `|Y       |`Set MQTT default values`
@@ -88,8 +91,9 @@ Check column "offline" for their availability.
 |`analyse demodbuff      `|Y       |`Load binary string to DemodBuffer`
 |`analyse freq           `|Y       |`Calc wave lengths`
 |`analyse foo            `|Y       |`muxer`
-|`analyse regex          `|Y       |`Regex utility (subset: ^ $ . * with \\ escape)`
-|`analyse units          `|Y       |`convert ETU <> US <> SSP_CLK (3.39MHz)`
+|`analyse regex          `|Y       |`Regex utility ( subset: ^ $ . * with \\ escape )`
+|`analyse units          `|Y       |`convert ETU <> US <> SSP_CLK ( 3.39MHz )`
+|`analyse taginfo        `|Y       |`List, print or extract scans of a NXP TagInfo export`
 
 
 ### data
@@ -110,7 +114,7 @@ Check column "offline" for their availability.
 |`data xor               `|Y       |`Xor a input string`
 |`data biphaserawdecode  `|Y       |`Biphase decode bin stream in DemodBuffer`
 |`data detectclock       `|Y       |`Detect ASK, FSK, NRZ, PSK clock rate of wave in GraphBuffer`
-|`data fsktonrz          `|Y       |`Convert fsk2 to nrz wave for alternate fsk demodulating (for weak fsk)`
+|`data fsktonrz          `|Y       |`Convert fsk2 to nrz wave for alternate fsk demodulating ( for weak fsk )`
 |`data manrawdecode      `|Y       |`Manchester decode binary stream in DemodBuffer`
 |`data modulation        `|Y       |`Identify LF signal for clock and modulation`
 |`data rawdemod          `|Y       |`Demodulate the data in the GraphBuffer and output binary`
@@ -148,9 +152,9 @@ Check column "offline" for their availability.
 |`data samples           `|N       |`Get raw samples for graph window ( GraphBuffer )`
 |`data qrcode            `|Y       |`Create a QR code`
 |`data gensignal         `|N       |`Generate a synthetic LF waveform into the GraphBuffer`
-|`data test_ss8          `|N       |`Test the implementation of Buffer Save States (8-bit buffer)`
-|`data test_ss32         `|N       |`Test the implementation of Buffer Save States (32-bit buffer)`
-|`data test_ss32s        `|N       |`Test the implementation of Buffer Save States (32-bit signed buffer)`
+|`data test_ss8          `|N       |`Test the implementation of Buffer Save States ( 8-bit buffer )`
+|`data test_ss32         `|N       |`Test the implementation of Buffer Save States ( 32-bit buffer )`
+|`data test_ss32s        `|N       |`Test the implementation of Buffer Save States ( 32-bit signed buffer )`
 
 
 ### emv
@@ -159,18 +163,26 @@ Check column "offline" for their availability.
 
 |command                  |offline |description
 |-------                  |------- |-----------
+|`emv analyze            `|Y       |`Collect and analyze a card, or validate supplied EMV TLV data`
+|`emv action             `|Y       |`Explain terminal action-code decisions offline`
+|`emv cvm                `|Y       |`Evaluate CVM rules against terminal and transaction context`
+|`emv diff               `|Y       |`Compare two BER-TLV captures by tag path`
 |`emv help               `|Y       |`This help`
+|`emv keycheck           `|Y       |`Offline ROCA and RSA public-key checks`
 |`emv list               `|Y       |`List ISO7816 history`
-|`emv test               `|Y       |`Perform crypto logic self tests`
+|`emv test               `|Y       |`Perform EMV self tests`
 |`emv challenge          `|N       |`Generate challenge`
+|`emv complete           `|N       |`Complete a pending contact transaction using issuer response data`
 |`emv exec               `|N       |`Executes EMV contactless transaction`
+|`emv extauth            `|N       |`Verify issuer authentication data ( selected application required )`
 |`emv genac              `|N       |`Generate ApplicationCryptogram`
+|`emv getdata            `|N       |`Read an application data object ( selected application required )`
 |`emv gpo                `|N       |`Execute GetProcessingOptions`
 |`emv intauth            `|N       |`Internal authentication`
 |`emv pse                `|N       |`Execute PPSE. It selects 2PAY.SYS.DDF01 or 1PAY.SYS.DDF01 directory`
 |`emv reader             `|N       |`Act like an EMV reader`
 |`emv readrec            `|N       |`Read files from card`
-|`emv roca               `|N       |`Extract public keys and run ROCA test`
+|`emv roca               `|N       |`Extract public keys and run ROCA/RSA checks`
 |`emv scan               `|N       |`Scan EMV card and save it contents to json file for emulator`
 |`emv search             `|N       |`Try to select all applets from applets list and print installed applets`
 |`emv select             `|N       |`Select applet`
@@ -188,6 +200,7 @@ Check column "offline" for their availability.
 |`hf plot                `|N       |`Plot signal`
 |`hf tune                `|N       |`Continuously measure HF antenna tuning`
 |`hf search              `|Y       |`Search for known HF tags`
+|`hf readerid            `|N       |`Identify the protocols a reader polls for`
 |`hf sniff               `|N       |`Generic HF Sniff`
 
 
@@ -200,8 +213,9 @@ Check column "offline" for their availability.
 |`hf 14a help            `|Y       |`This help`
 |`hf 14a list            `|Y       |`List ISO 14443-a history`
 |`hf 14a antifuzz        `|N       |`Fuzzing the anticollision phase.  Warning! Readers may react strange`
-|`hf 14a config          `|N       |`Configure 14a settings (use with caution)`
+|`hf 14a config          `|N       |`Configure 14a settings ( use with caution )`
 |`hf 14a cuids           `|N       |`Collect n>0 ISO14443-a UIDs in one go`
+|`hf 14a enum            `|N       |`Enumerate all ISO14443-a tags in the field`
 |`hf 14a info            `|N       |`Tag information`
 |`hf 14a sim             `|N       |`Simulate ISO 14443-a tag`
 |`hf 14a simaid          `|N       |`Simulate ISO 14443-a AID Selection`
@@ -223,14 +237,14 @@ Check column "offline" for their availability.
 |command                  |offline |description
 |-------                  |------- |-----------
 |`hf 14b help            `|Y       |`This help`
-|`hf 14b config          `|N       |`Configure 14b settings (use with caution)`
+|`hf 14b config          `|N       |`Configure 14b settings ( use with caution )`
 |`hf 14b list            `|Y       |`List ISO-14443-B history`
 |`hf 14b apdu            `|N       |`Send ISO 14443-4 APDU to tag`
 |`hf 14b dump            `|N       |`Read all memory pages of an ISO-14443-B tag, save to file`
 |`hf 14b info            `|N       |`Tag information`
 |`hf 14b ndefread        `|N       |`Read NDEF file on tag`
 |`hf 14b raw             `|N       |`Send raw hex data to tag`
-|`hf 14b rdbl            `|N       |`Read SRI512/SRIX4 block`
+|`hf 14b rdbl            `|N       |`Read SRI512/SRIX4/ASK CTS block`
 |`hf 14b reader          `|N       |`Act as a ISO-14443-B reader to identify a tag`
 |`hf 14b restore         `|N       |`Restore from file to all memory pages of an ISO-14443-B tag`
 |`hf 14b sim             `|N       |`Fake ISO ISO-14443-B tag`
@@ -238,8 +252,6 @@ Check column "offline" for their availability.
 |`hf 14b wrbl            `|N       |`Write data to a SRI512/SRIX4 tag`
 |`hf 14b tearoff         `|N       |`Tear-off attack on ST25TB/SRx counter blocks`
 |`hf 14b view            `|Y       |`Display content from tag dump file`
-|`hf 14b ctdump          `|N       |`Dump ASK CTS/C-ticket`
-|`hf 14b ctrdbl          `|N       |`Read ASK CTS/C-ticket block`
 |`hf 14b setuid          `|N       |`Set UID for magic card`
 
 
@@ -255,13 +267,14 @@ Check column "offline" for their availability.
 |`hf 15 dump             `|N       |`Read all memory pages of an ISO-15693 tag, save to file`
 |`hf 15 implant          `|Y       |`Read temperature from NTAG 5 link sensor implant`
 |`hf 15 info             `|N       |`Tag information`
+|`hf 15 ndefread         `|N       |`Read NDEF from an NFC Forum Type 5 tag`
 |`hf 15 sniff            `|N       |`Sniff ISO-15693 traffic`
 |`hf 15 raw              `|N       |`Send raw hex data to tag`
 |`hf 15 rdbl             `|N       |`Read a block`
 |`hf 15 rdmulti          `|N       |`Reads multiple blocks`
 |`hf 15 reader           `|N       |`Act like an ISO-15693 reader`
 |`hf 15 restore          `|N       |`Restore from file to all memory pages of an ISO-15693 tag`
-|`hf 15 samples          `|N       |`Acquire samples as reader (enables carrier, sends inquiry)`
+|`hf 15 samples          `|N       |`Acquire samples as reader ( enables carrier, sends inquiry )`
 |`hf 15 view             `|Y       |`Display content from tag dump file`
 |`hf 15 wipe             `|N       |`Wipe card to zeros`
 |`hf 15 wrbl             `|N       |`Write a block`
@@ -281,7 +294,7 @@ Check column "offline" for their availability.
 |`hf 15 writeafi         `|N       |`Writes the AFI on an ISO-15693 tag`
 |`hf 15 writedsfid       `|N       |`Writes the DSFID on an ISO-15693 tag`
 |`hf 15 csetuid          `|N       |`Set UID for magic card`
-|`hf 15 cfinalize        `|N       |`Finalize a magic V3 tag (irreversible)`
+|`hf 15 cfinalize        `|N       |`Finalize a magic V3 tag ( irreversible )`
 
 
 ### hf aliro
@@ -309,6 +322,18 @@ Check column "offline" for their availability.
 |`hf calypso list        `|Y       |`List Calypso history`
 
 
+### hf cepas
+
+ { CEPAS e-purse cards ( EZ-Link )...    }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`hf cepas help          `|Y       |`This help`
+|`hf cepas dump          `|N       |`Dump all purses and logs to file`
+|`hf cepas info          `|N       |`Read and decode purse 3`
+|`hf cepas view          `|Y       |`Display content from dump file`
+
+
 ### hf cipurse
 
  { Cipurse transport Cards...          }
@@ -330,6 +355,18 @@ Check column "offline" for their availability.
 |`hf cipurse updkey      `|N       |`Update key`
 |`hf cipurse updakey     `|N       |`Update key attributes`
 |`hf cipurse write       `|N       |`Write binary file`
+
+
+### hf easycard
+
+ { EasyCard e-purse cards ( Taiwan )... }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`hf easycard help       `|Y       |`This help`
+|`hf easycard dump       `|N       |`Save records to file`
+|`hf easycard info       `|N       |`Read balance and transactions`
+|`hf easycard view       `|Y       |`Display content from dump file`
 
 
 ### hf epa
@@ -366,23 +403,34 @@ Check column "offline" for their availability.
 |`hf felica help         `|Y       |`This help`
 |`hf felica list         `|Y       |`List ISO 18092/FeliCa history`
 |`hf felica info         `|N       |`Tag information`
+|`hf felica ndefread     `|N       |`Read NDEF from an NFC Forum Type 3 tag`
 |`hf felica raw          `|N       |`Send raw hex data to tag`
 |`hf felica rdbl         `|N       |`read block data from authentication-not-required Service.`
 |`hf felica reader       `|N       |`Act like an ISO18092/FeliCa reader`
 |`hf felica sniff        `|N       |`Sniff ISO 18092/FeliCa traffic`
 |`hf felica wrbl         `|N       |`write block data to an authentication-not-required Service.`
 |`hf felica seacauth1    `|N       |`FeliCa SEAC Authentication1`
+|`hf felica seacauth2    `|N       |`FeliCa SEAC Polling + Authentication1 + Authentication2`
+|`hf felica seacraw      `|N       |`Send raw FeliCa SEAC frames in one field`
 |`hf felica dump         `|Y       |`Wait for and try dumping FeliCa`
 |`hf felica discnodes    `|N       |`discover Area Code and Service Code nodes.`
 |`hf felica sim          `|N       |`Emulate FeliCa Standard from dump file`
+|`hf felica view         `|Y       |`Display content from tag dump file`
 |`hf felica rqservice    `|N       |`verify the existence of Area and Service, and to acquire Key Version.`
 |`hf felica rqresponse   `|N       |`verify the existence of a card and its Mode.`
 |`hf felica scsvcode     `|N       |`acquire Area Code and Service Code.`
 |`hf felica rqsyscode    `|N       |`acquire System Code registered to the card.`
 |`hf felica auth1        `|N       |`authenticate a card. Start mutual authentication with Auth1`
 |`hf felica auth2        `|N       |`allow a card to authenticate a Reader/Writer. Complete mutual authentication`
+|`hf felica read         `|N       |`read Block Data from authentication-required Service ( DES ).`
+|`hf felica rqservicev2  `|N       |`verify the existence of Area or Service, and to acquire Key Version.`
+|`hf felica getsysstatus `|N       |`acquire the setup information in System.`
 |`hf felica rqspecver    `|N       |`acquire the version of card OS.`
 |`hf felica resetmode    `|N       |`reset Mode to Mode 0.`
+|`hf felica auth1v2      `|N       |`authenticate a card ( AES ).`
+|`hf felica auth2v2      `|N       |`allow a card to authenticate a Reader/Writer ( AES ).`
+|`hf felica readv2       `|N       |`read Block Data from authentication-required Service ( AES ).`
+|`hf felica writev2      `|N       |`write Block Data to authentication-required Service ( AES ).`
 |`hf felica litesim      `|N       |`Emulate empty NDEF FeliCa Lite-S tag`
 |`hf felica liteauth     `|N       |`authenticate a card.`
 |`hf felica litedump     `|N       |`Wait for and try dumping FelicaLite`
@@ -413,8 +461,8 @@ Check column "offline" for their availability.
 |`hf fmcos info          `|N       |`Detect card and print file-system info`
 |`hf fmcos select        `|N       |`SELECT FILE by 2-byte ID or AID name`
 |`hf fmcos erase         `|N       |`ERASE DF contents`
-|`hf fmcos createdir     `|N       |`CREATE DIRECTORY (DF)`
-|`hf fmcos createfile    `|N       |`CREATE EF (binary / fixed / variable / loop / wallet)`
+|`hf fmcos createdir     `|N       |`CREATE DIRECTORY ( DF )`
+|`hf fmcos createfile    `|N       |`CREATE EF ( binary / fixed / variable / loop / wallet )`
 |`hf fmcos createkeyfile `|N       |`CREATE KEYFILE`
 |`hf fmcos readbinary    `|N       |`READ BINARY from transparent EF`
 |`hf fmcos readrecord    `|N       |`READ RECORD from record-based EF`
@@ -422,13 +470,13 @@ Check column "offline" for their availability.
 |`hf fmcos writerecord   `|N       |`UPDATE RECORD in record-based EF`
 |`hf fmcos append        `|N       |`APPEND RECORD to cyclic / linear EF`
 |`hf fmcos authexternal  `|N       |`EXTERNAL AUTHENTICATE using DES/3DES key`
-|`hf fmcos authinternal  `|N       |`INTERNAL AUTHENTICATE (card proves key knowledge)`
+|`hf fmcos authinternal  `|N       |`INTERNAL AUTHENTICATE ( card proves key knowledge )`
 |`hf fmcos key           `|N       |`WRITE KEY to keyfile`
-|`hf fmcos pinverify     `|N       |`VERIFY PIN (present PIN to card)`
-|`hf fmcos pinchange     `|N       |`CHANGE PIN (old + new, requires old PIN)`
-|`hf fmcos pinreset      `|N       |`RESET PIN (new PIN + change-PIN key MAC)`
-|`hf fmcos pinunblock    `|N       |`UNBLOCK PIN (encrypted new PIN + MAC)`
-|`hf fmcos balance       `|N       |`GET BALANCE (wallet or passbook)`
+|`hf fmcos pinverify     `|N       |`VERIFY PIN ( present PIN to card )`
+|`hf fmcos pinchange     `|N       |`CHANGE PIN ( old + new, requires old PIN )`
+|`hf fmcos pinreset      `|N       |`RESET PIN ( new PIN + change-PIN key MAC )`
+|`hf fmcos pinunblock    `|N       |`UNBLOCK PIN ( encrypted new PIN + MAC )`
+|`hf fmcos balance       `|N       |`GET BALANCE ( wallet or passbook )`
 |`hf fmcos credit        `|N       |`ADD CREDIT to wallet or passbook`
 |`hf fmcos purchase      `|N       |`PURCHASE from wallet or passbook`
 |`hf fmcos overdraft     `|N       |`UPDATE OVERDRAFT LIMIT`
@@ -440,9 +488,9 @@ Check column "offline" for their availability.
 |`hf fmcos tidsetauth    `|N       |`SET INTERNAL AUTH key`
 |`hf fmcos tiderase      `|N       |`ERASE TID card file system`
 |`hf fmcos tidprovision  `|N       |`Full TID provisioning sequence`
-|`hf fmcos tidcreatedf   `|N       |`CREATE sub-DF (TID format)`
-|`hf fmcos tidcreatebin  `|N       |`CREATE binary EF (TID format)`
-|`hf fmcos tidcreaterec  `|N       |`CREATE record EF (TID format)`
+|`hf fmcos tidcreatedf   `|N       |`CREATE sub-DF ( TID format )`
+|`hf fmcos tidcreatebin  `|N       |`CREATE binary EF ( TID format )`
+|`hf fmcos tidcreaterec  `|N       |`CREATE record EF ( TID format )`
 
 
 ### hf fudan
@@ -475,6 +523,18 @@ Check column "offline" for their availability.
 |`hf gallagher reader    `|N       |`Read & decode all Gallagher credentials on a DESFire or Classic card`
 
 
+### hf geldkarte
+
+ { German GeldKarte / girogo e-purse... }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`hf geldkarte help      `|Y       |`This help`
+|`hf geldkarte dump      `|N       |`Save records to file`
+|`hf geldkarte info      `|N       |`Read balance and logs`
+|`hf geldkarte view      `|Y       |`Display content from dump file`
+
+
 ### hf goodisplay
 
  { Goodisplay NFC ePaper...            }
@@ -495,6 +555,21 @@ Check column "offline" for their availability.
 |`hf gp aids             `|N       |`Find applet AIDs via partial SELECT walk`
 |`hf gp info             `|N       |`Read card info without authentication`
 |`hf gp crs              `|N       |`List contactless applets via the CRS registry`
+|`hf gp auth             `|N       |`Open an SCP02 / SCP03 secure channel`
+|`hf gp session          `|Y       |`Show or close the secure channel`
+|`hf gp test             `|Y       |`Offline secure channel tests`
+
+
+### hf gp transit
+
+ { China transit CPU cards... }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`hf gp transit help     `|Y       |`This help`
+|`hf gp transit dump     `|N       |`Read, decode and save to json file`
+|`hf gp transit info     `|N       |`Read and decode`
+|`hf gp transit view     `|Y       |`Decode a json dump file`
 
 
 ### hf gst
@@ -517,7 +592,7 @@ Check column "offline" for their availability.
 |command                  |offline |description
 |-------                  |------- |-----------
 |`hf secc help           `|Y       |`This help`
-|`hf secc info           `|N       |`Read and decode Card Recognition Data (GP tag 0066)`
+|`hf secc info           `|N       |`Read and decode Card Recognition Data ( GP tag 0066 )`
 |`hf secc sim            `|N       |`Simulate HID iCLASS SE Config Card`
 |`hf secc sniff          `|N       |`Sniff reader<->card, jam A0 D4 APDU`
 
@@ -555,7 +630,7 @@ Check column "offline" for their availability.
 |`hf iclass esetblk      `|N       |`Set emulator memory block data`
 |`hf iclass eview        `|N       |`View emulator memory`
 |`hf iclass configcard   `|N       |`Reader configuration card generator`
-|`hf iclass calcnewkey   `|Y       |`Calc diversified keys (blocks 3 & 4) to write new keys`
+|`hf iclass calcnewkey   `|Y       |`Calc diversified keys ( blocks 3 & 4 ) to write new keys`
 |`hf iclass encode       `|Y       |`Encode binary wiegand to block 7`
 |`hf iclass encrypt      `|Y       |`Encrypt given block data`
 |`hf iclass decrypt      `|Y       |`Decrypt given block data or tag dump file`
@@ -577,6 +652,19 @@ Check column "offline" for their availability.
 |`hf ict reader          `|Y       |`Act like an IS14443-a reader`
 
 
+### hf ictel
+
+ { NTT IC telephone cards...           }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`hf ictel help          `|Y       |`This help`
+|`hf ictel list          `|Y       |`List ISO-14443A timeslot history`
+|`hf ictel info          `|N       |`Tag information`
+|`hf ictel dump          `|N       |`Read all blocks, save to file`
+|`hf ictel rdbl          `|N       |`Read a block`
+
+
 ### hf jooki
 
  { Jooki RFIDs...                      }
@@ -592,16 +680,16 @@ Check column "offline" for their availability.
 
 ### hf ksx6924
 
- { KS X 6924 (T-Money, Snapper+) RFIDs }
+ { KS X 6924 ( T-Money, Snapper+ ) RFIDs }
 
 |command                  |offline |description
 |-------                  |------- |-----------
 |`hf ksx6924 help        `|Y       |`This help`
 |`hf ksx6924 select      `|N       |`Select application, and leave field up`
-|`hf ksx6924 info        `|N       |`Tag information`
+|`hf ksx6924 info        `|Y       |`Tag information`
 |`hf ksx6924 balance     `|N       |`Get current purse balance`
 |`hf ksx6924 init        `|N       |`Perform transaction initialization with Mpda`
-|`hf ksx6924 prec        `|N       |`Send proprietary get record command (CLA=90, INS=4C)`
+|`hf ksx6924 prec        `|N       |`Send proprietary get record command ( CLA=90, INS=4C )`
 
 
 ### hf legic
@@ -676,7 +764,7 @@ Check column "offline" for their availability.
 |`hf mf madread          `|N       |`Read data from MAD AID sectors`
 |`hf mf madwrite         `|N       |`Write data to MAD AID sectors`
 |`hf mf madverify        `|N       |`Verify data in MAD AID sectors`
-|`hf mf personalize      `|N       |`Personalize UID (MIFARE Classic EV1 only)`
+|`hf mf personalize      `|N       |`Personalize UID ( MIFARE Classic EV1 only )`
 |`hf mf rdbl             `|N       |`Read MIFARE Classic block`
 |`hf mf rdsc             `|N       |`Read MIFARE Classic sector`
 |`hf mf restore          `|N       |`Restore MIFARE Classic binary file to tag`
@@ -721,9 +809,13 @@ Check column "offline" for their availability.
 |`hf mf gdmsetblk        `|N       |`Write public block to GDM card`
 |`hf mf gdmgethidblk     `|N       |`Read hidden block from GDM card`
 |`hf mf gdmsethidblk     `|N       |`Write hidden block to GDM card`
+|`hf mf gdmload          `|N       |`Load dump to GDM card`
 |`hf mf gdmsetuid        `|N       |`Set UID on GDM card`
 |`hf mf gdmwipe          `|N       |`Wipe GDM card to a clean template`
 |`hf mf gdmsetsig        `|N       |`Set MFC EV1 signature on GDM card`
+|`hf mf gdmgetsc         `|N       |`Read sector from GDM card`
+|`hf mf gdmsave          `|N       |`Save dump from GDM card into file or emulator`
+|`hf mf gdmview          `|N       |`View GDM card`
 |`hf mf ndefformat       `|N       |`Format MIFARE Classic Tag as NFC Tag`
 |`hf mf ndefread         `|N       |`Read and print NDEF records from card`
 |`hf mf ndefwrite        `|N       |`Write NDEF records to card`
@@ -752,7 +844,7 @@ Check column "offline" for their availability.
 |`hf mfp wrbl            `|N       |`Write block to card`
 |`hf mfp chkey           `|N       |`Change key on card`
 |`hf mfp chconf          `|N       |`Change config on card`
-|`hf mfp commitp         `|N       |`Configure security layer (SL1/SL3 mode)`
+|`hf mfp commitp         `|N       |`Configure security layer ( SL1/SL3 mode )`
 |`hf mfp initp           `|N       |`Fill all the card's keys in SL0 mode`
 |`hf mfp wrp             `|N       |`Write Perso command`
 |`hf mfp ndefformat      `|N       |`Format MIFARE Plus Tag as NFC Tag`
@@ -777,6 +869,7 @@ Check column "offline" for their availability.
 |`hf mfu desbrute        `|Y       |`Ultralight-C - 3DES key segment brute force`
 |`hf mfu aesauth         `|N       |`Ultralight-AES - Authentication`
 |`hf mfu aesgetuid       `|N       |`Ultralight-AES - Get UID when RID in use`
+|`hf mfu fmauth          `|N       |`FM11NT082C - Authentication`
 |`hf mfu setkey          `|N       |`Ultralight C/AES - Set 3DES/AES keys`
 |`hf mfu dump            `|N       |`Dump MIFARE Ultralight family tag to binary file`
 |`hf mfu incr            `|N       |`Increments Ev1/NTAG counter`
@@ -806,7 +899,7 @@ Check column "offline" for their availability.
 |command                  |offline |description
 |-------                  |------- |-----------
 |`hf mfdes help          `|Y       |`This help`
-|`hf mfdes list          `|Y       |`List DESFire (ISO 14443A) history`
+|`hf mfdes list          `|Y       |`List DESFire ( ISO 14443A ) history`
 |`hf mfdes auth          `|N       |`MIFARE DesFire Authentication`
 |`hf mfdes chk           `|N       |`Check keys`
 |`hf mfdes default       `|N       |`Set defaults for all the commands`
@@ -855,13 +948,13 @@ Check column "offline" for their availability.
 |`hf mfdes chfilesettings`|N       |`Change file settings`
 |`hf mfdes read          `|N       |`Read data from standard/backup/record/value/mac file`
 |`hf mfdes write         `|N       |`Write data to standard/backup/record/value file`
-|`hf mfdes value         `|N       |`Operations with value file (get/credit/limited credit/debit/clear)`
+|`hf mfdes value         `|N       |`Operations with value file ( get/credit/limited credit/debit/clear )`
 |`hf mfdes clearrecfile  `|N       |`Clear record File`
 |`hf mfdes makemfclicense`|Y       |`Generate a Mifare Classic license for DESFire EV3C`
 |`hf mfdes createmfcmapping`|N       |`Create a Mifare Classic mapping on a DESFire EV3C`
 |`hf mfdes verifycert    `|N       |`Validate cert from file and verify key possession`
-|`hf mfdes intauth       `|N       |`ISO Internal Authenticate (ECDSA challenge-response)`
-|`hf mfdes vdesign       `|N       |`VDE ECDSASign (EV charging signature over 32-byte challenge)`
+|`hf mfdes intauth       `|N       |`ISO Internal Authenticate ( ECDSA challenge-response )`
+|`hf mfdes vdesign       `|N       |`VDE ECDSASign ( EV charging signature over 32-byte challenge )`
 |`hf mfdes test          `|Y       |`Regression crypto tests`
 
 
@@ -882,6 +975,20 @@ Check column "offline" for their availability.
 |`hf ntag424 changekey   `|N       |`Change key`
 |`hf ntag424 gettt       `|N       |`Get Tag Tamper status`
 |`hf ntag424 setconfig   `|N       |`Set PICC configuration option`
+
+
+### hf protectimus
+
+ { Protectimus SLIM NFC TOTP tokens... }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`hf protectimus help    `|Y       |`This help`
+|`hf protectimus list    `|Y       |`List ISO-14443A history`
+|`hf protectimus info    `|N       |`Token information`
+|`hf protectimus otp     `|N       |`Read the current one-time password`
+|`hf protectimus settime `|N       |`Set the token clock`
+|`hf protectimus timetravel`|N       |`Read the one-time password of another time`
 
 
 ### hf saflok
@@ -976,7 +1083,7 @@ Check column "offline" for their availability.
 
 ### hf topaz
 
- { TOPAZ (NFC Type 1) RFIDs...         }
+ { TOPAZ ( NFC Type 1 ) RFIDs...         }
 
 |command                  |offline |description
 |-------                  |------- |-----------
@@ -1046,110 +1153,19 @@ Check column "offline" for their availability.
 |`hw bootloader          `|N       |`Reboot into bootloader mode`
 |`hw connect             `|Y       |`Connect to the device via serial port`
 |`hw dbg                 `|N       |`Set device side debug level`
-|`hw fpga                `|N       |`Fpga commands`
 |`hw fpgaoff             `|N       |`Turn off FPGA on device`
-|`hw ant_pm5             `|N       |`Control the antennal of pm5`
-|`hw qc_pm5              `|N       |`Perform QC test (hardware or IO) for the PM5`
-|`hw factorydata         `|N       |`Get/Set the factory data for Device`
 |`hw lcd                 `|N       |`Send command/data to LCD`
 |`hw lcdreset            `|N       |`Hardware reset LCD`
 |`hw ping                `|N       |`Test if the Proxmark3 is responsive`
-|`hw powersave           `|N       |`Enable/disable the PM5 power-save idle`
 |`hw readmem             `|N       |`Read from MCU flash`
-|`hw rtttl               `|N       |`Play an RTTTL string or file on the PM5 buzzer`
 |`hw reset               `|N       |`Reset the device`
-|`hw setlfdivisor        `|N       |`Drive LF antenna at 12MHz / (divisor + 1)`
-|`hw sethfthresh         `|N       |`Set thresholds in HF/14a mode`
+|`hw setlfdivisor        `|N       |`Drive LF antenna at 12MHz / ( divisor + 1 )`
+|`hw sethfthresh         `|N       |`Set HF thresholds or read them on PM5`
 |`hw setmux              `|N       |`Set the ADC mux to a specific value`
 |`hw standalone          `|N       |`Start installed standalone mode on device`
 |`hw tia                 `|N       |`Trigger a Timing Interval Acquisition to re-adjust the RealTimeCounter divider`
 |`hw tune                `|N       |`Measure tuning of device antenna`
 |`hw decay               `|N       |`Measure HF antenna decay after field-off`
-
-
-### hw bwm
-
- { BWM (battery/wireless module) commands... }
-
-|command                  |offline |description
-|-------                  |------- |-----------
-|`hw bwm help            `|Y       |`This help`
-|`hw bwm autooff         `|N       |`Show/set auto power-off (USB unplug, idle on battery)`
-|`hw bwm charge          `|N       |`Enable/disable battery charging (one-shot)`
-|`hw bwm name            `|N       |`Get/set the BWM BLE advertising name`
-|`hw bwm powersave       `|N       |`Show/set the BWM power-save switch (DFS, light sleep, slow adv)`
-|`hw bwm setcap          `|N       |`Set fuel-gauge design capacity (run once after battery change)`
-|`hw bwm upgrade         `|N       |`Reflash BWM (ESP32) firmware over the BWM link, no header`
-|`hw bwm vchg            `|N       |`Set charger charge-voltage target (default 4200 mV)`
-|`hw bwm wifi            `|N       |`Bring up WiFi (STA + TCP server) for a tcp: connection`
-|`hw bwm wifipower       `|N       |`WiFi fully off, or the modem power-save type (none/min/max)`
-
-
-### hw bwm ble
-
- { BLE: on/off, pairing, bonded devices, TX power... }
-
-|command                  |offline |description
-|-------                  |------- |-----------
-|`hw bwm ble help        `|Y       |`This help`
-|`hw bwm ble status      `|N       |`Show BLE settings: on/off, pairing, bonded devices, TX power`
-|`hw bwm ble on          `|N       |`Switch BLE on (persisted)`
-|`hw bwm ble off         `|N       |`Switch BLE off (persisted) - nothing can connect`
-|`hw bwm ble pairing     `|N       |`Require pairing with a passkey, set the passkey`
-|`hw bwm ble forget      `|N       |`Remove bonded devices`
-|`hw bwm ble txpower     `|N       |`Set advertising / connection TX power`
-
-
-### hw pm5
-
- { PM5 (iCS Decoder on the side port) commands... }
-
-|command                  |offline |description
-|-------                  |------- |-----------
-|`hw pm5 help            `|Y       |`This help`
-
-
-### hw pm5 icsd
-
- { ICSD (USB host CDC) commands... }
-
-|command                  |offline |description
-|-------                  |------- |-----------
-|`hw pm5 icsd help       `|Y       |`This help`
-|`hw pm5 icsd init       `|N       |`Start the CEP USB host again after an error`
-|`hw pm5 icsd who        `|N       |`Identify the device (sends "Who")`
-|`hw pm5 icsd rd         `|N       |`Read a card frame (sends "RD")`
-|`hw pm5 icsd status     `|N       |`State of the USB host and USB ID of the device`
-|`hw pm5 icsd dump       `|N       |`Dump a slot (sends "DUMP <slot>")`
-|`hw pm5 icsd clear      `|N       |`Clear device state (sends "CLEAR")`
-|`hw pm5 icsd mode       `|N       |`Set mode (sends "MODE <bridge|sniff>")`
-|`hw pm5 icsd timeout    `|N       |`Set device timeout (sends "TIMEOUT <ms>")`
-|`hw pm5 icsd bits       `|N       |`Query bit config (sends "BITS")`
-|`hw pm5 icsd brute      `|N       |`Start brute force (sends "BRUTE")`
-|`hw pm5 icsd raw        `|N       |`Send an arbitrary command string`
-
-
-### hw cep
-
- { CEP (Type-C Extended Port) commands... }
-
-|command                  |offline |description
-|-------                  |------- |-----------
-|`hw cep help            `|Y       |`This help`
-
-
-### hw cep logic
-
- { CEP bus logic logger: start/stop/status/fetch (PLATFORM_EXTRAS=CEPLOGIC) }
-
-|command                  |offline |description
-|-------                  |------- |-----------
-|`hw cep logic help      `|Y       |`This help`
-|`hw cep logic start     `|N       |`Start recording CEP bus traffic`
-|`hw cep logic stop      `|N       |`Stop recording`
-|`hw cep logic clear     `|N       |`Stop and discard the captured trace`
-|`hw cep logic status    `|N       |`Show recorder state (running/entries/overflow)`
-|`hw cep logic fetch     `|N       |`Pull the trace, as a VCD file and/or a plot`
 
 
 ### lf
@@ -1162,7 +1178,7 @@ Check column "offline" for their availability.
 |`lf config              `|N       |`Get/Set config for LF sampling, bit/sample, decimation, frequency`
 |`lf cmdread             `|N       |`Modulate LF reader field to send command before read`
 |`lf read                `|N       |`Read LF tag`
-|`lf relay               `|N       |`LF relay between two pm3 devices (tag/rdr mode)`
+|`lf relay               `|N       |`LF relay between two pm3 devices ( tag/rdr mode )`
 |`lf search              `|Y       |`Read and Search for valid known tag`
 |`lf sim                 `|N       |`Simulate LF tag from buffer`
 |`lf simask              `|N       |`Simulate ASK tag`
@@ -1170,6 +1186,19 @@ Check column "offline" for their availability.
 |`lf simpsk              `|N       |`Simulate PSK tag`
 |`lf sniff               `|N       |`Sniff LF traffic between reader and tag`
 |`lf tune                `|N       |`Continuously measure LF antenna tuning`
+
+
+### lf avid
+
+ { AVID pet tags...           }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`lf avid help           `|Y       |`This help`
+|`lf avid demod          `|Y       |`demodulate an AVID tag from the GraphBuffer`
+|`lf avid reader         `|N       |`attempt to read and extract tag data`
+|`lf avid clone          `|N       |`clone AVID tag to T55x7, Q5/T5555 or EM4305/4469`
+|`lf avid sim            `|N       |`simulate AVID tag`
 
 
 ### lf awid
@@ -1265,6 +1294,7 @@ Check column "offline" for their availability.
 |`lf em 4x05 dump        `|N       |`Dump EM4x05/EM4x69 tag`
 |`lf em 4x05 info        `|N       |`Tag information`
 |`lf em 4x05 read        `|N       |`Read word data from EM4x05/EM4x69`
+|`lf em 4x05 restore     `|N       |`Restore EM4x05/EM4x69 dump file to tag`
 |`lf em 4x05 sniff       `|Y       |`Attempt to recover em4x05 commands from sample buffer`
 |`lf em 4x05 unlock      `|N       |`Execute tear off against EM4x05/EM4x69`
 |`lf em 4x05 view        `|Y       |`Display content from tag dump file`
@@ -1385,7 +1415,7 @@ Check column "offline" for their availability.
 |`lf hitag read          `|N       |`Read Hitag memory`
 |`lf hitag sniff         `|N       |`Eavesdrop Hitag communication`
 |`lf hitag view          `|Y       |`Display content from tag dump file`
-|`lf hitag wrbl          `|N       |`Write a block (page) in Hitag memory`
+|`lf hitag wrbl          `|N       |`Write a block ( page ) in Hitag memory`
 |`lf hitag restore       `|N       |`Restore a dump file to a Hitag 2 tag`
 |`lf hitag eload         `|N       |`Upload file into emulator memory`
 |`lf hitag eview         `|N       |`View emulator memory`
@@ -1428,6 +1458,57 @@ Check column "offline" for their availability.
 |`lf hitag htu sim       `|N       |`Simulate Hitag µ transponder`
 
 
+### lf hitag aes
+
+ { HITAG AES ( ID51 ) operations }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`lf hitag aes help      `|Y       |`This help`
+|`lf hitag aes selftest  `|Y       |`Offline protocol self test`
+|`lf hitag aes view      `|Y       |`Display content from tag dump file`
+|`lf hitag aes reader    `|N       |`Act like a HITAG AES reader`
+|`lf hitag aes auth      `|N       |`Test an AES key`
+|`lf hitag aes rdpg      `|N       |`Read a word`
+|`lf hitag aes wrpg      `|N       |`Write a word`
+|`lf hitag aes dump      `|N       |`Dump to file`
+
+
+### lf hitag ht3
+
+ { HITAG3 ( ID52 ) operations }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`lf hitag ht3 help      `|Y       |`This help`
+|`lf hitag ht3 selftest  `|Y       |`Offline stream cipher self test`
+|`lf hitag ht3 view      `|Y       |`Display content from tag dump file`
+|`lf hitag ht3 reader    `|N       |`Act like a HITAG3 reader`
+|`lf hitag ht3 auth      `|N       |`Test a key`
+|`lf hitag ht3 rdpg      `|N       |`Read a word`
+|`lf hitag ht3 wrpg      `|N       |`Write a word`
+|`lf hitag ht3 dump      `|N       |`Dump to file`
+
+
+### lf hitag pro
+
+ { Hitag PRO operations }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`lf hitag pro help      `|Y       |`This help`
+|`lf hitag pro selftest  `|Y       |`Offline protocol self test`
+|`lf hitag pro config    `|Y       |`Show / set RF timing`
+|`lf hitag pro view      `|Y       |`Display content from tag dump file`
+|`lf hitag pro reader    `|N       |`Act like a Hitag PRO reader`
+|`lf hitag pro info      `|N       |`Read and decode configuration`
+|`lf hitag pro auth      `|N       |`Test an AES key`
+|`lf hitag pro rdbl      `|N       |`Read a block ( 8 pages )`
+|`lf hitag pro rdpg      `|N       |`Read a page`
+|`lf hitag pro wrpg      `|N       |`Write a page`
+|`lf hitag pro dump      `|N       |`Dump to file`
+
+
 ### lf ict
 
  { ICT RFIDs...               }
@@ -1462,8 +1543,8 @@ Check column "offline" for their availability.
 |-------                  |------- |-----------
 |`lf indala help         `|Y       |`This help`
 |`lf indala brute        `|N       |`Bruteforce an Indala reader with a specified facility code`
-|`lf indala demod        `|Y       |`Demodulate an Indala tag (PSK1) from the GraphBuffer`
-|`lf indala altdemod     `|Y       |`Alternative method to demodulate samples for Indala 64 bit UID (option '224' for 224 bit)`
+|`lf indala demod        `|Y       |`Demodulate an Indala tag ( PSK1 ) from the GraphBuffer`
+|`lf indala altdemod     `|Y       |`Alternative method to demodulate samples for Indala 64 bit UID ( option '224' for 224 bit )`
 |`lf indala reader       `|N       |`Read an Indala tag from the antenna`
 |`lf indala clone        `|N       |`Clone Indala tag to T55x7 or Q5/T5555`
 |`lf indala sim          `|N       |`Simulate Indala tag`
@@ -1532,8 +1613,10 @@ Check column "offline" for their availability.
 |`lf nedap demod         `|Y       |`demodulate Nedap tag from the GraphBuffer`
 |`lf nedap reader        `|N       |`attempt to read and extract tag data`
 |`lf nedap auth          `|N       |`authenticate a Nedap XS tag`
+|`lf nedap sniff         `|Y       |`sniff Nedap identities and XS authentication`
 |`lf nedap clone         `|N       |`clone Nedap tag to T55x7, Q5/T5555 or EM4305/4469`
-|`lf nedap sim           `|N       |`simulate Nedap tag`
+|`lf nedap create        `|Y       |`create a Nedap profile for simulation or standalone`
+|`lf nedap sim           `|N       |`simulate Nedap tag from parameters or a profile file`
 
 
 ### lf nexwatch
@@ -1543,7 +1626,7 @@ Check column "offline" for their availability.
 |command                  |offline |description
 |-------                  |------- |-----------
 |`lf nexwatch help       `|Y       |`This help`
-|`lf nexwatch demod      `|Y       |`demodulate a NexWatch tag (nexkey, quadrakey) from the GraphBuffer`
+|`lf nexwatch demod      `|Y       |`demodulate a NexWatch tag ( nexkey, quadrakey ) from the GraphBuffer`
 |`lf nexwatch reader     `|N       |`attempt to read and extract tag data`
 |`lf nexwatch clone      `|N       |`clone NexWatch tag to T55x7, Q5/T5555 or EM4305/4469`
 |`lf nexwatch sim        `|N       |`simulate NexWatch tag`
@@ -1611,7 +1694,7 @@ Check column "offline" for their availability.
 |`lf pcf7931 help        `|Y       |`This help`
 |`lf pcf7931 reader      `|N       |`Read content of a PCF7931 transponder`
 |`lf pcf7931 write       `|N       |`Write data on a PCF7931 transponder.`
-|`lf pcf7931 config      `|Y       |`Configure the password, the tags initialization delay and time offsets (optional)`
+|`lf pcf7931 config      `|Y       |`Configure the password, the tags initialization delay and time offsets ( optional )`
 
 
 ### lf presco
@@ -1673,17 +1756,17 @@ Check column "offline" for their availability.
 |-------                  |------- |-----------
 |`lf t55xx help          `|Y       |`This help`
 |`lf t55xx clonehelp     `|N       |`Shows the available clone commands`
-|`lf t55xx config        `|Y       |`Set/Get T55XX configuration (modulation, inverted, offset, rate)`
+|`lf t55xx config        `|Y       |`Set/Get T55XX configuration ( modulation, inverted, offset, rate )`
 |`lf t55xx dangerraw     `|N       |`Sends raw bitstream. Dangerous, do not use!!`
 |`lf t55xx detect        `|Y       |`Try detecting the tag modulation from reading the configuration block`
 |`lf t55xx deviceconfig  `|N       |`Set/Get T55XX device configuration`
 |`lf t55xx dump          `|N       |`Dump T55xx card Page 0 block 0-7`
-|`lf t55xx info          `|Y       |`Show T55x7 configuration data (page 0/ blk 0)`
+|`lf t55xx info          `|Y       |`Show T55x7 configuration data ( page 0/ blk 0 )`
 |`lf t55xx p1detect      `|Y       |`Try detecting if this is a t55xx tag by reading page 1`
 |`lf t55xx read          `|N       |`Read T55xx block data`
 |`lf t55xx resetread     `|N       |`Send Reset Cmd then lf read the stream to attempt to identify the start`
 |`lf t55xx restore       `|N       |`Restore T55xx card Page 0 / Page 1 blocks`
-|`lf t55xx trace         `|Y       |`Show T55x7 traceability data (page 1/ blk 0-1)`
+|`lf t55xx trace         `|Y       |`Show T55x7 traceability data ( page 1/ blk 0-1 )`
 |`lf t55xx wakeup        `|N       |`Send AOR wakeup command`
 |`lf t55xx view          `|Y       |`Display content from tag dump file`
 |`lf t55xx write         `|N       |`Write T55xx block data`
@@ -1693,7 +1776,7 @@ Check column "offline" for their availability.
 |`lf t55xx recoverpw     `|N       |`Try to recover from bad password write from a cloner`
 |`lf t55xx sniff         `|Y       |`Attempt to recover T55xx commands from sample buffer`
 |`lf t55xx special       `|N       |`Show block changes with 64 different offsets`
-|`lf t55xx wipe          `|N       |`Wipe a T55xx tag and set defaults (will destroy any data on tag)`
+|`lf t55xx wipe          `|N       |`Wipe a T55xx tag and set defaults ( will destroy any data on tag )`
 
 
 ### lf trovan
@@ -1784,9 +1867,10 @@ Check column "offline" for their availability.
 |-------                  |------- |-----------
 |`mem spiffs help        `|Y       |`This help`
 |`mem spiffs test        `|N       |`Perform SPIFFS Operations tests`
-|`mem spiffs copy        `|N       |`Copy a file to another (destructively) in SPIFFS file system`
+|`mem spiffs copy        `|N       |`Copy a file to another ( destructively ) in SPIFFS file system`
 |`mem spiffs check       `|N       |`Check/try to defrag faulty/fragmented file system`
 |`mem spiffs dump        `|N       |`Dump a file from SPIFFS file system`
+|`mem spiffs format      `|N       |`Erase and recreate SPIFFS file system   * dangerous *`
 |`mem spiffs info        `|N       |`File system information and usage statistics`
 |`mem spiffs mount       `|N       |`Mount the SPIFFS file system if not already mounted`
 |`mem spiffs remove      `|N       |`Remove a file from SPIFFS file system`
@@ -1842,6 +1926,16 @@ Check column "offline" for their availability.
 |`nfc type2 help         `|Y       |`This help`
 
 
+### nfc type3
+
+ { NFC Forum Tag Type 3...             }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`nfc type3 read         `|N       |`read NFC Forum Tag Type 3`
+|`nfc type3 help         `|Y       |`This help`
+
+
 ### nfc type4a
 
  { NFC Forum Tag Type 4 ISO14443A...   }
@@ -1863,6 +1957,16 @@ Check column "offline" for their availability.
 |-------                  |------- |-----------
 |`nfc type4b read        `|N       |`read NFC Forum Tag Type 4 B`
 |`nfc type4b help        `|Y       |`This help`
+
+
+### nfc type5
+
+ { NFC Forum Tag Type 5...             }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`nfc type5 read         `|N       |`read NFC Forum Tag Type 5`
+|`nfc type5 help         `|Y       |`This help`
 
 
 ### nfc mf
@@ -1896,11 +2000,128 @@ Check column "offline" for their availability.
 |command                  |offline |description
 |-------                  |------- |-----------
 |`piv help               `|Y       |`This help`
+|`piv dump               `|N       |`Save the data objects and certificates to file`
+|`piv info               `|N       |`Tag information`
 |`piv select             `|N       |`Select the PIV applet`
 |`piv getdata            `|N       |`Gets a container on a PIV card`
 |`piv authsign           `|N       |`Authenticate with the card`
 |`piv scan               `|N       |`Scan PIV card for known containers`
+|`piv verify             `|N       |`Show PIN tries left, or check a PIN`
 |`piv list               `|Y       |`List ISO7816 history`
+
+
+### pm5
+
+ { Proxmark5 hardware commands... }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`pm5 help               `|Y       |`This help`
+|`pm5 ant                `|N       |`Control the antennal of pm5`
+|`pm5 factory            `|N       |`Get/Set the PM5 factory data`
+|`pm5 powersave          `|N       |`Show/set the PM5 power-save idle ( runtime only )`
+|`pm5 qc                 `|N       |`Perform QC test ( hardware or IO ) for the PM5`
+|`pm5 rtttl              `|N       |`Play an RTTTL string or file on the PM5 buzzer`
+
+
+### pm5 fpga
+
+ { FPGA commands... }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`pm5 fpga help          `|Y       |`This help`
+|`pm5 fpga pwrpwm        `|N       |`Adjust the input voltage of the driver through FPGA.`
+|`pm5 fpga upgrade       `|N       |`Upgrade PM5 FPGA firmware`
+
+
+### pm5 cep
+
+ { CEP ( Type-C Extended Port ) commands... }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`pm5 cep help           `|Y       |`This help`
+
+
+### pm5 cep logic
+
+ { CEP bus logic logger: start/stop/status/fetch ( PLATFORM_EXTRAS=CEPLOGIC ) }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`pm5 cep logic help     `|Y       |`This help`
+|`pm5 cep logic clear    `|N       |`Stop and discard the captured trace`
+|`pm5 cep logic fetch    `|N       |`Pull the trace, as a VCD file and/or a plot`
+|`pm5 cep logic start    `|N       |`Start recording CEP bus traffic`
+|`pm5 cep logic status   `|N       |`Show recorder state ( running/entries/overflow )`
+|`pm5 cep logic stop     `|N       |`Stop recording`
+
+
+### pm5 icsd
+
+ { ICSD ( USB host CDC ) commands... }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`pm5 icsd help          `|Y       |`This help`
+|`pm5 icsd bits          `|N       |`Query bit config ( sends "BITS" )`
+|`pm5 icsd brute         `|N       |`Start brute force ( sends "BRUTE" )`
+|`pm5 icsd clear         `|N       |`Clear device state ( sends "CLEAR" )`
+|`pm5 icsd dump          `|N       |`Dump a slot ( sends "DUMP <slot>" )`
+|`pm5 icsd init          `|N       |`Start the CEP USB host again after an error`
+|`pm5 icsd mode          `|N       |`Set mode ( sends "MODE <bridge|sniff>" )`
+|`pm5 icsd raw           `|N       |`Send an arbitrary command string`
+|`pm5 icsd rd            `|N       |`Read a card frame ( sends "RD" )`
+|`pm5 icsd status        `|N       |`State of the USB host and USB ID of the device`
+|`pm5 icsd timeout       `|N       |`Set device timeout ( sends "TIMEOUT <ms>" )`
+|`pm5 icsd who           `|N       |`Identify the device ( sends "Who" )`
+
+
+### pm5 bwm
+
+ { BWM ( battery/wireless module ) commands... }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`pm5 bwm help           `|Y       |`This help`
+|`pm5 bwm charge         `|N       |`Enable/disable battery charging ( one-shot )`
+|`pm5 bwm idle           `|N       |`Show/set power-off after idle on battery`
+|`pm5 bwm info           `|N       |`Show BWM chip, heap, forwarding and runtime stats`
+|`pm5 bwm name           `|N       |`Get/set the BWM BLE advertising name`
+|`pm5 bwm powersave      `|N       |`Show/set the BWM power-save switch ( DFS, light sleep, slow adv )`
+|`pm5 bwm setcap         `|N       |`Set fuel-gauge design capacity ( run once after battery change )`
+|`pm5 bwm unplug         `|N       |`Show/set power-off when the USB cable is pulled`
+|`pm5 bwm upgrade        `|N       |`Reflash BWM ( ESP32 ) firmware over the BWM link, no header`
+|`pm5 bwm vchg           `|N       |`Set charger charge-voltage target ( default 4200 mV )`
+
+
+### pm5 bwm ble
+
+ { BLE: on/off, pairing, bonded devices, TX power... }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`pm5 bwm ble help       `|Y       |`This help`
+|`pm5 bwm ble forget     `|N       |`Remove bonded devices`
+|`pm5 bwm ble off        `|N       |`Switch BLE off ( persisted ) - nothing can connect`
+|`pm5 bwm ble on         `|N       |`Switch BLE on ( persisted )`
+|`pm5 bwm ble pairing    `|N       |`Require pairing with a passkey, set the passkey`
+|`pm5 bwm ble status     `|N       |`Show BLE settings: on/off, pairing, bonded devices, TX power`
+|`pm5 bwm ble txpower    `|N       |`Set advertising / connection TX power`
+
+
+### pm5 bwm wifi
+
+ { WiFi: on/off, status, modem sleep... }
+
+|command                  |offline |description
+|-------                  |------- |-----------
+|`pm5 bwm wifi help      `|Y       |`This help`
+|`pm5 bwm wifi off       `|N       |`Turn WiFi fully off, back to BLE only ( persisted )`
+|`pm5 bwm wifi on        `|N       |`Join a network and start the TCP ( or UDP ) server for a tcp: / udp: connection`
+|`pm5 bwm wifi sleep     `|N       |`Show/set the modem sleep type ( none/min/max )`
+|`pm5 bwm wifi status    `|N       |`Show WiFi state, IP and modem sleep type`
 
 
 ### reveng
@@ -1918,6 +2139,7 @@ Check column "offline" for their availability.
 |`smart help             `|Y       |`This help`
 |`smart list             `|Y       |`List ISO 7816 history`
 |`smart brute            `|N       |`Bruteforce SFI`
+|`smart ccid             `|N       |`Turn pm3 into a USB CCID reader for the SIM slot`
 |`smart info             `|N       |`Tag information`
 |`smart pcsc             `|Y       |`Turn pm3 into pcsc reader and relay to host OS via vpcd`
 |`smart pps              `|N       |`Run an ISO 7816-3 PPS exchange`
@@ -1977,8 +2199,8 @@ Check column "offline" for their availability.
 |-------                  |------- |-----------
 |`wiegand help           `|Y       |`This help`
 |`wiegand list           `|Y       |`List available wiegand formats`
-|`wiegand encode         `|Y       |`Encode to wiegand raw hex (currently for HID Prox)`
-|`wiegand decode         `|Y       |`Convert raw hex to decoded wiegand format (currently for HID Prox)`
+|`wiegand encode         `|Y       |`Encode to wiegand raw hex ( currently for HID Prox )`
+|`wiegand decode         `|Y       |`Convert raw hex to decoded wiegand format ( currently for HID Prox )`
 |`wiegand downgrade      `|Y       |`Downgrade a HID credential to iCLASS, MIFARE Classic or HID Prox`
 
 

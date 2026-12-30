@@ -298,7 +298,7 @@ static int CmdKeriDemod(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("r", "raw", "<hex>", "raw hex data. 8 bytes (MS/Internal) or 16 bytes (NXT)"),
+        arg_str0("r", "raw", "<hex>", "raw hex data. 8 bytes ( MS/Internal ) or 16 bytes ( NXT )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -347,7 +347,7 @@ static int CmdKeriDemod(const char *Cmd) {
         return PM3_SUCCESS;
     }
 
-    PrintAndLogEx(FAILED, "Raw data must be 8 bytes (MS/Internal) or 16 bytes (NXT), got " _YELLOW_("%d"), raw_len);
+    PrintAndLogEx(FAILED, "Raw data must be 8 bytes ( MS/Internal ) or 16 bytes ( NXT ), got " _YELLOW_("%d"), raw_len);
     return PM3_EINVARG;
 }
 
@@ -393,7 +393,7 @@ static int CmdKeriClone(const char *Cmd) {
         arg_str0("t",  "type", "<m|i|n>", "Type m - MS, i - Internal ID, n - NXT"),
         arg_int0(NULL, "fc",   "<dec>", "Facility Code"),
         arg_int0(NULL, "cn",   "<dec>", "KERI card ID"),
-        arg_str0("r",  "raw",  "<hex>", "raw hex data. 8 bytes (MS/Internal) or 16 bytes (NXT)"),
+        arg_str0("r",  "raw",  "<hex>", "raw hex data. 8 bytes ( MS/Internal ) or 16 bytes ( NXT )"),
         arg_lit0(NULL, "q5", "specify writing to Q5/T5555 tag"),
         arg_lit0(NULL, "em", "specify writing to EM4305/4469 tag"),
         arg_param_end
@@ -441,7 +441,7 @@ static int CmdKeriClone(const char *Cmd) {
             return PM3_EINVARG;
         }
         if (bytes_to_num(raw, 4) != 0x00010101) {
-            PrintAndLogEx(FAILED, "Invalid Keri NXT preamble (expected 00010101)");
+            PrintAndLogEx(FAILED, "Invalid Keri NXT preamble ( expected 00010101 )");
             return PM3_EINVARG;
         }
 
@@ -451,7 +451,7 @@ static int CmdKeriClone(const char *Cmd) {
         }
 
         if (q5) {
-            blocks[0] = T5555_FIXED | T5555_MODULATION_FSK2 | T5555_INVERT_OUTPUT | T5555_SET_BITRATE(50) | 4 << T5555_MAXBLOCK_SHIFT;
+            blocks[0] = T5555_FIXED | T5555_MODULATION_FSK2a | T5555_SET_BITRATE(50) | 4 << T5555_MAXBLOCK_SHIFT;
             snprintf(cardtype, sizeof(cardtype), "Q5/T5555");
         } else if (em) {
             PrintAndLogEx(WARNING, "Beware some EM4305 tags don't support FSK and datarate = RF/50, check your tag copy!");
@@ -542,7 +542,7 @@ static int CmdKeriClone(const char *Cmd) {
     if (em) {
         res = em4x05_clone_tag(blocks, block_count, 0, false);
     } else {
-        res = clone_t55xx_tag(blocks, block_count);
+        res = clone_t55xx_tag(blocks, block_count, q5);
     }
 
     PrintAndLogEx(SUCCESS, "Done!");
@@ -562,11 +562,11 @@ static int CmdKeriSim(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0(NULL, "id", "<dec>", "KERI card ID (Internal ID)"),
+        arg_u64_0(NULL, "id", "<dec>", "KERI card ID ( Internal ID )"),
         arg_str0("t", "type", "<m|i|n>", "Type m - MS, i - Internal ID, n - NXT"),
-        arg_int0(NULL, "fc", "<dec>", "Facility Code (for MS)"),
+        arg_int0(NULL, "fc", "<dec>", "Facility Code ( for MS )"),
         arg_int0(NULL, "cn", "<dec>", "Card Number"),
-        arg_str0("r", "raw", "<hex>", "raw hex data. 8 bytes (MS/Internal) or 16 bytes (NXT)"),
+        arg_str0("r", "raw", "<hex>", "raw hex data. 8 bytes ( MS/Internal ) or 16 bytes ( NXT )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -600,7 +600,7 @@ static int CmdKeriSim(const char *Cmd) {
             return PM3_EINVARG;
         }
         if (bytes_to_num(raw, 4) != 0x00010101) {
-            PrintAndLogEx(FAILED, "Invalid Keri NXT preamble (expected 00010101)");
+            PrintAndLogEx(FAILED, "Invalid Keri NXT preamble ( expected 00010101 )");
             return PM3_EINVARG;
         }
 
@@ -643,7 +643,7 @@ static int CmdKeriSim(const char *Cmd) {
         int card = (cn_arg != -1) ? cn_arg : ((id_arg != UINT64_MAX) ? (int)id_arg : -1);
         int fc = (fc_arg == -1) ? 0 : fc_arg;
         if (card < 0 || fc < 0) {
-            PrintAndLogEx(FAILED, "Must specify non-negative --cn (or --id) for Keri MS");
+            PrintAndLogEx(FAILED, "Must specify non-negative --cn ( or --id ) for Keri MS");
             return PM3_EINVARG;
         }
         if (fc > 31 || card > 0x3FFFFF) {

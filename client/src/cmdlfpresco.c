@@ -158,7 +158,8 @@ static int CmdPrescoReader(const char *Cmd) {
     }
 
     do {
-        lf_read(false, 12000);
+        // room for two preambles
+        lf_read(false, 14000);
         demodPresco(!cm);
     } while (cm && (kbd_enter_pressed() == false));
     return PM3_SUCCESS;
@@ -237,12 +238,12 @@ static int CmdPrescoClone(const char *Cmd) {
 
     if ((sitecode & 0xFF) != sitecode) {
         sitecode &= 0xFF;
-        PrintAndLogEx(INFO, "Site code truncated to 8-bits (Presco): %u", sitecode);
+        PrintAndLogEx(INFO, "Site code truncated to 8-bits ( Presco ): %u", sitecode);
     }
 
     if ((usercode & 0xFFFF) != usercode) {
         usercode &= 0xFFFF;
-        PrintAndLogEx(INFO, "User code truncated to 16-bits (Presco): %u", usercode);
+        PrintAndLogEx(INFO, "User code truncated to 16-bits ( Presco ): %u", usercode);
     }
 
     blocks[1] = 0x10D00000; //preamble
@@ -262,7 +263,7 @@ static int CmdPrescoClone(const char *Cmd) {
     if (em) {
         res = em4x05_clone_tag(blocks, ARRAYLEN(blocks), 0, false);
     } else {
-        res = clone_t55xx_tag(blocks, ARRAYLEN(blocks));
+        res = clone_t55xx_tag(blocks, ARRAYLEN(blocks), q5);
     }
     PrintAndLogEx(SUCCESS, "Done!");
     PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`lf presco reader`") " to verify");
@@ -315,12 +316,12 @@ static int CmdPrescoSim(const char *Cmd) {
 
     if ((sitecode & 0xFF) != sitecode) {
         sitecode &= 0xFF;
-        PrintAndLogEx(INFO, "Site code truncated to 8-bits (Presco): %u", sitecode);
+        PrintAndLogEx(INFO, "Site code truncated to 8-bits ( Presco ): %u", sitecode);
     }
 
     if ((usercode & 0xFFFF) != usercode) {
         usercode &= 0xFFFF;
-        PrintAndLogEx(INFO, "User code truncated to 16-bits (Presco): %u", usercode);
+        PrintAndLogEx(INFO, "User code truncated to 16-bits ( Presco ): %u", usercode);
     }
 
     PrintAndLogEx(SUCCESS, "Simulating Presco - Site Code: " _GREEN_("%u") " User Code: " _GREEN_("%u") " Full Code: " _GREEN_("%08X")

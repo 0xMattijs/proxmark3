@@ -64,6 +64,8 @@
 #define BWM_GAUGE_FCC        0x0E   // mAh, FullChargeCapacity (health: FCC/design cap)
 #define BWM_GAUGE_CURRENT    0x10   // signed mA
 #define BWM_GAUGE_SOC        0x1C   // %
+#define BQ_FLAG_CFGUPDATE    0x0010   // Flags() bits
+#define BQ_FLAG_ITPOR        0x0020   // gauge was reset, on ROM defaults
 #define BQ_CTRL_CHEM_ID      0x0008   // Control() subcommands (SLUUCD5)
 #define BQ_CTRL_CHEM_B       0x0031   // select chem ID 1202
 #define BQ_CHEM_ID_4V2       0x1202   // 4.2 V profile
@@ -95,7 +97,7 @@ void bwm_charger_kick(void) {
     if (v & BWM_CHG_FET_DIS) {
         uint8_t nv = v & ~BWM_CHG_FET_DIS;
         if (I2C_BufferWrite(&nv, 1, BWM_CHG_REG_MAINCTL, BWM_CHG_ADDR)) {
-            Dbprintf("[BWM] charger was FET-disabled (0x%02x) - path re-enabled", v);
+            Dbprintf("[BWM] charger was FET-disabled ( 0x%02x ) - path re-enabled", v);
         } else {
             Dbprintf(_RED_("[BWM] charger FET-disabled; re-enable write failed"));
         }
@@ -146,7 +148,7 @@ void bwm_print_battery_status(void) {
     uint8_t mainctl = 0, f1 = 0, fault = 0, sysstat = 0;
     bool chg_ok = (I2C_BufferRead(&mainctl, 1, BWM_CHG_REG_MAINCTL, BWM_CHG_ADDR) > 0);
     bool stat_ok = false;
-    char line[150] = {0};    // charger detail, printed last
+    char line[200] = {0};    // charger detail, printed last
     char setup[100] = {0};   // charge profile, debug level
     if (chg_ok) {
         char *p = line;
@@ -167,7 +169,7 @@ void bwm_print_battery_status(void) {
         }
 
         if (mainctl & BWM_CHG_FET_DIS) {
-            p += sprintf(p, ", " _RED_("FET_DIS (VMIX off / shipping)"));
+            p += sprintf(p, ", " _RED_("FET_DIS") " ( " _RED_("VMIX off / shipping") " )");
         }
 
         if (fault == 0) {
@@ -224,11 +226,11 @@ void bwm_print_battery_status(void) {
 
         // state of charge: green >= 50 %, yellow >= 20 %, else red
         if (info.soc_pct >= 50) {
-            p += sprintf(p, _GREEN_("%u %%"), info.soc_pct);
+            p += sprintf(p, _GREEN_("%u") "%%", info.soc_pct);
         } else if (info.soc_pct >= 20) {
-            p += sprintf(p, _YELLOW_("%u %%"), info.soc_pct);
+            p += sprintf(p, _YELLOW_("%u") "%%", info.soc_pct);
         } else {
-            p += sprintf(p, _RED_("%u %%"), info.soc_pct);
+            p += sprintf(p, _RED_("%u") "%%", info.soc_pct);
         }
 
         p += sprintf(p, "  %u.%02u V  ", info.voltage_mv / 1000, (info.voltage_mv % 1000) / 10);
@@ -274,11 +276,11 @@ void bwm_print_battery_status(void) {
         if (info.full_charge_mah > 0) {
             char health[30] = {0};
             if (info.health_pct >= 80) {
-                sprintf(health, _GREEN_("%u %%"), info.health_pct);
+                sprintf(health, _GREEN_("%u") "%%", info.health_pct);
             } else if (info.health_pct >= 60) {
-                sprintf(health, _YELLOW_("%u %%"), info.health_pct);
+                sprintf(health, _YELLOW_("%u") "%%", info.health_pct);
             } else {
-                sprintf(health, _RED_("%u %%"), info.health_pct);
+                sprintf(health, _RED_("%u") "%%", info.health_pct);
             }
             Dbprintf("  Capacity............ %u / %u mAh, health %s", info.remaining_mah, info.full_charge_mah, health);
         } else {
@@ -290,10 +292,10 @@ void bwm_print_battery_status(void) {
             bq_read_control(BQ_CTRL_CHEM_ID, &chem);
             bq_read_terminate(&term);
             Dbprintf("  Gauge............... %u mV, %d mA, design %u mAh, empty at %u mV, chem %04x%s", info.voltage_mv, info.current_ma,
-                     info.design_cap_mah, term, chem, (chem == BQ_CHEM_ID_4V2) ? " (4.2 V)" : _RED_(" (not the 4.2 V profile)"));
+                     info.design_cap_mah, term, chem, (chem == BQ_CHEM_ID_4V2) ? " ( 4.2 V )" : " ( " _RED_("not the 4.2 V profile") " )");
         }
     } else {
-        Dbprintf("  Fuel gauge.......... " _RED_("not responding") " (BQ27427 absent or I2C down)");
+        Dbprintf("  Fuel gauge.......... " _RED_("not responding") " ( BQ27427 absent or I2C down )");
     }
 
     // VIN_FAULT only means no input power while running on battery
@@ -304,7 +306,7 @@ void bwm_print_battery_status(void) {
 
     // charger detail only at debug level or when something is wrong
     if (chg_ok == false) {
-        Dbprintf("  Charger............. " _RED_("not responding") " (BWM absent or I2C down)");
+        Dbprintf("  Charger............. " _RED_("not responding") " ( BWM absent or I2C down )");
     } else if ((g_dbglevel >= DBG_DEBUG) || real_fault || (mainctl & BWM_CHG_FET_DIS)) {
         Dbprintf("  Charger............. %s", line);
     }
@@ -495,9 +497,9 @@ bool bwm_gauge_provision_capacity(uint16_t cap_mah) {
         if (bq_flags(&flags) == false) {
             return false;
         }
-    } while (((flags & 0x0010) == 0) && (++tries < 40));   // wait for CFGUPDATE (Flags bit 4), ~2 s
+    } while (((flags & BQ_FLAG_CFGUPDATE) == 0) && (++tries < 40));   // wait for CFGUPDATE (Flags bit 4), ~2 s
 
-    if ((flags & 0x0010) == 0) {
+    if ((flags & BQ_FLAG_CFGUPDATE) == 0) {
         return false;
     }
 
@@ -530,8 +532,8 @@ bool bwm_gauge_provision_capacity(uint16_t cap_mah) {
     if (!bq_control(0x0042)) return false;                    // SOFT_RESET (exit CFGUPDATE)
     tries = 0;
     do { WaitMS(50); if (!bq_flags(&flags)) return false; }
-    while (((flags & 0x0010) != 0) && (++tries < 40));
-    if ((flags & 0x0010) != 0) {
+    while (((flags & BQ_FLAG_CFGUPDATE) != 0) && (++tries < 40));
+    if ((flags & BQ_FLAG_CFGUPDATE) != 0) {
         return false;
     }
 
@@ -550,7 +552,7 @@ static void bwm_gauge_boot_check(void) {
         return;
     }
 
-    bool gauge_reset = ((flags & 0x0020) != 0);   // ITPOR
+    bool gauge_reset = ((flags & BQ_FLAG_ITPOR) != 0);   // ITPOR
     if ((gauge_reset == false) && (chem == BQ_CHEM_ID_4V2) && (term == BQ_TERMINATE_MV)) {
         return;
     }

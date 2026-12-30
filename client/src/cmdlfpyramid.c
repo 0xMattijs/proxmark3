@@ -39,6 +39,15 @@
 
 static int CmdHelp(const char *Cmd);
 
+// data bits (parity removed) shared by every Anytime Fitness fob seen so far.
+// 11, 28 zeros, then 21 fixed bits.  The 40 bits after it differ per fob.
+static const uint8_t pyramid_anytime_prefix[] = {
+    1, 1,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
+};
+
 //Pyramid Prox demod - FSK RF/50 with preamble of 0000000000000001  (always a 128 bit data stream)
 //print full Farpointe Data/Pyramid Prox ID and some bit format details if found
 static int pyramid_decode_bits(const uint8_t *bits, size_t len, bool is_raw) {
@@ -87,7 +96,7 @@ static int pyramid_decode_bits(const uint8_t *bits, size_t len, bool is_raw) {
     uint32_t rawHi3 = bytebits_to_byte(work, 32);
 
     if (is_raw && ((rawHi3 >> 16) != 0x0001 || checksum != checkCS)) {
-        PrintAndLogEx(DEBUG, "DEBUG: Error - Pyramid raw preamble/checksum invalid (%02X != %02X)", checksum, checkCS);
+        PrintAndLogEx(DEBUG, "DEBUG: Error - Pyramid raw preamble/checksum invalid ( %02X != %02X )", checksum, checkCS);
         return PM3_ESOFT;
     }
 
@@ -133,7 +142,13 @@ static int pyramid_decode_bits(const uint8_t *bits, size_t len, bool is_raw) {
 
     uint8_t fmtLen = (uint8_t)(plen - j - 1);
 
-    if (fmtLen == 26) {
+    // the 91 data bits start at work[7]
+    if (memcmp(work + 7, pyramid_anytime_prefix, sizeof(pyramid_anytime_prefix)) == 0) {
+        // 40 bits left after the shared prefix. Their meaning is not known yet.
+        uint32_t idHi = bytebits_to_byte(work + 58, 8);
+        uint32_t idLo = bytebits_to_byte(work + 66, 32);
+        PrintAndLogEx(SUCCESS, "Pyramid - len: " _GREEN_("%d") ", Anytime Fitness, ID: " _GREEN_("%02X%08X") ", Raw: %08x%08x%08x%08x", fmtLen, idHi, idLo, rawHi3, rawHi2, rawHi, rawLo);
+    } else if (fmtLen == 26) {
         uint32_t fc = bytebits_to_byte(work + 73, 8);
         uint32_t cardnum = bytebits_to_byte(work + 81, 16);
         uint32_t code1 = bytebits_to_byte(work + 72, fmtLen);
@@ -224,7 +239,7 @@ static int CmdPyramidDemod(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("r", "raw", "<hex>", "raw hex bytes (16 bytes)"),
+        arg_str0("r", "raw", "<hex>", "raw hex bytes ( 16 bytes )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -239,7 +254,7 @@ static int CmdPyramidDemod(const char *Cmd) {
 
     if (raw_len > 0) {
         if (raw_len != 16) {
-            PrintAndLogEx(FAILED, "Raw data must be 16 bytes (128-bit), got " _YELLOW_("%d"), raw_len);
+            PrintAndLogEx(FAILED, "Raw data must be 16 bytes ( 128-bit ), got " _YELLOW_("%d"), raw_len);
             return PM3_EINVARG;
         }
         uint8_t bits[128] = {0};
@@ -287,22 +302,22 @@ static int CmdPyramidClone(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "lf pyramid clone",
                   "clone a Farpointe/Pyramid tag to a T55x7, Q5/T5555 or EM4305/4469 tag.\n"
-                  "Supports 26-bit (8-bit FC, 16-bit CN) and 35-bit (17-bit FC, 16-bit CN) formats.",
+                  "Supports 26-bit ( 8-bit FC, 16-bit CN ) and 35-bit ( 17-bit FC, 16-bit CN ) formats.",
                   "lf pyramid clone --fc 123 --cn 11223         -> encode 26-bit for T55x7 tag\n"
+                  "lf pyramid clone --raw 00010101010101010101016eb35e5da4 -> idem, raw mode\n"
                   "lf pyramid clone --fmt 35 --fc 1000 --cn 123 -> encode 35-bit for T55x7 tag\n"
-                  "lf pyramid clone --raw 0001010101010101010440013223921c -> idem, raw mode\n"
                   "lf pyramid clone --fc 123 --cn 11223 --q5    -> encode for Q5/T5555 tag\n"
                   "lf pyramid clone --fc 123 --cn 11223 --em    -> encode for EM4305/4469\n"
                  );
 
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0(NULL, "fc", "<dec>", "8-bit (26b) or 17-bit (35b) facility code"),
+        arg_u64_0(NULL, "fc", "<dec>", "8-bit ( 26b ) or 17-bit ( 35b ) facility code"),
         arg_u64_0(NULL, "cn", "<dec>", "16-bit card number"),
         arg_lit0(NULL, "q5", "optional - specify writing to Q5/T5555 tag"),
         arg_lit0(NULL, "em", "optional - specify writing to EM4305/4469 tag"),
         arg_str0("r", "raw", "<hex>", "raw hex data. 16 bytes"),
-        arg_u64_0(NULL, "fmt", "<dec>", "format length 26|35 (default 26)"),
+        arg_u64_0(NULL, "fmt", "<dec>", "format length 26|35 ( default 26 )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -328,7 +343,7 @@ static int CmdPyramidClone(const char *Cmd) {
     }
 
     if (fmtlen != 26 && fmtlen != 35) {
-        PrintAndLogEx(FAILED, "Invalid format length %u (expected 26 or 35)", fmtlen);
+        PrintAndLogEx(FAILED, "Invalid format length %u ( expected 26 or 35 )", fmtlen);
         return PM3_EINVARG;
     }
 
@@ -351,6 +366,12 @@ static int CmdPyramidClone(const char *Cmd) {
         // --raw and --fc/cn are mutually exclusive
         if (use_raw) {
             PrintAndLogEx(FAILED, "Can't specify both raw and fc/cn at the same time");
+            return PM3_EINVARG;
+        }
+
+        uint32_t fc_max = (fmtlen == 35) ? 0x1FFFF : 0xFF;
+        if (fc > fc_max || cn > 0xFFFF) {
+            PrintAndLogEx(FAILED, "Facility code ( 0..%u ) or card number ( 0..65535 ) out of range", fc_max);
             return PM3_EINVARG;
         }
     }
@@ -391,7 +412,7 @@ static int CmdPyramidClone(const char *Cmd) {
 
     // Q5
     if (q5) {
-        blocks[0] = T5555_FIXED | T5555_MODULATION_FSK2 | T5555_INVERT_OUTPUT | T5555_SET_BITRATE(50) | 4 << T5555_MAXBLOCK_SHIFT;
+        blocks[0] = T5555_FIXED | T5555_MODULATION_FSK2a | T5555_SET_BITRATE(50) | 4 << T5555_MAXBLOCK_SHIFT;
         snprintf(cardtype, sizeof(cardtype), "Q5/T5555");
     }
     // EM4305
@@ -414,7 +435,7 @@ static int CmdPyramidClone(const char *Cmd) {
     if (em) {
         res = em4x05_clone_tag(blocks, ARRAYLEN(blocks), 0, false);
     } else {
-        res = clone_t55xx_tag(blocks, ARRAYLEN(blocks));
+        res = clone_t55xx_tag(blocks, ARRAYLEN(blocks), q5);
     }
     PrintAndLogEx(SUCCESS, "Done!");
     PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`lf pyramid reader`") " to verify");
@@ -426,7 +447,7 @@ static int CmdPyramidSim(const char *Cmd) {
     CLIParserInit(&ctx, "lf pyramid sim",
                   "Enables simulation of Farpointe/Pyramid card with specified card number.\n"
                   "Simulation runs until the button is pressed or another USB command is issued.\n"
-                  "Supports 26-bit (8-bit FC, 16-bit CN) and 35-bit (17-bit FC, 16-bit CN) formats.",
+                  "Supports 26-bit ( 8-bit FC, 16-bit CN ) and 35-bit ( 17-bit FC, 16-bit CN ) formats.",
                   "lf pyramid sim --fc 123 --cn 1337\n"
                   "lf pyramid sim --fmt 35 --fc 1000 --cn 1337\n"
                   "lf pyramid sim --raw 0001010101010101010440013223921c"
@@ -434,10 +455,10 @@ static int CmdPyramidSim(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0(NULL, "fc", "<dec>", "8-bit (26b) or 17-bit (35b) facility code"),
+        arg_u64_0(NULL, "fc", "<dec>", "8-bit ( 26b ) or 17-bit ( 35b ) facility code"),
         arg_u64_0(NULL, "cn", "<dec>", "16-bit card number"),
         arg_str0("r", "raw", "<hex>", "raw hex data. 16 bytes"),
-        arg_u64_0(NULL, "fmt", "<dec>", "format length 26|35 (default 26)"),
+        arg_u64_0(NULL, "fmt", "<dec>", "format length 26|35 ( default 26 )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -455,7 +476,7 @@ static int CmdPyramidSim(const char *Cmd) {
     }
 
     if (fmtlen != 26 && fmtlen != 35) {
-        PrintAndLogEx(FAILED, "Invalid format length %u (expected 26 or 35)", fmtlen);
+        PrintAndLogEx(FAILED, "Invalid format length %u ( expected 26 or 35 )", fmtlen);
         return PM3_EINVARG;
     }
 
@@ -480,6 +501,12 @@ static int CmdPyramidSim(const char *Cmd) {
             PrintAndLogEx(FAILED, "Can't specify both raw and fc/cn at the same time");
             return PM3_EINVARG;
         }
+
+        uint32_t fc_max = (fmtlen == 35) ? 0x1FFFF : 0xFF;
+        if (fc > fc_max || cn > 0xFFFF) {
+            PrintAndLogEx(FAILED, "Facility code ( 0..%u ) or card number ( 0..65535 ) out of range", fc_max);
+            return PM3_EINVARG;
+        }
     }
 
     uint8_t bs[sizeof(raw) * 8];
@@ -493,7 +520,7 @@ static int CmdPyramidSim(const char *Cmd) {
             PrintAndLogEx(ERR, "Error with tag bitstream generation.");
             return PM3_ESOFT;
         }
-        PrintAndLogEx(SUCCESS, "Simulating Farpointe/Pyramid (%u-bit) - Facility Code: " _YELLOW_("%u") ", CardNumber: " _YELLOW_("%u"), fmtlen, facilitycode, cardnumber);
+        PrintAndLogEx(SUCCESS, "Simulating Farpointe/Pyramid ( %u-bit ) - Facility Code: " _YELLOW_("%u") ", CardNumber: " _YELLOW_("%u"), fmtlen, facilitycode, cardnumber);
     } else {
         PrintAndLogEx(SUCCESS, "Simulating Farpointe/Pyramid - raw " _YELLOW_("%s"), sprint_hex_inrow(raw, sizeof(raw)));
         bytes_to_bytebits(raw, sizeof(raw), bs);
@@ -607,7 +634,7 @@ int detectPyramid(uint8_t *dest, size_t *size, int *waveStartIdx) {
 
     size_t orig_size = *size;
     size_t startIdx = 0;
-    uint8_t preamble[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1};
+    uint8_t preamble[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
     if (!preambleSearch(dest, preamble, sizeof(preamble), size, &startIdx)) {
         return -4; // preamble not found
     }

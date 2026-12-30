@@ -66,7 +66,7 @@ Useful docs:
 * [ISO15693](#iso15693)
   * [ISO15693 magic](#iso15693-magic)
 * [Multi](#multi)
-  * [UMC](#umc)
+  * [UMC (gen4)](#umc-gen4)
 * [Other](#other)
   * [SID](#sid)
   * [NSCK-II](#nsck-ii)
@@ -658,18 +658,28 @@ hf mf info
 Similar to Gen1A, but after first block 0 edit, tag no longer replies to 0x40 command.
 Were manufactured by iKey LLC as a replacement for [OTP](#fuid)
 
+Iron Logic readers got the `OTP 2` filter against this tag. The reader times the tag nonce (`nT`) after its first `AUTH`.
+OTP 2.0 answers in the earliest slot ISO14443-3 allows (`+0`, a slot is 128/fc, ~9.4 us).
+
+What the reader does with a tag which answers at `+0`:
+
+* `OTP 2` alone: spoils its answer (`{aR}`) in the first `AUTH` on purpose, so the tag never authenticates, then tries block 1 the same way.
+* `OTP 2` with `OTP 2+`: reads the tag, then authenticates to sector 2, **writes a new value to block 8** and rejects the tag.
+
 ### Characteristics
 
 * Initial UID is 00000000
 * BCC: unknown
 * SAK/ATQA: fixed
 * All bytes are 00 from factory wherever possible.
+* PRNG: hard
+* `nT` slot: `+0`
 
 ### Identify
 
 ^[Top](#top)
 
-Only possible before personalization.
+Before personalization:
 
 ```
 hf mf info
@@ -680,6 +690,20 @@ hf mf info
 [=] --- PRNG Information
 [+] Prng................. hard
 ```
+
+After personalization the Gen1 wakeup is gone, but the nonce timing and the hard PRNG stay:
+
+```
+hf mf info
+...
+[=] --- Magic Tag Information
+[+] Magic capabilities... OTP 2.0
+
+[=] --- PRNG Information
+[+] Prng................. hard
+```
+
+No key is needed for this check and nothing is written to the tag. An emulator which answers that early looks the same.
 
 ### Magic commands
 
@@ -781,10 +805,24 @@ Here is how the IC can be configured:
 
 * Other names:
   * MF-8 (RU)
-  * MF-3 (RU) - not susceptible to "field reset bug", a way to detect [OTP](#fuid) chips.
+  * MF-3 (RU) - not susceptible to "field reset bug", a way to detect [OTP](#fuid) chips. Caught by the `MF3` filter, see below.
   * MF-3.2 (RU) - static nonce `01200145`, potentially fixed chip which can bypass Iron Logic's filters.
   * M+ (CopyKEY) - chips presented as a universal alternative to more advanced Chinese ICs; only real difference is presence of rewritable sectors 16+17 and block 255 (readable after any auth)
 `
+
+Iron Logic readers got the `MF3` filter against MF-3. It was only seen on tags with SAK `08`: the reader sends `RATS` (`E080`) right after the first SAK, selects the tag again and times its answers. The tag is rejected when all of these match:
+
+* `RATS` is answered with a NAK (`4` on the measured tags)
+* `nT` comes in slot `+6` (`+0` is the earliest slot ISO14443-3 allows, a slot is 128/fc, ~9.4 us)
+* `READ` data comes in slot `+1`
+
+MF-3, common CUID, GDCUID and older FUID tags share this timing, so MF-3 can't be told apart from them. Tags which differ in at least one sign pass:
+
+* MF-8: `READ` in slot `+0`
+* MF-3.2 (static nonce): `READ` in slot `+0`, NAK `5` to `RATS`
+* [MF4](#mifare-classic-mf4): silent on `RATS`
+* CUID made to bypass the filter: silent on `RATS`, `nT` in slot `+3`, `READ` in slot `+0`
+
 ### Identify
 
 ^[Top](#top)
@@ -1069,6 +1107,7 @@ Possible tag wakeup mechanisms are:
   * Write hidden block: `A8xx+crc`, `[16 bytes data]+crc`
   * Read configuration: `E000+crc`
   * Write configuration: `E100+crc`; `[16 bytes data]+crc`
+  * **Note:** Magic Auth capabilities vary between USCUID implementations. Some variants accept `E0/E1` configuration access via Magic Auth but require Gen1a or GDM magic wakeup for `38/A8` hidden-block access.
 
 * **DANGER**
   * Set main memory and config to 00 `F000+crc`
@@ -1112,7 +1151,7 @@ To enable an option, set it to 5A.
 *** SAK - if the perso byte is enabled, this SAK is ignored, and the SAK in the hidden block is used instead.
 ```
 
-* backdoor enable:                       The master on/off switch for the magic wakeup backdoor. Bytes 0-1 = `7AFF` enable it (with access to the config block), `8500` disable it. When disabled the tag has no wakeup backdoor, and only the Magic Auth command (if enabled, see below) can reach the backdoor commands. This is byte 0-1 in the parsed `gdmgetcfg` output ("Magic wakeup enabled/disabled"). Note the guide's default example above (`8500...`) has it disabled. Works with bitflip (`hint: 8500 XOR FFFF = 7AFF`).
+* backdoor enable:                       The master on/off switch for the magic wakeup backdoor. Bytes 0-1 = `7AFF` enable it (with access to the config block), `8500` disable it. When disabled the tag has no wakeup backdoor. Magic Auth may still provide configuration or other backdoor access when enabled, but the supported commands depend on the USCUID implementation. This is byte 0-1 in the parsed `gdmgetcfg` output ("Magic wakeup enabled/disabled"). Note the guide's default example above (`8500...`) has it disabled. Works with bitflip (`hint: 8500 XOR FFFF = 7AFF`).
 * backdoor style:                        Selects *which* wakeup command sequence enters the backdoor. A tag uses exactly one style, chosen by byte 2:
 
   | Byte 2 | Style            | Wakeup sequence               | Client flag |
@@ -1120,7 +1159,7 @@ To enable an option, set it to 5A.
   | `00`   | Gen1a            | `40` (7 bit frame), then `43` | `--gen1a`   |
   | `85`   | GDM / alt / Gen4 | `20` (7 bit frame), then `23` | `--gdm`     |
 
-  Using the wrong style for a tag returns a `wupC1` / `wupGDM1` error - that means style mismatch, not a broken command.
+  Using the wrong style for a tag returns a `wupC1` / `wupGDM1` error - that means style mismatch, not a broken command. The `hf mf c*` commands only use the Gen1a style.
 
 * Block use of Key B if readable by ACL: Per the MF1ICS50 datasheet, if Key B is readable by the ACL, using it shall give a Cmd Error 04. This option controls whether it happens or not.
 * CUID mode:                             Allow direct write to block 0, instead of giving Cmd Error 04.
@@ -1170,9 +1209,17 @@ Sectors 2-15
 | `gdmsetblk` | Write a public block |
 | `gdmgethidblk` | Read hidden block |
 | `gdmsethidblk` | Write a hidden block |
+| `gdmload` | Load a 1K, 1K+, 2K or 4K dump from file or emulator memory, needs a gen1a/gdm wakeup |
 | `gdmsetuid` | Set 4-byte / 7-byte UID, or F3 perso (`--f3d`) |
 | `gdmwipe` | Wipe to a known clean 4-byte template (`-a` for 4K) |
 | `gdmsetsig` | Write EV1 signature (hidden blocks 5/6), enable sigsec, write default signature key sector |
+| `gdmgetsc` | Read one sector (0-15, 17), with `--2k` / `--4k` 0-31 / 0-39 |
+| `gdmview` | View card memory, 1K, 1K+, 2K or 4K |
+| `gdmsave` | Save card memory to a dump file (bin/json) or emulator memory, 1K, 1K+, 2K or 4K |
+
+`gdmview` and `gdmsave` read 1K+ (72 blocks) when `sigsec` is enabled in the config and the tag has hidden blocks, otherwise 1K. With `--2k` / `--4k` they read 128 / 256 blocks and no signature sector. Tested GDM tags have no sector 16, so blocks 64-67 are filled with MFC EV1 defaults. Sector 17 (blocks 68-71) is read from hidden blocks 4-7. `gdmsave` stores the UID the card selects with in block 0, which can differ from the block 0 on the card in 7-byte and F3 mode. The config block is not part of the dump. Magic Auth returns key A as 0 and can't read hidden blocks on tested tags, so `gdmsave` needs a magic wakeup there.
+
+`gdmload` reads back every block it writes, then switches the UID mode (4 or 7 byte, from block 0 of the dump) and enables or disables `sigsec`. It also turns shadow mode off and sets the config SAK to `08`, `18` for 4K, `19` for a MIFARE Classic 2K dump. Other config bytes are kept. GDM tags have no sector 16, so blocks 64-67 of a 1K+ dump are not written. Before a 2K or 4K load it checks that the card has that many blocks.
 
 ### libnfc commands
 
@@ -1182,7 +1229,9 @@ No implemented commands today
 ### Variations
 
 ^[Top](#top)
-| Factory configuration            | Name          |
+These are observed factory configurations, not safe configuration presets. In particular, do not copy the `"7 byte hard"` configuration onto another card without first preparing valid 7-byte UID personalization data. Several factory values also disable the magic wakeup backdoor (`8500`); use `gdmsetcfg --wakestyle` instead of copying a row when changing the wakeup method.
+
+| Observed factory configuration   | Name          |
 | -------------------------------- | ------------- |
 | 850000000000000000005A5A00000008 | GDM           |
 | 850000000000005A00FF005A00000008 | GDCUID        |
@@ -1217,6 +1266,17 @@ The idea of the filter is that old version's chip had an issue in the protocol i
 
 The reader could interrupt radiofield for 2-3 microseconds (standard pause in the bit period of ISO14443-2).
 After the response to first `26 (7)` command, but before the following `93 70` command. In that case original M1 card will stop the flow, but OTP will continue it.
+
+This check is the `OTP` filter of Iron Logic readers (`OTP 1` since `OTP 2` was added). How it works:
+
+* The reader selects the tag, then sends `26 (7)` until it gets an ATQA.
+* It makes one short pause in the field, without any frame around it.
+* It sends `93 70` with the known UID, skipping the anticollision (`93 20`).
+* Original tag goes back to idle because of the pause and stays silent. The reader selects it again and continues as usual.
+* Tag with the issue misses the pause and answers with SAK. The reader then sends a wrong answer (`{aR}`) in `AUTH`, so the tag never authenticates and is rejected.
+
+Not all FUIDs are caught by the Iron Logic `OTP 1` filter, it depends on the chip revision: only the ones which miss the pause are. The filter checks this issue, not the FUID itself, so other tags with it are caught too, i.e. MF-8 (CUID).
+FUIDs which pass it can still be caught by another Iron Logic filter, `MF3`, if they share the timing described in [CUID](#mifare-classic-directwrite-aka-gen2-aka-cuid) section.
 
 That issue led to the development of the filters against that card and discontinuation of the production.
 As a successor, [OTP 2.0](#mifare-classic-otp-20) was created for that market.
@@ -1322,7 +1382,7 @@ hf mf info
 
 The tag is positioned as "sealable UID", so that means you could use the same commands, as you could use for UID chip in a default state. But after the sealing (changing the configuration) tag will not answer to the backdoor commands and will behave as a normal Mifare Classic tag.
 
-*But at the same time there is some unidentified behavior, which doesn't fully corresponds the protocol and original Mifare Classic tags. So the tag could be filtered out with a protocol-based filters (i.e. Iron Logic OTP2 filter).*
+*But at the same time there is some unidentified behavior, which doesn't fully corresponds the protocol and original Mifare Classic tags. So the tag could be filtered out with a protocol-based filters.*
 
 ### Characteristics
 
@@ -2728,11 +2788,11 @@ Three kinds of UID changeable ISO15693 tags are known, called V1 (Gen1), V2 (Gen
 
 ^[Top](#top)
 
-| Kind | Blocks on tags tested | Set UID with |
-|------|-----------------------|--------------|
-| V1 (Gen1) | 28/40/56 | `hf 15 csetuid` |
-| V2 (Gen2) | 64 | `hf 15 csetuid --v2` |
-| V3 (Gen3) | 80 | `hf 15 csetuid --v3`, then `hf 15 cfinalize` |
+| Kind      | Blocks on tags tested | Set UID with                                 |
+| --------- | --------------------- | -------------------------------------------- |
+| V1 (Gen1) | 28/40/56              | `hf 15 csetuid`                              |
+| V2 (Gen2) | 64                    | `hf 15 csetuid --v2`                         |
+| V3 (Gen3) | 80                    | `hf 15 csetuid --v3`, then `hf 15 cfinalize` |
 
 The block counts come from the few tags tested, they are only a hint.
 
@@ -2849,7 +2909,7 @@ script run hf_15_magic -u E004013344556677
 
 ^[Top](#top)
 
-## UMC
+## UMC (gen4)
 
 ^[Top](#top)
 
@@ -2898,7 +2958,7 @@ The card will be identified only if the password is the default one. One can ide
 hf 14a raw -s -c -t 1000 CF00000000C6
 ```
 
-If the card is an Ultimate Magic Card, it returns 30 or 32 bytes.
+If the card is an Ultimate Magic Card, it returns 30-32 bytes. If CC returns 06A0 as the last two bytes and the config is 31-bytes long, it is a v2. If it returns 32-bytes, it is the original 06A0 which has broken features.
 
 ### Magic commands
 
@@ -2912,6 +2972,7 @@ There are two ways to program this card.
 
    2.  Use the hf_mf_ultimatecard.lua script commands designated but the `script run hf_mf_ultimatecard` examples. This script is nof fully compartible with new version UMC.
 
+   **NOTE**: Using this script with the 06A0 v2 is not ideal due to config mismatches. Avoid existing tools that write the full config (F0/F1 commands). You can reset the v2 to defaults with: hf 14a raw -sc -t 1000 CF00000000F000000000000002090978009102BDAC19131011121314151604001800FF0001
 
 script run hf_mf_ultimatecard.lua -h
 
@@ -3013,6 +3074,8 @@ The CF..CC command is commonly considered to be a way of determining UMC version
 - 02AA "Card type limited functionality"
 
 **NOTE**: Some versions (eg, 6666) return just the version + crc (4-bytes) others (eg, 06A0) return a zero padded version + crc (7-bytes).
+
+**NOTE**: As of October 2026 there is a new version of the 06A0 variant. This one has a 31-byte config instead of 32. It has working UL-C auth and more.
 
 ### Proxmark3 commands
 
@@ -3264,6 +3327,8 @@ hf 14a raw -s -c -t 1000 CF000000006B3F
 
 Despite varying memory structures on their specs, the UMC derives things like the PWD and PACK from fixed pages. The PWD is stored at E5 which matches the NTAG216/I2C transponders while the PACK is stored at 13 like an NTAG210 or an Ultralight EV1.
 
+**NOTE**: the 06A0 v2 sets its PW/PACK at the last two pages of the read range set by a 6B command. IE, for an NTAG216 use CF<pw>6BE6 and it will behave as you would expect a real transponder to re: writes and PW/PACK handling. It does not obfuscate them from a standard (30) read command as a legitimate transponder would.
+
 #### Set NTAG PWD
 
 ```
@@ -3277,7 +3342,7 @@ or
 ```
 script run hf_mf_ultimatecard -p <new 4-byte PWD>
 ```
-#### Set NTAG PACK
+#### Set NTAG PACK (06A0 v1)
 ```
 hf mfu wrbl -b 13 -d <2-byte PACK>0000
 ```
@@ -3289,6 +3354,11 @@ or
 ```
 script run hf_mf_ultimatecard -a <2-byte PACK>
 ```
+
+**NOTE**: version 06A0 v2 places the password and PACK on the two pages before the UMC's max read block.
+
+### UL EV1 Counter
+INCR_CNT doesn't respond. But READ_CNT does. Counter values are stored in the first three bytes of page 0xE7.
 
 ### Set shadow mode (GTU)
 
@@ -3308,7 +3378,7 @@ And these conclusions were made after a number of tests with UMC (new version, c
 
 Mode 1: For new card this mode looks like a bug. Reading/writing first two block use *buf23*. Reading other blocks use invalid region of memory and all returned data looks like pseudo-random. All acl looks like invalid. All data is readable by the keys and acl wich was written in *buf0*. Any writing operations in this mode use copy of *buf0* and only it. It`s not affected any other buffers. So if you change keys or/and acl you will must use new keys to read data.
 
-Example (not work with new UMC):
+Example (not work with 06A0 v1--works with v2):
 `script run hf_mf_ultimatecard -w 1 -g 00 -t 18 -u 04112233445566 -s 112233445566778899001122334455667788990011223344556677 -p FFFFFFFF -a 8080 -o 11111111 -g 01`
 
 * -w 1 = wipe the card in Ultralight Mode
@@ -3336,6 +3406,7 @@ hf 14a raw -s -c -t 1000 CF<passwd>32<1b param>
   * `01`: restore mode
     * WARNING: new UMC (06a0) cards return garbage data when using 01
   * `02`: disabled
+    * WARNING: 06a0 v2 cards restore in this mode
   * `03`: disabled, high speed R/W mode for Ultralight?
   * `04`: split mode, work with new UMC. With old UMC is untested.
 
