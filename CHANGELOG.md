@@ -4,6 +4,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 
 ## [unreleased][unreleased]
 - Added Python `pm3.send_command_ng()` / `pm3.wait_for_response_timeout()` bindings and `hf_14a_simapdu.py` - host-driven ISO 14443-4 emulation from Python, same as the Lua script (@0xMattijs)
+- Added `hf_14a_relay.py` / `relay_transport.py` / `relay_udp.py` - ISO 14443-4 APDU relay between two Proxmarks over a socket (ghost emulates to a reader, leech drives the card), direct TCP or hole-punched UDP with a stop-and-wait reliability shim and a rendezvous server; offline self-test (@0xMattijs)
 - Changed `pm5 bwm dump` and `HF_BWMSIM` - experimental: up to 8 dumps in slots, `--select`, `--erase`, list; each button start simulates the next one (@0xMattijs)
 - Added `pm5 bwm dump` and standalone mode `HF_BWMSIM` - experimental: simulate a MIFARE Classic 1K dump stored on the BWM (@0xMattijs)
 - Added `pm5 bwm run` - experimental: the BWM sends pm3 commands to the PM5 itself, first sequence pings it (@0xMattijs)
