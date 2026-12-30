@@ -56,12 +56,14 @@ typedef struct {
     bool pm3_present;
     bool help_dump_mode;
     bool show_hints;
+    bool beep; // PM5 buzzer when a slow command is done
     bool dense_output;
     bool window_changed; // track if plot/overlay pos/size changed to save on exit
     qtWindow_t plot;
     qtWindow_t overlay;
     bool overlay_sliders;
     bool incognito;
+    bool gui_skipped; // Qt not started for a single command or script
     char *defaultPaths[spItemCount]; // Array should allow loop searching for files
     clientdebugLevel_t client_debug_level;
     barMode_t bar_mode;

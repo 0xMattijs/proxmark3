@@ -104,10 +104,10 @@ int mf_dark_side(uint8_t blockno, uint8_t key_type, uint64_t *key) {
 
                     switch (package->isOK) {
                         case 2:
-                            PrintAndLogEx(FAILED, "Card is not vulnerable to Darkside attack (doesn't send NACK on authentication requests).");
+                            PrintAndLogEx(FAILED, "Card is not vulnerable to Darkside attack ( doesn't send NACK on authentication requests ).");
                             break;
                         case 3:
-                            PrintAndLogEx(FAILED, "Card is not vulnerable to Darkside attack (its random number generator is not predictable).");
+                            PrintAndLogEx(FAILED, "Card is not vulnerable to Darkside attack ( its random number generator is not predictable ).");
                             break;
                         case 4:
                             PrintAndLogEx(FAILED, "Card is not vulnerable to Darkside attack (its random number generator seems to be based on the wellknown");
@@ -146,7 +146,7 @@ int mf_dark_side(uint8_t blockno, uint8_t key_type, uint64_t *key) {
         uint32_t keycount = nonce2key(uid, nt, nr, ar, par_list, ks_list, &keylist);
 
         if (keycount == 0) {
-            PrintAndLogEx(FAILED, "Key not found (lfsr_common_prefix list is null). Nt = %08x", nt);
+            PrintAndLogEx(FAILED, "Key not found ( lfsr_common_prefix list is null ). Nt = %08x", nt);
             PrintAndLogEx(FAILED, "This is expected to happen in 25%% of all cases.");
             PrintAndLogEx(FAILED, "Trying again with a different reader nonce...");
             continue;
@@ -251,9 +251,13 @@ int mf_check_keys(uint8_t blockNo, uint8_t keyType, bool clear_trace, uint8_t ke
 // 2 == Time-out, aborting
 static int mf_check_keys_fast_impl(uint8_t sectorsCnt, uint8_t firstChunk, uint8_t lastChunk, uint8_t strategy,
                                    uint32_t size, uint8_t *keyBlock, sector_t *e_sector, bool use_flashmemory,
-                                   bool verbose, bool quiet, uint16_t singleSectorParams, const uint8_t *skip_sectors) {
+                                   bool verbose, bool quiet, uint16_t singleSectorParams, const uint8_t *skip_sectors, uint8_t *s1_sector) {
 
     uint64_t t2 = msclock();
+
+    if (s1_sector) {
+        *s1_sector = MFC_CHKKEYS_FAST_S1_UNKNOWN;
+    }
 
     if (size > MFC_CHKKEYS_FAST_MAX_KEYS) {
         PrintAndLogEx(WARNING, "chunk of %u keys is too large for one frame, max %zu", size, (size_t)MFC_CHKKEYS_FAST_MAX_KEYS);
@@ -314,11 +318,20 @@ static int mf_check_keys_fast_impl(uint8_t sectorsCnt, uint8_t firstChunk, uint8
     // time to convert the returned data.
     uint8_t curr_keys = (uint8_t)resp.status;
 
-    if ((singleSectorParams >> 15) & 1) {
+    // older firmware sends no strategy 1 byte
+    if (s1_sector) {
+        if (resp.length == 1) {
+            *s1_sector = resp.data.asBytes[0];
+        } else if (resp.length == 480 + 10 + 1) {
+            *s1_sector = resp.data.asBytes[490];
+        }
+    }
+
+    if (singleSectorParams & MFC_CHKKEYS_FAST_SINGLE_SECTOR) {
 
         if (curr_keys) {
             uint8_t block_no = singleSectorParams & 0xFF;
-            uint8_t key_type = (singleSectorParams >> 8) & 1;
+            uint8_t key_type = (singleSectorParams >> MFC_CHKKEYS_FAST_KEYTYPE_SHIFT) & 1;
             uint8_t sector_no = mfSectorNum(block_no);
             if (sector_no < sectorsCnt) {
                 e_sector[sector_no].Key[key_type] = bytes_to_num(resp.data.asBytes, MIFARE_KEY_SIZE);
@@ -342,8 +355,8 @@ static int mf_check_keys_fast_impl(uint8_t sectorsCnt, uint8_t firstChunk, uint8
         PrintAndLogEx(INFO, "Chunk %.1fs | found %u/%u keys (%u)", (float)(t2 / 1000.0), curr_keys, (sectorsCnt << 1), size);
     }
 
-    // all keys?
-    if (curr_keys == sectorsCnt * 2 || lastChunk) {
+    // all keys?  Newer firmware sends the key table on every chunk
+    if ((curr_keys == sectorsCnt * 2) || lastChunk || (resp.length == 480 + 10 + 1)) {
 
         // success array. each byte is status of key
         uint8_t arr[80];
@@ -389,7 +402,7 @@ static int mf_check_keys_fast_impl(uint8_t sectorsCnt, uint8_t firstChunk, uint8
         }
 
         // if some keys was found
-        if (curr_keys > 0)  {
+        if ((curr_keys > 0) && lastChunk)  {
             return PM3_EPARTIAL;
         }
 
@@ -403,19 +416,107 @@ static int mf_check_keys_fast_impl(uint8_t sectorsCnt, uint8_t firstChunk, uint8
 int mf_check_keys_fast_ex(uint8_t sectorsCnt, uint8_t firstChunk, uint8_t lastChunk, uint8_t strategy,
                           uint32_t size, uint8_t *keyBlock, sector_t *e_sector, bool use_flashmemory,
                           bool verbose, bool quiet, uint16_t singleSectorParams) {
-    return mf_check_keys_fast_impl(sectorsCnt, firstChunk, lastChunk, strategy, size, keyBlock, e_sector, use_flashmemory, verbose, quiet, singleSectorParams, NULL);
+    return mf_check_keys_fast_impl(sectorsCnt, firstChunk, lastChunk, strategy, size, keyBlock, e_sector, use_flashmemory, verbose, quiet, singleSectorParams, NULL, NULL);
 }
 
 // skip_sectors: 5 bytes, bit per sector the device leaves out
+// s1_sector: MFC_CHKKEYS_FAST_S1_* or the sector strategy 1 tried this chunk on
 int mf_check_keys_fast_skip(uint8_t sectorsCnt, uint8_t firstChunk, uint8_t lastChunk, uint8_t strategy,
-                            uint32_t size, uint8_t *keyBlock, sector_t *e_sector, bool verbose, const uint8_t *skip_sectors) {
-    return mf_check_keys_fast_impl(sectorsCnt, firstChunk, lastChunk, strategy, size, keyBlock, e_sector, false, verbose, false, 0, skip_sectors);
+                            uint32_t size, uint8_t *keyBlock, sector_t *e_sector, bool verbose, const uint8_t *skip_sectors, uint8_t *s1_sector) {
+    return mf_check_keys_fast_impl(sectorsCnt, firstChunk, lastChunk, strategy, size, keyBlock, e_sector, false, verbose, false, 0, skip_sectors, s1_sector);
 }
 
 int mf_check_keys_fast(uint8_t sectorsCnt, uint8_t firstChunk, uint8_t lastChunk, uint8_t strategy
                        , uint32_t size, uint8_t *keyBlock, sector_t *e_sector, bool use_flashmemory
                        , bool verbose) {
     return mf_check_keys_fast_ex(sectorsCnt, firstChunk, lastChunk, strategy, size, keyBlock, e_sector, use_flashmemory, verbose, false, 0);
+}
+
+// Nested nonces for the offline dictionary check. Room for pairs * 2 nonces in nt_enc and par_enc,
+// par_enc gets the 4 encrypted parity bits of each nonce. Older firmware sends a full reply, cut to pairs
+int mf_acquire_nested_nonces(uint8_t blockNo, uint8_t keyType, const uint8_t *key, uint8_t trgBlockNo, uint8_t trgKeyType,
+                             uint8_t pairs, bool init, bool field_off, uint32_t *cuid, uint32_t *nt_enc, uint8_t *par_enc, uint16_t *num) {
+
+    *num = 0;
+
+    mf_acquire_nonces_t payload = {
+        .blockno = blockNo,
+        .keytype = keyType,
+        .trg_blockno = trgBlockNo,
+        .trg_keytype = trgKeyType,
+        .flags = (init ? MF_ACQ_INIT : 0) | (field_off ? MF_ACQ_FIELD_OFF : 0) | ((uint32_t)pairs << MF_ACQ_PAIRS_SHIFT),
+    };
+    memcpy(payload.key, key, sizeof(payload.key));
+
+    clearCommandBuffer();
+    SendCommandNG(CMD_HF_MIFARE_ACQ_ENCRYPTED_NONCES, (uint8_t *)&payload, sizeof(payload));
+
+    PacketResponseNG resp;
+    if (WaitForResponseTimeout(CMD_HF_MIFARE_ACQ_ENCRYPTED_NONCES, &resp, 4000) == false) {
+        return PM3_ETIMEOUT;
+    }
+
+    // a static encrypted nonce still sends what it got
+    if ((resp.status != PM3_SUCCESS) && (resp.status != PM3_ESTATIC_NONCE)) {
+        return resp.status;
+    }
+
+    if (resp.length < sizeof(mf_nonces_resp_t)) {
+        return PM3_ESOFT;
+    }
+
+    const mf_nonces_resp_t *r = (const mf_nonces_resp_t *)resp.data.asBytes;
+    uint16_t got = MIN(r->num_nonces / 2, (resp.length - sizeof(mf_nonces_resp_t)) / MFC_NONCE_PAIR_SIZE);
+    got = MIN(got, pairs);
+
+    for (uint16_t i = 0; i < got; i++) {
+        const uint8_t *p = r->nonces + (i * MFC_NONCE_PAIR_SIZE);
+        nt_enc[i * 2] = bytes_to_num(p, 4);
+        nt_enc[(i * 2) + 1] = bytes_to_num(p + 4, 4);
+        par_enc[i * 2] = p[8] >> 4;
+        par_enc[(i * 2) + 1] = p[8] & 0x0F;
+    }
+
+    *cuid = r->cuid;
+    *num = got * 2;
+    return (got) ? PM3_SUCCESS : PM3_ESOFT;
+}
+
+// key decrypts the nested nonce to the parity bits the card sent
+static bool mf_nested_key_fits(uint64_t key, uint32_t cuid, uint32_t nt_enc, uint8_t par_enc) {
+    struct Crypto1State s;
+    crypto1_init(&s, key);
+    for (int8_t b = 3; b >= 0; b--) {
+        uint8_t enc = (nt_enc >> (8 * b)) & 0xFF;
+        uint8_t dec = crypto1_byte(&s, enc ^ ((cuid >> (8 * b)) & 0xFF), 1) ^ enc;
+        if (((par_enc >> b) & 1) != (filter(s.odd) ^ oddparity8(dec))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// offline nested dictionary check. Copies the keys that fit to out, returns how many.
+// From 8 nonces a key may miss one, a corrupted nonce doesn't drop the real key
+uint32_t mf_nested_dict_filter(uint32_t cuid, const uint32_t *nt_enc, const uint8_t *par_enc, uint16_t num,
+                               const uint8_t *keys, uint32_t key_cnt, uint8_t *out, uint32_t out_max) {
+    uint16_t miss_max = (num >= 8) ? 1 : 0;
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < key_cnt && n < out_max; k++) {
+        uint64_t key = bytes_to_num(keys + (k * MIFARE_KEY_SIZE), MIFARE_KEY_SIZE);
+        uint16_t miss = 0;
+        for (uint16_t i = 0; (i < num) && (miss <= miss_max); i++) {
+            if (mf_nested_key_fits(key, cuid, nt_enc[i], par_enc[i]) == false) {
+                miss++;
+            }
+        }
+
+        if (miss <= miss_max) {
+            memcpy(out + (n * MIFARE_KEY_SIZE), keys + (k * MIFARE_KEY_SIZE), MIFARE_KEY_SIZE);
+            n++;
+        }
+    }
+    return n;
 }
 
 // Trigger device to use a binary file on flash mem as keylist for mfCheckKeys.
@@ -1027,9 +1128,9 @@ int mf_eml_set_mem_xt(uint8_t *data, int blockNum, int blocksCount, int blockBtW
 }
 
 // "MAGIC" CARD
-int mf_chinese_set_uid(uint8_t *uid, uint8_t uidlen, const uint8_t *atqa, const uint8_t *sak, uint8_t *old_uid, uint8_t *verifed_uid, uint8_t wipecard, uint8_t gdm) {
+int mf_chinese_set_uid(uint8_t *uid, uint8_t uidlen, const uint8_t *atqa, const uint8_t *sak, uint8_t *old_uid, uint8_t *verifed_uid, uint8_t wipecard) {
 
-    uint8_t params = MAGIC_SINGLE | (gdm ? MAGIC_GDM_ALT_WUPC : MAGIC_WUPC);
+    uint8_t params = MAGIC_SINGLE | MAGIC_WUPC;
     uint8_t block0[MFBLOCK_SIZE];
     memset(block0, 0x00, sizeof(block0));
 
@@ -1080,7 +1181,7 @@ int mf_chinese_set_uid(uint8_t *uid, uint8_t uidlen, const uint8_t *atqa, const 
 
     res = mf_chinese_set_block(0, block0, NULL, params);
     if (res == PM3_SUCCESS) {
-        params = MAGIC_SINGLE | (gdm ? MAGIC_GDM_ALT_WUPC : MAGIC_WUPC);
+        params = MAGIC_SINGLE | MAGIC_WUPC;
         memset(block0, 0, sizeof(block0));
         res = mf_chinese_get_block(0, block0, params);
         if (res == 0) {
@@ -1092,13 +1193,13 @@ int mf_chinese_set_uid(uint8_t *uid, uint8_t uidlen, const uint8_t *atqa, const 
     return res;
 }
 
-int mf_chinese_wipe(uint8_t *uid, const uint8_t *atqa, const uint8_t *sak, uint8_t gdm) {
+int mf_chinese_wipe(uint8_t *uid, const uint8_t *atqa, const uint8_t *sak) {
     uint8_t block0[MFBLOCK_SIZE] = {0x00, 0x56, 0x78, 0xBB, 0x95, 0x08, 0x04, 0x00, 0x02, 0xB2, 0x1E, 0x24, 0x23, 0x27, 0x1E, 0x1D};
     // uint8_t block0[MFBLOCK_SIZE] = {0x04, 0x03, 0x02, 0x01, 0x04, 0x08, 0x04, 0x00, 0x64, 0xB9, 0x95, 0x11, 0x4D, 0x20, 0x42, 0x09};
     uint8_t blockD[MFBLOCK_SIZE] = {0x00};
     // default transport ACL
     uint8_t blockK[MFBLOCK_SIZE] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x07, 0x80, 0x69, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-    uint8_t params = MAGIC_SINGLE | (gdm ? MAGIC_GDM_ALT_WUPC : MAGIC_WUPC);
+    uint8_t params = MAGIC_SINGLE | MAGIC_WUPC;
 
     if (uid != NULL) {
         memcpy(block0, uid, 4);
@@ -1138,7 +1239,7 @@ int mf_chinese_wipe(uint8_t *uid, const uint8_t *atqa, const uint8_t *sak, uint8
         }
 
         if (res) {
-            PrintAndLogEx(ERR, "error setting block %d (%d)", blockNo, res);
+            PrintAndLogEx(ERR, "error setting block %d ( %d )", blockNo, res);
             return res;
         }
     }
@@ -1171,10 +1272,7 @@ int mf_chinese_set_block(uint8_t blockNo, uint8_t *data, uint8_t *uid, uint8_t p
     if (resp.status != PM3_SUCCESS) {
 
         uint8_t reason = (uint8_t)resp.reason;
-        if (reason == 4) {
-            PrintAndLogEx(NORMAL, "");
-            PrintAndLogEx(WARNING, "GDM magic write signature block failed");
-        } else if (reason == 5) {
+        if (reason == 5) {
             PrintAndLogEx(NORMAL, "");
             PrintAndLogEx(WARNING, "Write block failed");
         }
@@ -1356,9 +1454,14 @@ int detect_classic_prng(void) {
 *   FALSE is tag does not reply with a nonce
 */
 int detect_classic_auth(uint8_t key_type) {
+    return detect_classic_auth_block(0, key_type);
+}
+
+// same, against blockno. A block the card doesn't have gets no nonce
+int detect_classic_auth_block(uint8_t blockno, uint8_t key_type) {
 
     PacketResponseNG resp, respA;
-    uint8_t cmd[] = {MIFARE_AUTH_KEYA + key_type, 0x00};
+    uint8_t cmd[] = {MIFARE_AUTH_KEYA + key_type, blockno};
     uint32_t flags = ISO14A_CONNECT | ISO14A_CLEARTRACE | ISO14A_RAW | ISO14A_APPEND_CRC | ISO14A_NO_RATS;
 
     clearCommandBuffer();
@@ -1412,6 +1515,8 @@ int detect_classic_nackbug(bool verbose) {
 
         PrintAndLogEx(NORMAL, "." NOLF);
         if (kbd_enter_pressed()) {
+            SendCommandNG(CMD_BREAK_LOOP, NULL, 0);
+            PrintAndLogEx(WARNING, "\naborted via keyboard");
             return PM3_EOPABORTED;
         }
 
@@ -1461,7 +1566,7 @@ int detect_classic_nackbug(bool verbose) {
                     return PM3_SUCCESS;
                 }
                 default: {
-                    PrintAndLogEx(ERR, "errorcode from device  (" _RED_("%u") " )", ok);
+                    PrintAndLogEx(ERR, "errorcode from device  ( " _RED_("%u") " )", ok);
                     return PM3_EUNDEF;
                 }
             }
@@ -1516,7 +1621,7 @@ int detect_classic_static_encrypted_nonce_ex(uint8_t block_no, uint8_t key_type,
     cdata.key_type_nested = key_type_nested;
     memcpy(cdata.key_nested, key_nested, MIFARE_KEY_SIZE);
     cdata.nr_nonces = nr_nested;
-    cdata.resets = hardreset << 1 | reset;
+    cdata.resets = (reset ? MF_STATIC_ENC_RESET : 0) | (hardreset ? MF_STATIC_ENC_HARDRESET : 0);
     cdata.addread = addread;
     cdata.addauth = addauth;
     cdata.incblk2 = incblk2;
@@ -1614,7 +1719,7 @@ int detect_classic_static_encrypted_nonce(uint8_t block_no, uint8_t key_type, co
 
 // try to see if card responses to "Chinese magic backdoor" commands.
 // returns flag
-uint16_t detect_mf_magic(bool is_mfc, uint8_t key_type, uint64_t key) {
+uint16_t mf_magic_ident(bool is_mfc, uint8_t key_type, uint64_t key) {
 
     PacketResponseNG resp;
     clearCommandBuffer();
@@ -1635,6 +1740,10 @@ uint16_t detect_mf_magic(bool is_mfc, uint8_t key_type, uint64_t key) {
     if ((resp.status == PM3_SUCCESS) && resp.length == sizeof(uint16_t)) {
         isMagic = MemLeToUint2byte(resp.data.asBytes);
     }
+    return isMagic;
+}
+
+void mf_magic_print(uint16_t isMagic) {
 
     if (isMagic) {
         PrintAndLogEx(NORMAL, "");
@@ -1681,11 +1790,11 @@ uint16_t detect_mf_magic(bool is_mfc, uint8_t key_type, uint64_t key) {
     }
 
     if ((isMagic & MAGIC_FLAG_SUPER_GEN1) == MAGIC_FLAG_SUPER_GEN1) {
-        PrintAndLogEx(SUCCESS, "Magic capabilities... " _GREEN_("Super card ( ") _CYAN_("Gen 1") _GREEN_(" )"));
+        PrintAndLogEx(SUCCESS, "Magic capabilities... " _GREEN_("Super card") " ( " _CYAN_("Gen 1") " )");
     }
 
     if ((isMagic & MAGIC_FLAG_SUPER_GEN2) == MAGIC_FLAG_SUPER_GEN2) {
-        PrintAndLogEx(SUCCESS, "Magic capabilities... " _GREEN_("Super card ( ") _CYAN_("Gen 2") _GREEN_(" )"));
+        PrintAndLogEx(SUCCESS, "Magic capabilities... " _GREEN_("Super card") " ( " _CYAN_("Gen 2") " )");
     }
 
     if ((isMagic & MAGIC_FLAG_NTAG21X) == MAGIC_FLAG_NTAG21X) {
@@ -1695,6 +1804,15 @@ uint16_t detect_mf_magic(bool is_mfc, uint8_t key_type, uint64_t key) {
     if ((isMagic & MAGIC_FLAG_QL88) == MAGIC_FLAG_QL88) {
         PrintAndLogEx(SUCCESS, "Magic capabilities... " _GREEN_("QL88"));
     }
+
+    if ((isMagic & MAGIC_FLAG_OTP2) == MAGIC_FLAG_OTP2) {
+        PrintAndLogEx(SUCCESS, "Magic capabilities... " _GREEN_("OTP 2.0"));
+    }
+}
+
+uint16_t detect_mf_magic(bool is_mfc, uint8_t key_type, uint64_t key) {
+    uint16_t isMagic = mf_magic_ident(is_mfc, key_type, key);
+    mf_magic_print(isMagic);
     return isMagic;
 }
 

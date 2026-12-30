@@ -213,7 +213,7 @@ void SendCommandNG(uint16_t cmd, uint8_t *data, size_t len) {
     }
     uint16_t maxlen = g_conn.max_cmd_data_size;
     if (len > maxlen) {
-        PrintAndLogEx(WARNING, "Sending " _RED_("%zu") " bytes of payload is too much for this device (max " _YELLOW_("%u") "), abort", len, maxlen);
+        PrintAndLogEx(WARNING, "Sending " _RED_("%zu") " bytes of payload is too much for this device ( max " _YELLOW_("%u") " ), abort", len, maxlen);
         return;
     }
 
@@ -455,6 +455,28 @@ bool IsReconnectedOk(void) {
     return ret;
 }
 
+// Longest a TCP link may stall inside a reply frame, WiFi power save runs past the rx timeout
+#define COMM_TCP_FRAME_STALL_MS 3000
+
+// TCP delivers a stalled frame late. USB, serial and BLE deliver it whole, UDP may lose it
+static bool frame_may_stall(void) {
+    return (g_conn.send_via_ip == PM3_TCPv4) || (g_conn.send_via_ip == PM3_TCPv6);
+}
+
+// Reads the rest of a started frame, on TCP until deadline
+static int uart_receive_rest(uint8_t *buf, uint32_t len, uint32_t *rxlen, uint64_t deadline) {
+    do {
+        uint32_t got = 0;
+        int res = uart_receive(sp, buf + *rxlen, len - *rxlen, &got);
+        *rxlen += got;
+        if ((res != PM3_SUCCESS) && (res != PM3_ENODATA)) {
+            return res;
+        }
+    } while ((*rxlen < len) && frame_may_stall() && (msclock() < deadline));
+
+    return (*rxlen == len) ? PM3_SUCCESS : PM3_ETIMEOUT;
+}
+
 // The communications thread.
 // signals to main thread when a response is ready to process.
 //
@@ -574,6 +596,12 @@ __attribute__((force_align_arg_pointer))
             }
             res = uart_receive(sp, (uint8_t *)&rx_raw.pre, sizeof(PacketResponseNGPreamble), &rxlen);
 
+            // one budget for the whole frame, counted from its first bytes
+            uint64_t frame_deadline = msclock() + COMM_TCP_FRAME_STALL_MS;
+            if ((res == PM3_SUCCESS) && (rxlen > 0) && (rxlen < sizeof(PacketResponseNGPreamble)) && frame_may_stall()) {
+                res = uart_receive_rest((uint8_t *)&rx_raw.pre, sizeof(PacketResponseNGPreamble), &rxlen, frame_deadline);
+            }
+
             if ((res == PM3_SUCCESS) && (rxlen == sizeof(PacketResponseNGPreamble))) {
 
                 rx.magic = rx_raw.pre.magic;
@@ -592,7 +620,8 @@ __attribute__((force_align_arg_pointer))
 
                     if ((!error) && (length > 0)) { // Get the variable length payload
 
-                        res = uart_receive(sp, (uint8_t *)&rx_raw.data, length, &rxlen);
+                        rxlen = 0;
+                        res = uart_receive_rest((uint8_t *)&rx_raw.data, length, &rxlen, frame_deadline);
 
                         if ((res != PM3_SUCCESS) || (rxlen != length)) {
 
@@ -636,14 +665,15 @@ __attribute__((force_align_arg_pointer))
                         if (rx.ng) {
                             rx.length = 0; // set received length to 0
                         } else {  // old frames can't be empty
-                            PrintAndLogEx(WARNING, "Received empty MIX packet frame (length: 0x00)");
+                            PrintAndLogEx(WARNING, "Received empty MIX packet frame ( length: 0x00 )");
                             error = true;
                         }
 
                     }
 
                     if (!error) {                        // Get the postamble
-                        res = uart_receive(sp, (uint8_t *)&rx_raw.foopost, sizeof(PacketResponseNGPostamble), &rxlen);
+                        rxlen = 0;
+                        res = uart_receive_rest((uint8_t *)&rx_raw.foopost, sizeof(PacketResponseNGPostamble), &rxlen, frame_deadline);
                         if ((res != PM3_SUCCESS) || (rxlen != sizeof(PacketResponseNGPostamble))) {
                             PrintAndLogEx(WARNING, "Received packet frame without postamble");
                             error = true;
@@ -679,7 +709,8 @@ __attribute__((force_align_arg_pointer))
                     PacketResponseOLD rx_old;
                     memcpy(&rx_old, &rx_raw.pre, sizeof(PacketResponseNGPreamble));
 
-                    res = uart_receive(sp, ((uint8_t *)&rx_old) + sizeof(PacketResponseNGPreamble), sizeof(PacketResponseOLD) - sizeof(PacketResponseNGPreamble), &rxlen);
+                    rxlen = 0;
+                    res = uart_receive_rest(((uint8_t *)&rx_old) + sizeof(PacketResponseNGPreamble), sizeof(PacketResponseOLD) - sizeof(PacketResponseNGPreamble), &rxlen, frame_deadline);
                     if ((res != PM3_SUCCESS) || (rxlen != sizeof(PacketResponseOLD) - sizeof(PacketResponseNGPreamble))) {
                         PrintAndLogEx(WARNING, "Received packet OLD frame with payload too short? %d/%zu", rxlen, sizeof(PacketResponseOLD) - sizeof(PacketResponseNGPreamble));
                         error = true;
@@ -1104,7 +1135,7 @@ int SetHfFieldTimeout(uint32_t timeout_sec, bool quiet) {
     }
 
     if (resp.status != PM3_SUCCESS && !quiet) {
-        PrintAndLogEx(WARNING, "HF field timeout command failed (%d)", resp.status);
+        PrintAndLogEx(WARNING, "HF field timeout command failed ( %d )", resp.status);
     }
     return resp.status;
 }
@@ -1161,7 +1192,7 @@ int TestProxmark(pm3_device_t *dev) {
 
     if ((resp.length != sizeof(g_pm3_capabilities)) ||
             (resp.data.asBytes[0] != CAPABILITIES_VERSION)) {
-        PrintAndLogEx(ERR, _RED_("Capabilities structure version sent by Proxmark3 is not the one expected by this client! (v%u != v%u)"), resp.data.asBytes[0], CAPABILITIES_VERSION);
+        PrintAndLogEx(ERR, _RED_("Capabilities structure version sent by Proxmark3 is not the one expected by this client!") " ( " _RED_("v%u != v%u") " )", resp.data.asBytes[0], CAPABILITIES_VERSION);
         PrintAndLogEx(ERR, _RED_("Please flash the Proxmark3 with a version matching the client."));
         return PM3_EDEVNOTSUPP;
     }
@@ -1213,7 +1244,7 @@ int TestProxmark(pm3_device_t *dev) {
     if (g_session.hf_field_timeout_sec > 0) {
         int timeout_res = SetHfFieldTimeout(g_session.hf_field_timeout_sec, true);
         if (timeout_res != PM3_SUCCESS) {
-            PrintAndLogEx(WARNING, "Failed to apply HF field timeout (" _YELLOW_("%u") " s)", g_session.hf_field_timeout_sec);
+            PrintAndLogEx(WARNING, "Failed to apply HF field timeout ( " _YELLOW_("%u") " s )", g_session.hf_field_timeout_sec);
         }
     }
     return PM3_SUCCESS;
@@ -1320,7 +1351,7 @@ size_t WaitForRawDataTimeout(uint8_t *buffer, size_t len, size_t ms_timeout, boo
         } else {
             // one line that updates in place, not a line per update
             if (show_process && ((msclock() - last_update > 100) || (pos == len))) {
-                PrintAndLogEx(INPLACE, "Received " _YELLOW_("%zu") " / " _YELLOW_("%zu") " bytes  (" _YELLOW_("%zu") "%%)"
+                PrintAndLogEx(INPLACE, "Received " _YELLOW_("%zu") " / " _YELLOW_("%zu") " bytes ( " _YELLOW_("%zu") "%% )"
                               , pos
                               , len
                               , (pos * 100) / len
@@ -1346,7 +1377,7 @@ size_t WaitForRawDataTimeout(uint8_t *buffer, size_t len, size_t ms_timeout, boo
     if (printed_progress) {
         // the loop only samples the counter every 10ms
         // Repeat it with the final count before ending the line.
-        PrintAndLogEx(INPLACE, "Received " _YELLOW_("%zu") " / " _YELLOW_("%zu") " bytes  (" _YELLOW_("%zu") "%%)"
+        PrintAndLogEx(INPLACE, "Received " _YELLOW_("%zu") " / " _YELLOW_("%zu") " bytes ( " _YELLOW_("%zu") "%% )"
                       , pos
                       , len
                       , (pos * 100) / len
@@ -1622,7 +1653,19 @@ static bool dl_it(uint8_t *dest, uint32_t bytes, PacketResponseNG *response, siz
                 if (show_progress) {
                     PrintAndLogEx(NORMAL, "");
                 }
-                return (response->status == PM3_SUCCESS);
+                if (response->status != PM3_SUCCESS) {
+                    return false;
+                }
+                // A chunk lost on the way (seen over BLE / WiFi) leaves a hole in dest
+                if (response->length >= sizeof(download_done_t)) {
+                    const download_done_t *done = (const download_done_t *)response->data.asBytes;
+                    uint32_t expected = MIN(bytes, done->bytes_sent);
+                    if (bytes_completed < expected) {
+                        PrintAndLogEx(FAILED, "Download incomplete, got " _RED_("%u") " of " _YELLOW_("%u") " bytes", bytes_completed, expected);
+                        return false;
+                    }
+                }
+                return true;
             }
             // CMD_READ_MEM_DOWNLOAD is served by the bootrom, which only speaks
             // OLD frames and still finishes with an anonymous ACK
@@ -1674,7 +1717,7 @@ static bool dl_it(uint8_t *dest, uint32_t bytes, PacketResponseNG *response, siz
                 bytes_completed += copy_bytes;
 
                 if (show_progress && ((msclock() - last_update > 100) || (bytes_completed == bytes))) {
-                    PrintAndLogEx(INPLACE, "Received " _YELLOW_("%u") " / " _YELLOW_("%u") " bytes  (" _YELLOW_("%u") "%%)"
+                    PrintAndLogEx(INPLACE, "Received " _YELLOW_("%u") " / " _YELLOW_("%u") " bytes ( " _YELLOW_("%u") "%% )"
                                   , bytes_completed
                                   , bytes
                                   , (bytes_completed * 100) / bytes
@@ -1687,6 +1730,9 @@ static bool dl_it(uint8_t *dest, uint32_t bytes, PacketResponseNG *response, siz
                 if (ms_timeout != (size_t) - 1)
                     ms_timeout += wtx;
             }
+        } else {
+            // nothing queued, let the RX thread run
+            xyield();
         }
 
         uint64_t tmp_clk = __atomic_load_n(&timeout_start_time, __ATOMIC_SEQ_CST);

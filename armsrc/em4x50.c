@@ -742,6 +742,8 @@ void em4x50_login(const uint32_t *password, bool ledcontrol) {
             LED_D_ON();
         }
         status = login(*password);
+    } else {
+        status = PM3_ENODATA;
     }
 
     if (ledcontrol) LEDsoff();
@@ -755,6 +757,7 @@ void em4x50_brute(const em4x50_data_t *etd, bool ledcontrol) {
     em4x50_setup_read();
 
     bool bsuccess = false;
+    int status = PM3_EFAILED;
     uint32_t pwd = 0x0;
     if (ledcontrol) LED_C_ON();
     if (get_signalproperties() && find_em4x50_tag()) {
@@ -763,12 +766,14 @@ void em4x50_brute(const em4x50_data_t *etd, bool ledcontrol) {
             LED_D_ON();
         }
         bsuccess = brute(etd, &pwd);
+    } else {
+        status = PM3_ENODATA;
     }
 
     if (ledcontrol) LEDsoff();
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
     StopTicks();
-    reply_ng(CMD_LF_EM4X50_BRUTE, bsuccess ? PM3_SUCCESS : PM3_EFAILED, (uint8_t *)(&pwd), sizeof(pwd));
+    reply_ng(CMD_LF_EM4X50_BRUTE, bsuccess ? PM3_SUCCESS : status, (uint8_t *)(&pwd), sizeof(pwd));
 }
 
 // check passwords from dictionary content in flash memory
@@ -833,6 +838,8 @@ void em4x50_chk(const char *filename, bool ledcontrol) {
                 break;
             }
         }
+    } else {
+        status = PM3_ENODATA;
     }
 
     BigBuf_free();
@@ -978,6 +985,8 @@ void em4x50_read(const em4x50_data_t *etd, bool ledcontrol) {
 
         // only one word has to be read -> first word read = last word read
         status = login_and_read(etd, etd->addresses, words);
+    } else {
+        status = PM3_ENODATA;
     }
 
     if (ledcontrol) LEDsoff();
@@ -1006,6 +1015,8 @@ void em4x50_info(const em4x50_data_t *etd, bool ledcontrol) {
         // login with given password, then
         // read addresses from fwr = 0 to lwr = 33 (0x21)
         status = login_and_read(etd, 0x00002100, words);
+    } else {
+        status = PM3_ENODATA;
     }
 
     if (ledcontrol) LEDsoff();
@@ -1188,6 +1199,8 @@ void em4x50_write(const em4x50_data_t *etd, bool ledcontrol) {
                 }
             }
         }
+    } else {
+        status = PM3_ENODATA;
     }
 
     if (ledcontrol) LEDsoff();
@@ -1221,6 +1234,8 @@ void em4x50_writepwd(const em4x50_data_t *etd, bool ledcontrol) {
                 return;
             }
         }
+    } else {
+        status = PM3_ENODATA;
     }
 
     if (ledcontrol) LEDsoff();
@@ -1231,12 +1246,11 @@ void em4x50_writepwd(const em4x50_data_t *etd, bool ledcontrol) {
 
 // wait for ssc clk edge change to high, clk is from cross_lo
 // mode:
-//  1: wait to high
-//  2: wait to low
-//  3: wait to high & low
+#define EM4X50_EDGE_HIGH    0x01    // wait to high
+#define EM4X50_EDGE_LOW     0x02    // wait to low, both: high & low
 static void em4x50_sim_wait_edge(const int mode) {
     uint32_t ticks_start;
-    if (mode & 0x01) {
+    if (mode & EM4X50_EDGE_HIGH) {
         ticks_start = GET_TICKS; // reset start time value
         do {
             if (GetTicksDelta(ticks_start) > EM4X50_T_SIMULATION_TIMEOUT_EDGE) {
@@ -1245,7 +1259,7 @@ static void em4x50_sim_wait_edge(const int mode) {
             }
         } while (!Gpio_SSC_CLK_Read()); // wait to high
     }
-    if (mode & 0x02) {
+    if (mode & EM4X50_EDGE_LOW) {
         ticks_start = GET_TICKS; // reset start time value
         do {
             if (GetTicksDelta(ticks_start) > EM4X50_T_SIMULATION_TIMEOUT_EDGE) {
@@ -1261,14 +1275,14 @@ static void em4x50_sim_send_bit(uint8_t bit) {
 
     for (int t = 0; t < EM4X50_T_TAG_FULL_PERIOD; t++) {
 
-        em4x50_sim_wait_edge(1);
+        em4x50_sim_wait_edge(EM4X50_EDGE_HIGH);
 
         if (bit)
             OPEN_COIL();
         else
             SHORT_COIL();
 
-        em4x50_sim_wait_edge(2);
+        em4x50_sim_wait_edge(EM4X50_EDGE_LOW);
 
         if (t == EM4X50_T_TAG_HALF_PERIOD)
             bit ^= 1;
@@ -1325,7 +1339,7 @@ static void em4x50_sim_send_word(uint32_t word) {
 static void wait_cycles(int maxperiods) {
     int period = 0;
     while (period < maxperiods) {
-        em4x50_sim_wait_edge(3);
+        em4x50_sim_wait_edge(EM4X50_EDGE_HIGH | EM4X50_EDGE_LOW);
         period++;
     }
 }

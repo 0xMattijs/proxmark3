@@ -18,6 +18,7 @@
 
 #include "cliparser.h"
 #include "cmdlfem4x50.h"
+#include "cmdlfem.h"         // em_print_no_tag
 #include <ctype.h>
 #include <math.h>
 #include "cmdparser.h"    // command_t
@@ -54,19 +55,19 @@ static void em4x50_print_result(const em4x50_word_t *words, int fwr, int lwr) {
         const char *s;
         switch (i) {
             case EM4X50_DEVICE_PASSWORD:
-                s = _YELLOW_("password ( WO )");
+                s = _YELLOW_("password") " ( " _YELLOW_("WO") " )";
                 break;
             case EM4X50_PROTECTION:
-                s = _YELLOW_("protection cfg ( locked )");
+                s = _YELLOW_("protection cfg") " ( " _YELLOW_("locked") " )";
                 break;
             case EM4X50_CONTROL:
-                s = _YELLOW_("control cfg ( locked )");
+                s = _YELLOW_("control cfg") " ( " _YELLOW_("locked") " )";
                 break;
             case EM4X50_DEVICE_SERIAL:
-                s = _YELLOW_("serial number ( RO )");
+                s = _YELLOW_("serial number") " ( " _YELLOW_("RO") " )";
                 break;
             case EM4X50_DEVICE_ID:
-                s = _YELLOW_("device id ( RO )");
+                s = _YELLOW_("device id") " ( " _YELLOW_("RO") " )";
                 break;
             default:
                 s = "user data";
@@ -200,7 +201,7 @@ static int em4x50_seteml(const uint8_t *src, uint32_t offset, uint32_t numofbyte
 static int CmdEM4x50ELoad(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "lf em 4x50 eload",
-                  "Loads EM4x50 tag dump (bin/eml/json) into emulator memory on device",
+                  "Loads EM4x50 tag dump ( bin/eml/json ) into emulator memory on device",
                   "lf em 4x50 eload -f mydump.bin\n"
                  );
 
@@ -364,6 +365,8 @@ static int CmdEM4x50Login(const char *Cmd) {
     // print response
     if (resp.status == PM3_SUCCESS)
         PrintAndLogEx(SUCCESS, "Login ( " _GREEN_("ok") " )");
+    else if (resp.status == PM3_ENODATA)
+        em_print_no_tag();
     else
         PrintAndLogEx(FAILED, "Login ( " _RED_("failed") " )");
 
@@ -383,7 +386,7 @@ static int CmdEM4x50Brute(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str1(NULL, "mode", "<str>", "Bruteforce mode (range|charset|smart)"),
+        arg_str1(NULL, "mode", "<str>", "Bruteforce mode ( range|charset|smart )"),
         arg_str0(NULL, "begin", "<hex>",   "Range mode - start of the key range"),
         arg_str0(NULL, "end", "<hex>",   "Range mode - end of the key range"),
         arg_lit0(NULL, "digits",  "Charset mode - include ASCII codes for digits"),
@@ -503,6 +506,8 @@ static int CmdEM4x50Brute(const char *Cmd) {
     // print response
     if (resp.status == PM3_SUCCESS)
         PrintAndLogEx(SUCCESS, "found valid password [ " _GREEN_("%08"PRIX32) " ]", resp.data.asDwords[0]);
+    else if (resp.status == PM3_ENODATA)
+        em_print_no_tag();
     else
         PrintAndLogEx(WARNING, "brute pwd failed");
 
@@ -580,7 +585,7 @@ static int CmdEM4x50Chk(const char *Cmd) {
         WaitForResponseTimeoutW(CMD_LF_EM4X50_CHK,  &resp, -1, false);
 
         status = resp.status;
-        if ((status == PM3_SUCCESS) || (status == PM3_EOPABORTED))
+        if ((status == PM3_SUCCESS) || (status == PM3_EOPABORTED) || (status == PM3_ENODATA))
             break;
 
         bytes_remaining -= n;
@@ -593,6 +598,8 @@ static int CmdEM4x50Chk(const char *Cmd) {
     if (status == PM3_SUCCESS) {
         uint32_t pwd = BYTES2UINT32(resp.data.asBytes);
         PrintAndLogEx(SUCCESS, "found valid password [ " _GREEN_("%08"PRIX32) " ]", pwd);
+    } else if (status == PM3_ENODATA) {
+        em_print_no_tag();
     } else {
         PrintAndLogEx(FAILED, "No key found");
     }
@@ -647,12 +654,12 @@ int em4x50_read(em4x50_data_t *etd, em4x50_word_t *out) {
     SendCommandNG(CMD_LF_EM4X50_READ, (uint8_t *)&edata, sizeof(edata));
     PacketResponseNG resp;
     if (WaitForResponseTimeout(CMD_LF_EM4X50_READ, &resp, EM4X50_TIMEOUT_READ) == false) {
-        PrintAndLogEx(WARNING, "(em4x50) timeout while waiting for reply");
+        PrintAndLogEx(WARNING, "( em4x50 ) timeout while waiting for reply");
         return PM3_ETIMEOUT;
     }
 
     if (resp.status != PM3_SUCCESS) {
-        return PM3_ESOFT;
+        return (resp.status == PM3_ENODATA) ? PM3_ENODATA : PM3_ESOFT;
     }
 
     em4x50_word_t words[EM4X50_NO_WORDS] = {0};
@@ -711,7 +718,13 @@ static int CmdEM4x50Read(const char *Cmd) {
         }
     }
 
-    return em4x50_read(&etd, NULL);
+    int res = em4x50_read(&etd, NULL);
+    if (res == PM3_ENODATA) {
+        em_print_no_tag();
+    } else if (res == PM3_ESOFT) {
+        PrintAndLogEx(FAILED, "Reading block %d ( " _RED_("fail") " )", addr);
+    }
+    return res;
 }
 
 // envoke reading of a EM4x50 tag which has to be on the antenna because
@@ -760,6 +773,8 @@ static int CmdEM4x50Info(const char *Cmd) {
 
     if (resp.status == PM3_SUCCESS)
         em4x50_print_info_result(resp.data.asBytes, verb);
+    else if (resp.status == PM3_ENODATA)
+        em_print_no_tag();
     else
         PrintAndLogEx(FAILED, "Reading tag " _RED_("failed"));
 
@@ -823,6 +838,8 @@ static int CmdEM4x50Reader(const char *Cmd) {
             }
 
             PrintAndLogEx(INFO, "-------------+-------------");
+        } else if (cm == false) {
+            em_print_no_tag();
         }
     } while (cm && (kbd_enter_pressed() == false));
 
@@ -832,7 +849,7 @@ static int CmdEM4x50Reader(const char *Cmd) {
 static int CmdEM4x50Dump(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "lf em 4x50 dump",
-                  "Reads all blocks/words from EM4x50 tag and saves dump in (bin/json) format",
+                  "Reads all blocks/words from EM4x50 tag and saves dump in ( bin/json ) format",
                   "lf em 4x50 dump\n"
                   "lf em 4x50 dump -f mydump\n"
                   "lf em 4x50 dump -p 12345678\n"
@@ -879,6 +896,11 @@ static int CmdEM4x50Dump(const char *Cmd) {
     if (WaitForResponseTimeout(CMD_LF_EM4X50_INFO, &resp, EM4X50_TIMEOUT_INFO) == false) {
         PrintAndLogEx(WARNING, "timeout while waiting for reply");
         return PM3_ETIMEOUT;
+    }
+
+    if (resp.status == PM3_ENODATA) {
+        em_print_no_tag();
+        return PM3_ENODATA;
     }
 
     if (resp.status != PM3_SUCCESS) {
@@ -985,6 +1007,11 @@ static int CmdEM4x50Write(const char *Cmd) {
         return status;
     }
 
+    if (status == PM3_ENODATA) {
+        em_print_no_tag();
+        return PM3_ENODATA;
+    }
+
     if (status != PM3_SUCCESS) {
         PrintAndLogEx(FAILED, "Writing ( " _RED_("failed") " )");
         return PM3_ESOFT;
@@ -1056,6 +1083,11 @@ static int CmdEM4x50WritePwd(const char *Cmd) {
         return PM3_SUCCESS;
     }
 
+    if (resp.status == PM3_ENODATA) {
+        em_print_no_tag();
+        return PM3_ENODATA;
+    }
+
     if (resp.status != PM3_SUCCESS) {
         PrintAndLogEx(FAILED, "Writing password ( " _RED_("fail") " )");
         return PM3_EFAILED;
@@ -1111,6 +1143,9 @@ static int CmdEM4x50Wipe(const char *Cmd) {
 
     if (resp.status == PM3_SUCCESS) {
         PrintAndLogEx(SUCCESS, "Resetting password to 00000000 ( " _GREEN_("ok") " )");
+    } else if (resp.status == PM3_ENODATA) {
+        em_print_no_tag();
+        return PM3_ENODATA;
     } else {
         PrintAndLogEx(FAILED, "Resetting password ( " _RED_("failed") " )");
         return PM3_ESOFT;
@@ -1135,6 +1170,12 @@ static int CmdEM4x50Wipe(const char *Cmd) {
             return PM3_ETIMEOUT;
         }
 
+        if (resp.status == PM3_ENODATA) {
+            PrintAndLogEx(NORMAL, "");
+            em_print_no_tag();
+            return PM3_ENODATA;
+        }
+
         if (resp.status != PM3_SUCCESS) {
             PrintAndLogEx(NORMAL, "");
             PrintAndLogEx(FAILED, "Wiping data " _RED_("failed"));
@@ -1150,7 +1191,7 @@ static int CmdEM4x50Wipe(const char *Cmd) {
 static int CmdEM4x50Restore(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "lf em 4x50 restore",
-                  "Restores data from dumpfile (bin/eml/json) onto a EM4x50 tag.\n"
+                  "Restores data from dumpfile ( bin/eml/json ) onto a EM4x50 tag.\n"
                   "if used with -u,  the filetemplate `lf-4x50-UID-dump.bin` is used as filename",
                   "lf em 4x50 restore -u 1b5aff5c           -> uses lf-4x50-1B5AFF5C-dump.bin\n"
                   "lf em 4x50 restore -f mydump.eml\n"
@@ -1229,6 +1270,12 @@ static int CmdEM4x50Restore(const char *Cmd) {
             PrintAndLogEx(NORMAL, "");
             PrintAndLogEx(WARNING, "timeout while waiting for reply");
             return PM3_ETIMEOUT;
+        }
+
+        if (resp.status == PM3_ENODATA) {
+            PrintAndLogEx(NORMAL, "");
+            em_print_no_tag();
+            return PM3_ENODATA;
         }
 
         if (resp.status != PM3_SUCCESS) {

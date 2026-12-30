@@ -8,7 +8,6 @@
 #include "ticks_apis.h"      // GetTickCount / GetTickCountDelta
 #include "dbprint.h"
 #include "string.h"
-#include "commonutil.h"   // ARRAYLEN
 
 // app_com CRC-16/CCITT-FALSE (same as bwm_forward)
 static uint16_t wifi_crc16(const uint8_t *d, size_t n, uint16_t crc) {
@@ -173,7 +172,7 @@ static int step(uint16_t cmd, const uint8_t *req, uint16_t rl,
                 uint8_t *resp, uint16_t *resp_len, uint32_t to, const char *what) {
     int r = bwm_cmd(cmd, req, rl, resp, resp_len, to);
     if (r != PM3_SUCCESS) {
-        Dbprintf("[bwm-wifi] %s failed (%d)", what, r);
+        Dbprintf("[bwm-wifi] %s failed ( %d )", what, r);
     }
     return r;
 }
@@ -257,7 +256,7 @@ int bwm_wifi_forward_up(const char *ssid, const char *password,
         if (wr[0] == 0) {
             Dbprintf("[bwm-wifi] joined but no IP after DHCP wait");
         } else if (wr[0] == 1) {
-            Dbprintf("[bwm-wifi] could not join: %s (reason %u)", bwm_wifi_reason_str(wr[1]), wr[1]);
+            Dbprintf("[bwm-wifi] could not join: %s ( reason %u )", bwm_wifi_reason_str(wr[1]), wr[1]);
             return PM3_EFAILED;
         } else {
             Dbprintf("[bwm-wifi] join timed out, no IP");
@@ -307,6 +306,16 @@ bool bwm_wifi_forward_is_udp(void) {
     uint8_t st = 0;
     uint16_t sl = sizeof(st);
     return (bwm_cmd(BWM_CMD_GET_UDP_SERVER_STATUS, NULL, 0, &st, &sl, 2000) == PM3_SUCCESS) && (sl >= 1);
+}
+
+// 0 when the module does not answer
+uint16_t bwm_wifi_forward_port(bool udp) {
+    uint8_t pb[2] = {0};
+    uint16_t pl = sizeof(pb);
+    if ((bwm_cmd(udp ? BWM_CMD_GET_UDP_SERVER_PORT : BWM_CMD_GET_TCP_SERVER_PORT, NULL, 0, pb, &pl, 2000) != PM3_SUCCESS) || (pl < 2)) {
+        return 0;
+    }
+    return (uint16_t)(pb[0] | (pb[1] << 8));
 }
 
 int bwm_wifi_forward_down(void) {
@@ -379,97 +388,12 @@ int bwm_esp_get_free_heap(uint32_t heap[3], uint8_t *count, uint32_t timeout_ms)
     return PM3_SUCCESS;
 }
 
-// makers seen on Espressif modules; 0x20 is XMC there, not Micron/ST
-const char *bwm_flash_vendor(uint8_t mfr) {
-    switch (mfr) {
-        case 0x0B:
-            return "XTX";
-        case 0x20:
-            return "XMC";
-        case 0x5E:
-            return "Zbit";
-        case 0x68:
-            return "Boya";
-        case 0x85:
-            return "Puya";
-        case 0x9D:
-            return "ISSI";
-        case 0xA1:
-            return "Fudan";
-        case 0xC2:
-            return "MXIC";
-        case 0xC8:
-            return "GD";
-        case 0xEF:
-            return "Winbond";
-        default:
-            return "?";
-    }
-}
-
-static const char *esp_reset_str(uint8_t r) {
-    // esp_reset_reason_t
-    static const char *const names[] = {
-        "unknown", "power-on", "external", "software", "panic", "int watchdog", "task watchdog",
-        "watchdog", "deep sleep", "brownout", "sdio", "usb", "jtag", "efuse", "power glitch", "cpu lockup"
-    };
-    return (r < ARRAYLEN(names)) ? names[r] : "?";
-}
-
-void bwm_esp_print_runtime_stats(void) {
-    uint8_t resp[512];
-    uint16_t rlen = sizeof(resp);
-    if ((bwm_cmd(BWM_CMD_GET_SYS_RUNTIME_STATS, NULL, 0, resp, &rlen, 300) != PM3_SUCCESS) || (rlen < 14)) {
-        return;
-    }
-    uint32_t up = (uint32_t)resp[0] | ((uint32_t)resp[1] << 8) | ((uint32_t)resp[2] << 16) | ((uint32_t)resp[3] << 24);
-    // ESP32-C2: a software restart reads as watchdog, the uptime is what tells
-    Dbprintf("  BWM uptime.......... " _YELLOW_("%u") " s, last reset: %s", up, esp_reset_str(resp[4]));
-    uint16_t err[4];
-    for (int e = 0; e < 4; e++) {
-        err[e] = (uint16_t)(resp[5 + 2 * e] | (resp[6 + 2 * e] << 8));
-    }
-    Dbprintf("  BWM uart rx errors.. fifo overflow " _YELLOW_("%u") ", ring full " _YELLOW_("%u") ", crc " _YELLOW_("%u") ", timeout " _YELLOW_("%u"),
-             err[0], err[1], err[2], err[3]);
-
-    // three tasks per line
-    char name[3][17];
-    uint16_t free_b[3];
-    uint8_t k = 0;
-    bool first = true;
-    uint8_t count = resp[13];
-    uint16_t i = 14;
-    for (uint8_t t = 0; t < count; t++) {
-        if (i >= rlen) {
-            break;
-        }
-        uint8_t len = resp[i++];
-        if ((i + len + 2) > rlen) {
-            break;
-        }
-        memset(name[k], 0, sizeof(name[k]));
-        memcpy(name[k], &resp[i], MIN(len, (uint8_t)16));
-        i += len;
-        free_b[k] = (uint16_t)(resp[i] | (resp[i + 1] << 8));
-        i += 2;
-        k++;
-        if ((k == 3) || (t + 1 == count)) {
-            const char *lead = first ? "BWM stack free......" : "                    ";
-            if (k == 3) {
-                Dbprintf("  %s %s " _YELLOW_("%u") ", %s " _YELLOW_("%u") ", %s " _YELLOW_("%u"), lead, name[0], free_b[0], name[1], free_b[1], name[2], free_b[2]);
-            } else if (k == 2) {
-                Dbprintf("  %s %s " _YELLOW_("%u") ", %s " _YELLOW_("%u"), lead, name[0], free_b[0], name[1], free_b[1]);
-            } else {
-                Dbprintf("  %s %s " _YELLOW_("%u"), lead, name[0], free_b[0]);
-            }
-            first = false;
-            k = 0;
-        }
-    }
+int bwm_esp_get_runtime_stats(uint8_t *buf, uint16_t *len, uint32_t timeout_ms) {
+    return bwm_cmd(BWM_CMD_GET_SYS_RUNTIME_STATS, NULL, 0, buf, len, timeout_ms);
 }
 
 int bwm_esp_set_forward_tagged(bool on, uint8_t *applied) {
-    uint8_t req = on ? 1 : 0;
+    uint8_t req = on ? 2 : 0;   // 2: also the local endpoint; older ESP fw answers 1
     uint8_t resp = 0;
     uint16_t rlen = sizeof(resp);
     int r = bwm_cmd(BWM_CMD_SET_FORWARD_TAGGED, &req, 1, &resp, &rlen, 300);
@@ -477,6 +401,39 @@ int bwm_esp_set_forward_tagged(bool on, uint8_t *applied) {
         *applied = ((r == PM3_SUCCESS) && (rlen == 1)) ? resp : 0;
     }
     return r;
+}
+
+int bwm_esp_run_sequence(uint8_t id, int slot) {
+    uint8_t req[2] = { id, (uint8_t)slot };
+    return bwm_cmd(BWM_CMD_RUN_SEQUENCE, req, (slot < 0) ? 1 : 2, NULL, NULL, 1000);
+}
+
+int bwm_esp_dump_ctl(uint8_t action, uint8_t slot, bwm_dump_info_t *info) {
+    static const uint16_t cmds[] = { BWM_CMD_DUMP_INFO, BWM_CMD_DUMP_SELECT, BWM_CMD_DUMP_ERASE };
+    if (action > BWM_DUMP_ACTION_ERASE) {
+        return PM3_EINVARG;
+    }
+    uint16_t rlen = sizeof(*info);
+    memset(info, 0, sizeof(*info));
+    int r = bwm_cmd(cmds[action], &slot, (action == BWM_DUMP_ACTION_INFO) ? 0 : 1, (uint8_t *)info, &rlen, 3000);
+    if (r != PM3_SUCCESS) {
+        return r;
+    }
+    return (rlen == sizeof(*info)) ? PM3_SUCCESS : PM3_EFAILED;
+}
+
+int bwm_esp_dump_write(const uint8_t *req, uint16_t len) {
+    return bwm_cmd(BWM_CMD_DUMP_WRITE, req, len, NULL, NULL, 3000);
+}
+
+int bwm_esp_get_sequence_status(bwm_seq_status_t *st) {
+    uint16_t rlen = sizeof(*st);
+    memset(st, 0, sizeof(*st));
+    int r = bwm_cmd(BWM_CMD_GET_SEQUENCE_STATUS, NULL, 0, (uint8_t *)st, &rlen, 1000);
+    if (r != PM3_SUCCESS) {
+        return r;
+    }
+    return (rlen == sizeof(*st)) ? PM3_SUCCESS : PM3_EFAILED;
 }
 
 int bwm_esp_get_chip_info(bwm_chip_info_t *ci, uint32_t timeout_ms) {

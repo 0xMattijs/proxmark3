@@ -693,14 +693,14 @@ static RAMFUNC int Handle14443bSampleFromReader(uint8_t bit) {
                 if ((Uart.shiftReg & 0x200) && !(Uart.shiftReg & 0x001)) {
                     // this is a data byte, with correct
                     // start and stop bits
-                    Uart.output[Uart.byteCnt] = (Uart.shiftReg >> 1) & 0xFF;
-                    Uart.byteCnt++;
-
                     if (Uart.byteCnt >= Uart.byteCntMax) {
                         // Buffer overflowed, give up
                         LED_A_OFF();
                         Uart.state = STATE_14B_UNSYNCD;
                     } else {
+                        Uart.output[Uart.byteCnt] = (Uart.shiftReg >> 1) & 0xFF;
+                        Uart.byteCnt++;
+
                         // so get the next byte now
                         Uart.posCnt = 0;
                         Uart.state = STATE_14B_AWAITING_START_BIT;
@@ -879,6 +879,9 @@ static bool sim14b_block_is_ours(const uint8_t *cmd, uint8_t cid) {
 // largest APDU answer, sent in chained blocks when it exceeds the reader's frame
 #define SIM14B_ANSWER_MAX 2048
 
+// largest APDU command a reader may chain to us, one packet to the client
+#define SIM14B_COMMAND_MAX MIN(PM3_CMD_DATA_SIZE, SIM14B_ANSWER_MAX)
+
 // the client's answer to a forwarded APDU, in one or more packets, into <ans>,
 // asking the reader for more time with S(WTX) while it waits. <buf> receives
 // reader frames, <ref> follows their end. Any other client packet, or a reader
@@ -1029,7 +1032,7 @@ void SimulateIso14443bTag(const uint8_t *pupi, uint8_t flags) {
 
     // ... if not PUPI/UID is supplied we always respond with ATQB, PUPI = 820de174, Application Data = 0x20381922,
     // supports only 106kBit/s in both directions, max frame size = 32Bytes,
-    // supports ISO14443-4, FWI=8 (77ms), NAD supported, CID not supported:
+    // supports ISO14443-4, FWI=8 (77ms), NAD not supported, CID supported:
     uint8_t respATQB[] = {
         0x50,
         0x82, 0x0d, 0xe1, 0x74,
@@ -1065,9 +1068,10 @@ void SimulateIso14443bTag(const uint8_t *pupi, uint8_t flags) {
     // the last block sent, for rule 11
     uint8_t *last = BigBuf_calloc(MAX_FRAME_SIZE);
 
-    // the client's APDU answer, what of it is sent, and the CID flag of its blocks
+    // the client's APDU answer, what of it is sent, and the CID flag of its blocks.
+    // A chained command is collected here first
     uint8_t *ans = apdu ? BigBuf_calloc(SIM14B_ANSWER_MAX) : NULL;
-    uint16_t ans_len = 0, ans_off = 0;
+    uint16_t ans_len = 0, ans_off = 0, cmd_len = 0;
     bool ans_cid = false;
 
     // prepare "ATQB" tag answer (encoded):
@@ -1193,6 +1197,7 @@ void SimulateIso14443bTag(const uint8_t *pupi, uint8_t flags) {
                 last_len = 0;
                 ans_len = 0;
                 ans_off = 0;
+                cmd_len = 0;
                 uint8_t resp[3] = { cid, 0x00, 0x00 };
                 AddCrc14B(resp, 1);
                 CodeIso14443bAsTag(resp, sizeof(resp));
@@ -1231,21 +1236,45 @@ void SimulateIso14443bTag(const uint8_t *pupi, uint8_t flags) {
                 CodeIso14443bAsTag(last, last_len);
                 sim14b_send(ts->buf, ts->max, last, last_len, cmd_end);
             }
-        } else if (apdu && cardSTATE == SIM_ACTIVE && (receivedCmd[0] & 0xF2) == 0x02
+        } else if (apdu && cardSTATE == SIM_ACTIVE && (receivedCmd[0] & 0xE2) == 0x02
                    && sim14b_block_is_ours(receivedCmd, cid)) {
-            // I-block, no chaining from the reader: the APDU goes to the client, its
-            // answer back, in chained blocks when it exceeds the reader's frame
+            // I-block: the APDU goes to the client, its answer back, in chained blocks
+            // when it exceeds the reader's frame. A chained APDU is collected first
             bool with_cid = (receivedCmd[0] & 0x08) == 0x08;
             uint8_t cidlen = with_cid ? 1 : 0;
             uint8_t hdr = 1 + cidlen + ((receivedCmd[0] & 0x04) ? 1 : 0);
             if (len >= hdr + 2) {
                 // rule D, the PICC block number is now the reader's
                 blk ^= 1;
-                reply_ng(CMD_HF_ISO14443B_SIM_APDU, PM3_SUCCESS, receivedCmd + hdr, len - hdr - 2);
 
-                // receivedCmd holds reader frames from here
+                // ans holds the command until it goes to the client
                 ans_len = 0;
                 ans_off = 0;
+                uint16_t n = len - hdr - 2;
+                if (cmd_len + n > SIM14B_COMMAND_MAX) {
+                    if (g_dbglevel >= DBG_ERROR) Dbprintf("14b sim: chained APDU exceeds %u bytes", (uint16_t)SIM14B_COMMAND_MAX);
+                    res = PM3_EOVFLOW;
+                    break;
+                }
+                memcpy(ans + cmd_len, receivedCmd + hdr, n);
+                cmd_len += n;
+
+                // chaining, rule 2: R(ACK), and more of the APDU follows
+                if (receivedCmd[0] & 0x10) {
+                    last[0] = 0xA2 | blk | (with_cid ? 0x08 : 0x00);
+                    last[1] = cid;
+                    last_len = 1 + cidlen + 2;
+                    AddCrc14B(last, last_len - 2);
+                    CodeIso14443bAsTag(last, last_len);
+                    sim14b_send(ts->buf, ts->max, last, last_len, cmd_end);
+                    ++cmdsReceived;
+                    continue;
+                }
+
+                reply_ng(CMD_HF_ISO14443B_SIM_APDU, PM3_SUCCESS, ans, cmd_len);
+                cmd_len = 0;
+
+                // receivedCmd holds reader frames from here
                 res = sim14b_client_answer(ans, &ans_len, receivedCmd, with_cid, cid, &cmd_end);
                 if (res != PM3_SUCCESS) {
                     if (res == PM3_EFAILED && g_dbglevel >= DBG_ERROR) DbpString("14b sim: reader did not answer S(WTX)");
@@ -2724,7 +2753,7 @@ out:
  * DMA Buffer - ISO14443B_DMA_BUFFER_SIZE
  * Demodulated samples received - all the rest
  */
-void SniffIso14443b(void) {
+void RAMFUNC SniffIso14443b(void) {
 
     LEDsoff();
     LED_A_ON();
@@ -2812,7 +2841,7 @@ void SniffIso14443b(void) {
                 // USB only while neither side is mid-frame
                 if (BUTTON_PRESS() ||
                         ((Uart.state == STATE_14B_UNSYNCD) && (Demod.state == DEMOD_UNSYNCD) &&
-                         (usb_read_ng_has_buffered_data() || data_available_fast()) && data_available())) {
+                         data_available())) {
                     DbpString("Sniff stopped");
                     break;
                 }
@@ -3114,7 +3143,7 @@ static int8_t tearoff_consolidate_block(uint8_t block_address, uint32_t current_
     result = tearoff_retry_write_verify(block_address, consolidation_value - 1,
                                         TEAROFF_WRITE_RETRY_COUNT, 0, read_back_value);
     if (result != 0) {
-        Dbprintf("Consolidation failed at step 1 (write 0x%08X)", consolidation_value - 1);
+        Dbprintf("Consolidation failed at step 1 ( write 0x%08X )", consolidation_value - 1);
         return -1;
     }
 
@@ -3122,7 +3151,7 @@ static int8_t tearoff_consolidate_block(uint8_t block_address, uint32_t current_
         result = tearoff_retry_write_verify(block_address, consolidation_value - 2,
                                             TEAROFF_WRITE_RETRY_COUNT, 0, read_back_value);
         if (result != 0) {
-            Dbprintf("Consolidation failed at step 2 (write 0x%08X)", consolidation_value - 2);
+            Dbprintf("Consolidation failed at step 2 ( write 0x%08X )", consolidation_value - 2);
             return -1;
         }
     }
@@ -3135,11 +3164,11 @@ static int8_t tearoff_consolidate_block(uint8_t block_address, uint32_t current_
                                              TEAROFF_CONSOLIDATE_WAIT_RD,
                                              TEAROFF_CONSOLIDATE_WAIT_MS, read_back_value);
             if (result != 0) {
-                Dbprintf("Consolidation failed stability check (long wait)");
+                Dbprintf("Consolidation failed stability check ( long wait )");
                 return -1;
             }
         } else {
-            Dbprintf("Consolidation failed stability check (short wait)");
+            Dbprintf("Consolidation failed stability check ( short wait )");
             return -1;
         }
     }
@@ -3300,7 +3329,7 @@ void ST25TB_TearOff(const uint8_t *data) {
 
         // Safety check
         if (tear_off_value < safety_value) {
-            Dbprintf("Stopped. Safety threshold reached (next value 0x%08X < safety 0x%08X)",
+            Dbprintf("Stopped. Safety threshold reached ( next value 0x%08X < safety 0x%08X )",
                      tear_off_value, safety_value);
             reply_ng(CMD_HF_ISO14443B_ST25TB_TEAROFF, PM3_ESOFT, (uint8_t *)&current_value, sizeof(current_value));
             tearoff_exit();
@@ -3392,6 +3421,25 @@ void SendRawCommand14443B(iso14b_raw_cmd_t *p) {
         }
     }
 
+    // another command switched the field off or loaded another FPGA image
+    if ((g_hf_field_timeout_active == false) || (FpgaGetCurrent() != FPGA_BITSTREAM_HF) ||
+            (FpgaGetHfFieldMode() != FPGA_MAJOR_MODE_HF_READER)) {
+        s_field_on = false;
+    }
+
+    // if field is off...
+    const uint16_t needs_field = ISO14B_SELECT_STD | ISO14B_SELECT_SR | ISO14B_SELECT_XRX | ISO14B_SELECT_CTS |
+                                 ISO14B_SELECT_PICOPASS | ISO14B_SELECT_PRIME | ISO14B_APDU | ISO14B_RAW;
+    if ((p->flags & needs_field) && (s_field_on == false)) {
+        DbpString("Field is off");
+        reply_ng(CMD_HF_ISO14443B_COMMAND, PM3_ERFTRANS, NULL, 0);
+        goto out;
+    }
+
+    if (((p->flags & ISO14B_CONNECT) != ISO14B_CONNECT) && s_field_on) {
+        restore_countsspclk(16);
+    }
+
     if ((p->flags & ISO14B_SET_TIMEOUT) == ISO14B_SET_TIMEOUT) {
         iso14b_set_timeout(p->timeout);
     }
@@ -3457,18 +3505,6 @@ void SendRawCommand14443B(iso14b_raw_cmd_t *p) {
         status = iso14443b_select_prime_card(prime);
         reply_ng(CMD_HF_ISO14443B_COMMAND, status, (uint8_t *)prime, sendlen);
         if (status != PM3_SUCCESS) goto out;
-    }
-
-    // if field is off...
-    if (
-        ((p->flags & ISO14B_APDU) == ISO14B_APDU) ||
-        ((p->flags & ISO14B_RAW) == ISO14B_RAW)
-    ) {
-        if (s_field_on == false) {
-            DbpString("Field is off");
-            reply_ng(CMD_HF_ISO14443B_COMMAND, PM3_ERFTRANS, NULL, 0);
-            goto out;
-        }
     }
 
     if ((p->flags & ISO14B_APDU) == ISO14B_APDU) {

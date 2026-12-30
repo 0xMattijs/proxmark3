@@ -144,7 +144,7 @@ int demodNexWatch(bool verbose) {
     } else {
         nexwatch_magic_bruteforce(cn, calc_parity, chk);
     }
-    PrintAndLogEx(SUCCESS, "        88bit id : " _YELLOW_("%"PRIu32) " ("  _YELLOW_("0x%08"PRIx32)")", cn, cn);
+    PrintAndLogEx(SUCCESS, "        88bit id : " _YELLOW_("%"PRIu32) " ( "  _YELLOW_("0x%08"PRIx32)" )", cn, cn);
     PrintAndLogEx(SUCCESS, "            mode : %x", mode);
 
 
@@ -203,12 +203,36 @@ static int CmdNexWatchReader(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+// PSK2 tag data, blocks 1-3. On air it reads as the PSK1 frame
+static int nexwatch_psk2_precode(uint8_t *raw) {
+    uint8_t *res_shifted = calloc(96, sizeof(uint8_t));
+    if (res_shifted == NULL) {
+        PrintAndLogEx(WARNING, "Failed to allocate memory");
+        return PM3_EMALLOC;
+    }
+
+    uint8_t *res = calloc(96, sizeof(uint8_t));
+    if (res == NULL) {
+        PrintAndLogEx(WARNING, "Failed to allocate memory");
+        free(res_shifted);
+        return PM3_EMALLOC;
+    }
+
+    bytes_to_bytebits(raw, 12, res);
+    psk1TOpsk2(res, 96);
+    memcpy(res_shifted, &res[1], 95 * sizeof(uint8_t));
+    free(res);
+    bits_to_array(res_shifted, 96, raw);
+    free(res_shifted);
+    return PM3_SUCCESS;
+}
+
 static int CmdNexWatchClone(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "lf nexwatch clone",
                   "clone a Nexwatch tag to a T55x7, Q5/T5555 or EM4305/4469 tag.\n"
                   "You can use raw hex values or create a credential based on id, mode\n"
-                  "and type of credential (Nexkey / Quadrakey / Honeywell)",
+                  "and type of credential ( Nexkey / Quadrakey / Honeywell )",
                   "lf nexwatch clone --raw 5600000000213C9F8F150C00\n"
                   "lf nexwatch clone --cn 521512301 -m 1 --nc    -> Nexkey credential\n"
                   "lf nexwatch clone --cn 521512301 -m 1 --qc    -> Quadrakey credential\n"
@@ -219,7 +243,7 @@ static int CmdNexWatchClone(const char *Cmd) {
         arg_param_begin,
         arg_str0("r", "raw", "<hex>", "raw hex data. 12 bytes"),
         arg_u64_0(NULL, "cn", "<dec>", "card id"),
-        arg_u64_0("m", "mode", "<dec>", "mode (decimal) (0-15, defaults to 1)"),
+        arg_u64_0("m", "mode", "<dec>", "mode ( decimal ) ( 0-15, defaults to 1 )"),
         arg_lit0(NULL, "nc", "Nexkey credential"),
         arg_lit0(NULL, "qc", "Quadrakey credential"),
         arg_lit0(NULL, "hc", "Honeywell credential"),
@@ -256,6 +280,11 @@ static int CmdNexWatchClone(const char *Cmd) {
 
     if ((use_nexkey + use_quadrakey + use_honeywell) > 1) {
         PrintAndLogEx(FAILED, "Can't specify more than one of Nexkey, Quadrakey and Honeywell");
+        return PM3_EINVARG;
+    }
+
+    if (mlen != 0 && (use_nexkey + use_quadrakey + use_honeywell) > 0) {
+        PrintAndLogEx(FAILED, "Can't specify both a magic number and a credential type");
         return PM3_EINVARG;
     }
 
@@ -339,7 +368,7 @@ static int CmdNexWatchClone(const char *Cmd) {
 
     // Q5
     if (q5) {
-        blocks[0] = T5555_FIXED | T5555_MODULATION_MANCHESTER | T5555_SET_BITRATE(64) | T5555_ST_TERMINATOR | 3 << T5555_MAXBLOCK_SHIFT;
+        blocks[0] = T5555_FIXED | T5555_MODULATION_PSK1 | T5555_SET_BITRATE(32) | 3 << T5555_MAXBLOCK_SHIFT;
         snprintf(cardtype, sizeof(cardtype), "Q5/T5555");
     }
 
@@ -360,25 +389,10 @@ static int CmdNexWatchClone(const char *Cmd) {
         // maxblock 4: block 4 stays 0, the 32 zero bits that end a 128-bit frame
         nblocks = 5;
 
-        uint8_t *res_shifted = calloc(96, sizeof(uint8_t));
-        if (res_shifted == NULL) {
-            PrintAndLogEx(WARNING, "Failed to allocate memory");
-            return PM3_EMALLOC;
+        int res = nexwatch_psk2_precode(raw);
+        if (res != PM3_SUCCESS) {
+            return res;
         }
-
-        uint8_t *res = calloc(96, sizeof(uint8_t));
-        if (res == NULL) {
-            PrintAndLogEx(WARNING, "Failed to allocate memory");
-            free(res_shifted);
-            return PM3_EMALLOC;
-        }
-
-        bytes_to_bytebits(raw, 12, res);
-        psk1TOpsk2(res, 96);
-        memcpy(res_shifted, &res[1], 95 * sizeof(uint8_t));
-        free(res);
-        bits_to_array(res_shifted, 96, raw);
-        free(res_shifted);
     }
 
 
@@ -393,7 +407,7 @@ static int CmdNexWatchClone(const char *Cmd) {
     if (em) {
         res = em4x05_clone_tag(blocks, nblocks, 0, false);
     } else {
-        res = clone_t55xx_tag(blocks, nblocks);
+        res = clone_t55xx_tag(blocks, nblocks, q5);
     }
     PrintAndLogEx(SUCCESS, "Done!");
     PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`lf nexwatch reader`") " to verify");
@@ -407,23 +421,24 @@ static int CmdNexWatchSim(const char *Cmd) {
                   "Enables simulation of NexWatch card with specified card number.\n"
                   "Simulation runs until the button is pressed or another USB command is issued.\n"
                   "You can use raw hex values or create a credential based on id, mode\n"
-                  "and type of credential (Nexkey / Quadrakey / Honeywell)",
+                  "and type of credential ( Nexkey / Quadrakey / Honeywell )",
                   "lf nexwatch sim --raw 5600000000213C9F8F150C00\n"
                   "lf nexwatch sim --cn 521512301 -m 1 --nc    -> Nexkey credential\n"
                   "lf nexwatch sim --cn 521512301 -m 1 --qc    -> Quadrakey credential\n"
                   "lf nexwatch sim --cn 521512301 -m 1 --hc    -> Honeywell credential\n"
+                  "lf nexwatch sim --cn 521512301 -m 1 --qc --psk2 -> as cloned with --psk2\n"
                  );
 
     void *argtable[] = {
         arg_param_begin,
         arg_str0("r", "raw", "<hex>", "raw hex data. 12 bytes"),
         arg_u64_0(NULL, "cn", "<dec>", "card id"),
-        arg_u64_0("m", "mode", "<dec>", "mode (decimal) (0-15, defaults to 1)"),
+        arg_u64_0("m", "mode", "<dec>", "mode ( decimal ) ( 0-15, defaults to 1 )"),
         arg_lit0(NULL, "nc", "Nexkey credential"),
         arg_lit0(NULL, "qc", "Quadrakey credential"),
         arg_lit0(NULL, "hc", "Honeywell credential"),
         arg_str0(NULL, "magic", "<hex>", "optional - magic hex data. 1 byte"),
-        arg_lit0(NULL, "psk2", "optional - specify writing a tag in psk2 modulation"),
+        arg_lit0(NULL, "psk2", "optional - simulate a tag cloned with --psk2"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -444,10 +459,16 @@ static int CmdNexWatchSim(const char *Cmd) {
     uint8_t magic_arg[2];
     int mlen = 0;
     CLIGetHexWithReturn(ctx, 7, magic_arg, &mlen);
+    bool use_psk2 = arg_get_lit(ctx, 8);
     CLIParserFree(ctx);
 
     if ((use_nexkey + use_quadrakey + use_unk) > 1) {
         PrintAndLogEx(FAILED, "Can't specify more than one of Nexkey, Quadrakey and Honeywell");
+        return PM3_EINVARG;
+    }
+
+    if (mlen != 0 && (use_nexkey + use_quadrakey + use_unk) > 0) {
+        PrintAndLogEx(FAILED, "Can't specify both a magic number and a credential type");
         return PM3_EINVARG;
     }
 
@@ -512,8 +533,19 @@ static int CmdNexWatchSim(const char *Cmd) {
         raw[10] |= nexwatch_checksum(magic, cn, parity);
     }
 
-    uint8_t bs[96];
+    PrintAndLogEx(SUCCESS, "Simulating NexWatch%s - raw " _YELLOW_("%s"), (use_psk2) ? " PSK2" : "", sprint_hex_inrow(raw, sizeof(raw)));
+
+    if (use_psk2) {
+        int res = nexwatch_psk2_precode(raw);
+        if (res != PM3_SUCCESS) {
+            return res;
+        }
+    }
+
+    // up to two 128 bit PSK2 frames
+    uint8_t bs[256];
     memset(bs, 0, sizeof(bs));
+    size_t bs_len = 96;
 
     // hex to bits.  (3 * 32 == 96)
     for (size_t i = 0; i < 3; i++) {
@@ -521,20 +553,34 @@ static int CmdNexWatchSim(const char *Cmd) {
         num_to_bytebits(tmp, sizeof(uint32_t) * 8, bs + (i * sizeof(uint32_t) * 8));
     }
 
-    PrintAndLogEx(SUCCESS, "Simulating NexWatch - raw " _YELLOW_("%s"), sprint_hex_inrow(raw, sizeof(raw)));
+    // same as the --psk2 clone: RF/16, block 4 adds 32 zero bits
+    uint8_t clk = 32;
+    if (use_psk2) {
+        clk = 16;
+        bs_len = 128;
+        psk2TOpsk1(bs, bs_len);
 
-    lf_psksim_t *payload = calloc(1, sizeof(lf_psksim_t) + sizeof(bs));
+        // odd number of phase shifts, the tag sends every second frame inverted
+        if (bs[bs_len - 1]) {
+            for (size_t i = 0; i < bs_len; i++) {
+                bs[bs_len + i] = bs[i] ^ 1;
+            }
+            bs_len *= 2;
+        }
+    }
+
+    lf_psksim_t *payload = calloc(1, sizeof(lf_psksim_t) + bs_len);
     if (payload == NULL) {
         PrintAndLogEx(WARNING, "Failed to allocate memory");
         return PM3_EMALLOC;
     }
     payload->carrier = 2;
     payload->invert = 0;
-    payload->clock = 32;
-    memcpy(payload->data, bs, sizeof(bs));
+    payload->clock = clk;
+    memcpy(payload->data, bs, bs_len);
 
     clearCommandBuffer();
-    SendCommandNG(CMD_LF_PSK_SIMULATE, (uint8_t *)payload,  sizeof(lf_psksim_t) + sizeof(bs));
+    SendCommandNG(CMD_LF_PSK_SIMULATE, (uint8_t *)payload,  sizeof(lf_psksim_t) + bs_len);
     free(payload);
 
     return lfsim_wait_check(CMD_LF_PSK_SIMULATE);
@@ -542,7 +588,7 @@ static int CmdNexWatchSim(const char *Cmd) {
 
 static command_t CommandTable[] = {
     {"help",   CmdHelp,           AlwaysAvailable, "This help"},
-    {"demod",  CmdNexWatchDemod,  AlwaysAvailable, "demodulate a NexWatch tag (nexkey, quadrakey) from the GraphBuffer"},
+    {"demod",  CmdNexWatchDemod,  AlwaysAvailable, "demodulate a NexWatch tag ( nexkey, quadrakey ) from the GraphBuffer"},
     {"reader", CmdNexWatchReader, IfPm3Lf,         "attempt to read and extract tag data"},
     {"clone",  CmdNexWatchClone,  IfPm3Lf,         "clone NexWatch tag to T55x7, Q5/T5555 or EM4305/4469"},
     {"sim",    CmdNexWatchSim,    IfPm3Lf,         "simulate NexWatch tag"},

@@ -47,9 +47,9 @@
 #define ICTEL_STATUS_PARAM      0x11
 #define ICTEL_STATUS_REFUSED    0x12
 
-// SAK_t seen on an unused card (corner intact) and on a used one
-#define ICTEL_SAK_UNUSED        0x42
-#define ICTEL_SAK_USED          0x06
+// SAK_t follows the corner loop the chip senses, not card use
+#define ICTEL_SAK_INTACT        0x42
+#define ICTEL_SAK_SNAPPED       0x06
 
 static int CmdHelp(const char *Cmd);
 
@@ -65,10 +65,10 @@ static uint8_t ictel_dump_status[ICTEL_BLOCKS];
 
 static const char *ictel_sak_str(uint8_t sak) {
     switch (sak) {
-        case ICTEL_SAK_UNUSED:
-            return "unused, corner intact";
-        case ICTEL_SAK_USED:
-            return "used, corner snapped";
+        case ICTEL_SAK_INTACT:
+            return "corner intact";
+        case ICTEL_SAK_SNAPPED:
+            return "corner snapped";
         default:
             return "unknown";
     }
@@ -212,7 +212,7 @@ static int CmdHFIctelRdBl(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_int1("b", "blk", "<dec>", "block number (0-15)"),
+        arg_int1("b", "blk", "<dec>", "block number ( 0-15 )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -254,7 +254,7 @@ static int CmdHFIctelRdBl(const char *Cmd) {
 static int CmdHFIctelDump(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf ictel dump",
-                  "Dump all blocks of a NTT IC telephone card to file (bin/json)\n"
+                  "Dump all blocks of a NTT IC telephone card to file ( bin/json )\n"
                   "Refused or unanswered blocks are saved as 00, the json holds each block's status.\n"
                   "If no <name> given, UID will be used as filename",
                   "hf ictel dump\n"
@@ -363,14 +363,11 @@ int CmdHFIctel(const char *Cmd) {
     return CmdsParse(CommandTable, Cmd);
 }
 
-int info_ictel(bool verbose) {
-    ictel_card_t card;
-    memset(&card, 0, sizeof(card));
-    int res = ictel_select(&card);
+// field left on when found
+static int ictel_identify(ictel_card_t *card) {
+    memset(card, 0, sizeof(ictel_card_t));
+    int res = ictel_select(card);
     if (res != PM3_SUCCESS) {
-        if (verbose) {
-            PrintAndLogEx(WARNING, "No NTT IC telephone card found");
-        }
         return res;
     }
 
@@ -378,14 +375,34 @@ int info_ictel(bool verbose) {
     uint8_t status = 0;
     uint8_t data[ICTEL_BLOCK_SIZE] = {0};
     res = ictel_read_block(ICTEL_UID_BLOCK, &status, data);
-    if (res != PM3_SUCCESS || status != ICTEL_STATUS_OK || memcmp(data, card.uid, sizeof(card.uid)) != 0) {
+    if (res != PM3_SUCCESS || status != ICTEL_STATUS_OK || memcmp(data, card->uid, sizeof(card->uid)) != 0) {
         DropField();
+        return PM3_ESOFT;
+    }
+    return PM3_SUCCESS;
+}
+
+bool detect_ictel(void) {
+    ictel_card_t card;
+    if (ictel_identify(&card) != PM3_SUCCESS) {
+        return false;
+    }
+    DropField();
+    return true;
+}
+
+int info_ictel(bool verbose) {
+    ictel_card_t card;
+    int res = ictel_identify(&card);
+    if (res != PM3_SUCCESS) {
         if (verbose) {
             PrintAndLogEx(WARNING, "No NTT IC telephone card found");
         }
-        return PM3_ESOFT;
+        return res;
     }
 
+    uint8_t status = 0;
+    uint8_t data[ICTEL_BLOCK_SIZE] = {0};
     uint8_t maker_status = 0;
     uint8_t maker[ICTEL_BLOCK_SIZE] = {0};
     int maker_res = ictel_read_block(ICTEL_MAKER_BLOCK, &maker_status, maker);

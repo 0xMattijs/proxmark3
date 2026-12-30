@@ -30,7 +30,7 @@
 #include "fileutils.h"
 #include "commonutil.h" // ARRAYLEN
 #include "ui.h"
-#include "iso18.h"       // felica_card_select_t struct
+#include "iso18092.h"       // felica_card_select_t struct
 #include "protocols.h"
 #include "des.h"
 #include "platform_util.h"
@@ -40,6 +40,7 @@
 #include "jansson.h"
 #include "jsonutils.h"
 #include "parsers/parsetransit.h"  // transit card parsers
+#include "nfc/ndef.h"    // NDEFRecordsDecodeAndPrint
 
 
 #define FELICA_BLK_SIZE 16
@@ -80,6 +81,9 @@
 #define FELICA_SEAC_AUTH1_FRAME_LEN 21U
 #define FELICA_SEAC_POLL_RESPONSE_DATA_LEN (FELICA_SEAC_IDM_LEN + FELICA_SEAC_CTX_LEN)
 #define FELICA_SEAC_AUTH1_RESPONSE_DATA_LEN ((2U * FELICA_SEAC_CHALLENGE_LEN) + 1U)
+#define FELICA_SEAC_AUTH2_FRAME_LEN 13U
+#define FELICA_SEAC_AUTH2_RESPONSE_DATA_LEN 8U
+#define FELICA_SEAC_RAW_MAX_FRAMES 8
 #define FELICA_REQUEST_SYSTEM_CODE_ATTEMPTS 5U
 #define FELICA_CMD_ATTEMPTS_UNKNOWN 3U
 #define FELICA_CMD_ATTEMPTS_SUPPORTED 5U
@@ -634,7 +638,7 @@ static void print_service_code_list_constraints(void) {
     PrintAndLogEx(INFO, "        - Even when Service Code exists in the product, Service Code not referenced from Block List shall not \n"
                   "          be specified to Service Code List.");
     PrintAndLogEx(INFO, "        - For existence or nonexistence of Service in a product, please check using the Request Service \n"
-                  "          (or Request Service v2) command.");
+                  "          ( or Request Service v2 ) command.");
 }
 
 /*
@@ -655,12 +659,12 @@ static int print_authentication1(void) {
     PrintAndLogEx(INFO, "Initiate mutual authentication. This command must always be executed before Auth2 command");
     PrintAndLogEx(INFO, "and mutual authentication is achieve only after Auth2 command has succeeded.");
     PrintAndLogEx(INFO, "  - Auth1 Parameters:");
-    PrintAndLogEx(INFO, "    - Number of Areas n: 1-byte (1 <= n <= 8)");
+    PrintAndLogEx(INFO, "    - Number of Areas n: 1-byte ( 1 <= n <= 8 )");
     PrintAndLogEx(INFO, "    - Area Code List: 2n byte");
-    PrintAndLogEx(INFO, "    - Number of Services m: 1-byte (1 <= n <= 8)");
+    PrintAndLogEx(INFO, "    - Number of Services m: 1-byte ( 1 <= n <= 8 )");
     PrintAndLogEx(INFO, "    - Service Code List: 2n byte");
     PrintAndLogEx(INFO, "    - 3DES-Key: 128-bit master secret used for the encryption");
-    PrintAndLogEx(INFO, "    - M1c: Encrypted random number - challenge for tag authentication (8-byte)");
+    PrintAndLogEx(INFO, "    - M1c: Encrypted random number - challenge for tag authentication ( 8-byte )");
     PrintAndLogEx(INFO, "  - Response:");
     PrintAndLogEx(INFO, "    - Response Code: 11h 1-byte");
     PrintAndLogEx(INFO, "    - Manufacture ID(IDm): 8-byte");
@@ -675,14 +679,14 @@ static int print_authentication2(void) {
     PrintAndLogEx(INFO, "Complete mutual authentication.");
     PrintAndLogEx(INFO, "This command can only be executed subsquent to Auth1 command.");
     PrintAndLogEx(INFO, "  - Auth2 Parameters:");
-    PrintAndLogEx(INFO, "    - Manufacturer IDm: (8-byte)");
-    PrintAndLogEx(INFO, "    - M3c: card challenge (8-byte)");
-    PrintAndLogEx(INFO, "    - 3DES Key: key used for decryption of M3c (16-byte)");
-    PrintAndLogEx(INFO, "  - Response (encrypted):");
-    PrintAndLogEx(INFO, "    - Response Code: 13h (1-byte)");
-    PrintAndLogEx(INFO, "    - IDtc:  (8-byte)");
-    PrintAndLogEx(INFO, "    - IDi (encrypted):  (8-byte)");
-    PrintAndLogEx(INFO, "    - PMi (encrypted):  (8-byte)");
+    PrintAndLogEx(INFO, "    - Manufacturer IDm: ( 8-byte )");
+    PrintAndLogEx(INFO, "    - M3c: card challenge ( 8-byte )");
+    PrintAndLogEx(INFO, "    - 3DES Key: key used for decryption of M3c ( 16-byte )");
+    PrintAndLogEx(INFO, "  - Response ( encrypted ):");
+    PrintAndLogEx(INFO, "    - Response Code: 13h ( 1-byte )");
+    PrintAndLogEx(INFO, "    - IDtc:  ( 8-byte )");
+    PrintAndLogEx(INFO, "    - IDi ( encrypted ):  ( 8-byte )");
+    PrintAndLogEx(INFO, "    - PMi ( encrypted ):  ( 8-byte )");
     PrintAndLogEx(INFO, "  - Success: Card switches to mode2 and sends response frame.");
     PrintAndLogEx(INFO, "  - Unsuccessful: Card should not respond at all.");
     return PM3_SUCCESS;
@@ -722,7 +726,7 @@ static void print_specification_versions(int level,
     PrintAndLogEx(level, "  Option count............ " _GREEN_("%u"), specification_version_info->number_of_option);
 
     if (include_hex) {
-        PrintAndLogEx(level, "  Specification........... " _GREEN_("%u.%u.%u") " (" _YELLOW_("0x%02X%02X") ")",
+        PrintAndLogEx(level, "  Specification........... " _GREEN_("%u.%u.%u") " ( " _YELLOW_("0x%02X%02X") " )",
                       basic_major, basic_minor, basic_patch,
                       specification_version_info->basic_version[0],
                       specification_version_info->basic_version[1]);
@@ -738,7 +742,7 @@ static void print_specification_versions(int level,
         const char *option_name = felica_specification_option_name(i);
 
         if (include_hex) {
-            PrintAndLogEx(level, "  %s " _GREEN_("%u.%u.%u") " (" _YELLOW_("0x%02X%02X") ")",
+            PrintAndLogEx(level, "  %s " _GREEN_("%u.%u.%u") " ( " _YELLOW_("0x%02X%02X") " )",
                           option_name, option_major, option_minor, option_patch,
                           option[0], option[1]);
         } else {
@@ -1369,7 +1373,7 @@ static void felica_print_system_code_annotation(int level, const uint8_t *system
 
     const json_t *entry = felica_find_system_annotation(system_code);
     if (entry == NULL) {
-        PrintAndLogEx(level, "  " _YELLOW_("%s") "............. UNKNOWN (" _RED_("Report to Iceman!") ")", code_hex);
+        PrintAndLogEx(level, "  " _YELLOW_("%s") "............. UNKNOWN ( " _RED_("Report to Iceman!") " )", code_hex);
         return;
     }
 
@@ -1378,16 +1382,16 @@ static void felica_print_system_code_annotation(int level, const uint8_t *system
     const char *card_type = felica_get_json_string(entry, "type");
 
     if (name == NULL) {
-        PrintAndLogEx(level, "  " _YELLOW_("%s") "............. UNKNOWN (" _RED_("Report to Iceman!") ")", code_hex);
+        PrintAndLogEx(level, "  " _YELLOW_("%s") "............. UNKNOWN ( " _RED_("Report to Iceman!") " )", code_hex);
         return;
     }
 
     if (region && card_type) {
-        PrintAndLogEx(level, "  " _YELLOW_("%s") "............. %s (" _YELLOW_("%s, %s") ")", code_hex, name, region, card_type);
+        PrintAndLogEx(level, "  " _YELLOW_("%s") "............. %s ( " _YELLOW_("%s, %s") " )", code_hex, name, region, card_type);
     } else if (region) {
-        PrintAndLogEx(level, "  " _YELLOW_("%s") "............. %s (" _YELLOW_("%s") ")", code_hex, name, region);
+        PrintAndLogEx(level, "  " _YELLOW_("%s") "............. %s ( " _YELLOW_("%s") " )", code_hex, name, region);
     } else if (card_type) {
-        PrintAndLogEx(level, "  " _YELLOW_("%s") "............. %s (" _YELLOW_("%s") ")", code_hex, name, card_type);
+        PrintAndLogEx(level, "  " _YELLOW_("%s") "............. %s ( " _YELLOW_("%s") " )", code_hex, name, card_type);
     } else {
         PrintAndLogEx(level, "  " _YELLOW_("%s") "............. %s", code_hex, name);
     }
@@ -2031,7 +2035,7 @@ static void felica_info_process_system_services(int level, uint8_t flags,
         }
         const char *name = (services[i].name != NULL) ? services[i].name : "Unknown service";
         if (services[i].type) {
-            PrintAndLogEx(level, "    - %s (" _YELLOW_("%s") ")", name, services[i].type);
+            PrintAndLogEx(level, "    - %s ( " _YELLOW_("%s") " )", name, services[i].type);
         } else {
             PrintAndLogEx(level, "    - %s", name);
         }
@@ -2057,13 +2061,13 @@ static void felica_info_process_system(int level, uint8_t flags, felica_discover
     }
 
     if (name == NULL) {
-        PrintAndLogEx(level, "  " _YELLOW_("UNKNOWN") " (" _RED_("REPORT TO ICEMAN") ")");
+        PrintAndLogEx(level, "  " _YELLOW_("UNKNOWN") " ( " _RED_("REPORT TO ICEMAN") " )");
     } else if (region && card_type) {
-        PrintAndLogEx(level, "  %s (" _YELLOW_("%s, %s") ")", name, region, card_type);
+        PrintAndLogEx(level, "  %s ( " _YELLOW_("%s, %s") " )", name, region, card_type);
     } else if (region) {
-        PrintAndLogEx(level, "  %s (" _YELLOW_("%s") ")", name, region);
+        PrintAndLogEx(level, "  %s ( " _YELLOW_("%s") " )", name, region);
     } else if (card_type) {
-        PrintAndLogEx(level, "  %s (" _YELLOW_("%s") ")", name, card_type);
+        PrintAndLogEx(level, "  %s ( " _YELLOW_("%s") " )", name, card_type);
     } else {
         PrintAndLogEx(level, "  %s", name);
     }
@@ -2101,7 +2105,7 @@ static void felica_info_process_system(int level, uint8_t flags, felica_discover
                     if (verbose) PrintAndLogEx(INFO, "[auth]   card: node %04X -> DES %u AES %u%s",
                                                    versions[i].code_be,
                                                    versions[i].des_key_version.value, versions[i].aes_key_version.value,
-                                                   felica_node_present(&versions[i]) ? "" : " (absent)");
+                                                   felica_node_present(&versions[i]) ? "" : " ( absent )");
                 }
             }
         }
@@ -2492,7 +2496,7 @@ static bool waitCmdFelicaEx(bool iSelect, PacketResponseNG *resp, bool verbose, 
 
     if (resp->status != PM3_SUCCESS) {
         if (logging) {
-            PrintAndLogEx(WARNING, "FeliCa command failed (%d)", resp->status);
+            PrintAndLogEx(WARNING, "FeliCa command failed ( %d )", resp->status);
         }
         return false;
     }
@@ -2530,7 +2534,7 @@ static bool waitCmdFelicaEx(bool iSelect, PacketResponseNG *resp, bool verbose, 
     }
 
     if (verbose && logging) {
-        PrintAndLogEx(SUCCESS, "(%u) %s", len, sprint_hex(resp->data.asBytes, len));
+        PrintAndLogEx(SUCCESS, "( %u ) %s", len, sprint_hex(resp->data.asBytes, len));
     }
     return true;
 }
@@ -2588,16 +2592,37 @@ static bool get_seac_response_data(const PacketResponseNG *resp, uint8_t command
     return true;
 }
 
+// The card holds its Auth1 state only while powered, so a SEAC transaction keeps
+// one field from the first frame on; the caller drops it when done.
+static uint8_t seac_frame_flags(bool first) {
+    uint8_t flags = FELICA_RAW | FELICA_APPEND_CRC | FELICA_NO_DISCONNECT;
+    if (first) {
+        flags |= FELICA_CONNECT | FELICA_CLEARTRACE | FELICA_NO_SELECT;
+    }
+    return flags;
+}
+
 static int poll_seac(uint8_t selector, uint8_t *idm, uint8_t *ctx, uint32_t retries) {
     uint8_t poll_frame[FELICA_SEAC_POLL_FRAME_LEN] = {
         FELICA_SEAC_POLL_FRAME_LEN, FELICA_SEAC_POLLING_CMD, 0x01, 0x01, selector, FELICA_SEAC_POLL_TIME_SLOT,
     };
-    const uint8_t seac_flags = FELICA_CONNECT | FELICA_CLEARTRACE | FELICA_RAW | FELICA_APPEND_CRC | FELICA_NO_SELECT;
 
     PacketResponseNG resp;
-    int ret = send_felica_payload_with_retries(seac_flags, sizeof(poll_frame), poll_frame, false,
-                                               -1, FELICA_SEAC_POLL_TIMEOUT_MS, retries,
+    int ret = PM3_ERFTRANS;
+    for (uint32_t attempt = 0; attempt <= retries; attempt++) {
+        // the field is kept on, so cycle it by hand before a retry
+        if (attempt > 0) {
+            DropField();
+        }
+
+        ret = send_felica_payload_with_retries(seac_frame_flags(true), sizeof(poll_frame), poll_frame, false,
+                                               -1, FELICA_SEAC_POLL_TIMEOUT_MS, 0,
                                                0, false, &resp, NULL);
+        if (ret == PM3_SUCCESS) {
+            break;
+        }
+    }
+
     if (ret != PM3_SUCCESS) {
         return ret;
     }
@@ -2626,9 +2651,8 @@ static int auth1_seac(uint8_t selector, const uint8_t *idm, const uint8_t *chall
     memcpy(auth1_frame + 5, idm, FELICA_SEAC_IDM_LEN);
     memcpy(auth1_frame + 5 + FELICA_SEAC_IDM_LEN, challenge1a, FELICA_SEAC_CHALLENGE_LEN);
 
-    const uint8_t seac_flags = FELICA_CONNECT | FELICA_CLEARTRACE | FELICA_RAW | FELICA_APPEND_CRC | FELICA_NO_SELECT;
     PacketResponseNG resp;
-    int ret = send_felica_payload_with_retries(seac_flags, sizeof(auth1_frame), auth1_frame, false,
+    int ret = send_felica_payload_with_retries(seac_frame_flags(false), sizeof(auth1_frame), auth1_frame, false,
                                                -1, FELICA_SEAC_POLL_TIMEOUT_MS, FELICA_SEAC_POLL_RETRY_COUNT,
                                                0, false, &resp, NULL);
     if (ret != PM3_SUCCESS) {
@@ -2649,11 +2673,98 @@ static int auth1_seac(uint8_t selector, const uint8_t *idm, const uint8_t *chall
     return PM3_SUCCESS;
 }
 
+static int auth2_seac(uint8_t selector, const uint8_t *challenge2b, uint8_t *protected_idi) {
+    uint8_t auth2_frame[FELICA_SEAC_AUTH2_FRAME_LEN] = {0};
+    auth2_frame[0] = (uint8_t)sizeof(auth2_frame);
+    auth2_frame[1] = FELICA_SEAC_AUTHENTICATION2_CMD;
+    auth2_frame[2] = 0x01;
+    auth2_frame[3] = 0x01;
+    auth2_frame[4] = selector;
+    memcpy(auth2_frame + 5, challenge2b, FELICA_SEAC_CHALLENGE_LEN);
+
+    PacketResponseNG resp;
+    int ret = send_felica_payload_with_retries(seac_frame_flags(false), sizeof(auth2_frame), auth2_frame, false,
+                                               -1, FELICA_SEAC_POLL_TIMEOUT_MS, FELICA_SEAC_POLL_RETRY_COUNT,
+                                               0, false, &resp, NULL);
+    if (ret != PM3_SUCCESS) {
+        return ret;
+    }
+
+    const uint8_t *response_data = NULL;
+    size_t response_data_len = 0;
+    if (get_seac_response_data(&resp, FELICA_SEAC_AUTHENTICATION2_CMD, selector,
+                               &response_data, &response_data_len) == false ||
+            response_data_len != FELICA_SEAC_AUTH2_RESPONSE_DATA_LEN) {
+        return PM3_ESOFT;
+    }
+
+    memcpy(protected_idi, response_data, FELICA_SEAC_AUTH2_RESPONSE_DATA_LEN);
+    return PM3_SUCCESS;
+}
+
+static const char *seac_cmd_name(uint8_t cmd) {
+    switch (cmd) {
+        case FELICA_SEAC_POLLING_CMD:
+            return "POLLING";
+        case FELICA_SEAC_AUTHENTICATION1_CMD:
+            return "AUTHENTICATION1";
+        case FELICA_SEAC_AUTHENTICATION2_CMD:
+            return "AUTHENTICATION2";
+        case FELICA_SEAC_WRITE_CMD:
+            return "WRITE";
+        case FELICA_SEAC_READ_CMD:
+            return "READ";
+        case FELICA_SEAC_EXTENDED_CMD:
+            return "EXTENDED";
+        default:
+            return "?";
+    }
+}
+
+// body = CMD | payload. A SEAC card echoes CMD, where FeliCa answers CMD + 1.
+// Sent once: a raw frame may write, so it is never retried.
+static int seac_exchange_raw(bool first, const uint8_t *body, size_t body_len,
+                             uint8_t *rx_body, size_t rx_body_max, size_t *rx_body_len) {
+    if (body_len == 0 || body_len > FELICA_MAX_DATA_SIZE) {
+        return PM3_EINVARG;
+    }
+
+    uint8_t frame[FELICA_MAX_DATA_SIZE + 1] = {0};
+    frame[0] = (uint8_t)(body_len + 1);
+    memcpy(frame + 1, body, body_len);
+
+    PacketResponseNG resp;
+    int ret = send_felica_payload_with_retries(seac_frame_flags(first), (uint16_t)(body_len + 1), frame, false,
+                                               -1, FELICA_SEAC_POLL_TIMEOUT_MS, 0,
+                                               0, false, &resp, NULL);
+    if (ret != PM3_SUCCESS) {
+        return ret;
+    }
+
+    // sync and CRC were checked on receipt: B2 4D | LEN | CMD | payload | CRC[2]
+    const uint8_t *rx = resp.data.asBytes;
+    const size_t rx_len = rx[2];
+    if (rx_len < 2 || rx_len + 4U > resp.length || rx_len - 1U > rx_body_max) {
+        return PM3_ELENGTH;
+    }
+
+    memcpy(rx_body, rx + 3, rx_len - 1U);
+    *rx_body_len = rx_len - 1U;
+    return rx[3] == body[0] ? PM3_SUCCESS : PM3_EWRONGANSWER;
+}
+
+static void print_seac_card(uint8_t selector, const uint8_t *idm, const uint8_t *ctx) {
+    PrintAndLogEx(INFO, "Selector....... " _YELLOW_("%02X"), selector);
+    PrintAndLogEx(INFO, "IDm............ " _YELLOW_("%s"), sprint_hex_inrow(idm, FELICA_SEAC_IDM_LEN));
+    PrintAndLogEx(INFO, "CTX............ " _YELLOW_("%s") " ( key version )", sprint_hex_inrow(ctx, FELICA_SEAC_CTX_LEN));
+}
+
 // retries: poll attempts after the first, each one restarts the field
 int info_felica_seac(uint32_t retries) {
     uint8_t idm[FELICA_SEAC_IDM_LEN] = {0};
     uint8_t ctx[FELICA_SEAC_CTX_LEN] = {0};
     int ret = poll_seac(0x01, idm, ctx, retries);
+    DropField();
     if (ret != PM3_SUCCESS) {
         return ret;
     }
@@ -2661,8 +2772,7 @@ int info_felica_seac(uint32_t retries) {
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "--- " _CYAN_("Tag Information") " ---------------------------");
     PrintAndLogEx(INFO, "Type........... " _YELLOW_("FeliCa SEAC"));
-    PrintAndLogEx(INFO, "IDm............ " _YELLOW_("%s"), sprint_hex_inrow(idm, sizeof(idm)));
-    PrintAndLogEx(INFO, "CTX............ " _YELLOW_("%s"), sprint_hex_inrow(ctx, sizeof(ctx)));
+    print_seac_card(0x01, idm, ctx);
     PrintAndLogEx(NORMAL, "");
     return PM3_SUCCESS;
 }
@@ -2691,7 +2801,7 @@ int read_felica_uid(bool loop, bool verbose) {
                 // when not in continuous mode
                 if (status != PM3_SUCCESS) {
                     if (verbose) {
-                        PrintAndLogEx(WARNING, "FeliCa card select failed (%d)", status);
+                        PrintAndLogEx(WARNING, "FeliCa card select failed ( %d )", status);
                     }
                     res = status;
                     break;
@@ -2766,9 +2876,9 @@ static int CmdHFFelicaReader(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_lit0("s", "silent", "silent (no messages)"),
+        arg_lit0("s", "silent", "silent ( no messages )"),
         arg_lit0("@", NULL, "optional - continuous reader mode"),
-        arg_str0(NULL, "sys", "<hex>", "poll a specific 2-byte system code (4 attempts, or continuous with -@)"),
+        arg_str0(NULL, "sys", "<hex>", "poll a specific 2-byte system code ( 4 attempts, or continuous with -@ )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -3026,7 +3136,7 @@ static int info_felica(bool verbose, bool no_ic_optimizations) {
                 break;
             default:
                 if (verbose) {
-                    PrintAndLogEx(WARNING, "FeliCa card select failed (%d)", resp.status);
+                    PrintAndLogEx(WARNING, "FeliCa card select failed ( %d )", resp.status);
                 }
                 break;
         }
@@ -3160,9 +3270,9 @@ static int info_felica(bool verbose, bool no_ic_optimizations) {
                           sprint_hex_inrow(container_issue_info_response.format_version_carrier_information,
                                            sizeof(container_issue_info_response.format_version_carrier_information)));
             if (model_is_ascii) {
-                PrintAndLogEx(INFO, "  Model info............ " _GREEN_("%s") " (ASCII)", model_ascii);
+                PrintAndLogEx(INFO, "  Model info............ " _GREEN_("%s") " ( ASCII )", model_ascii);
             } else {
-                PrintAndLogEx(INFO, "  Model info............ " _YELLOW_("%s") " (HEX)",
+                PrintAndLogEx(INFO, "  Model info............ " _YELLOW_("%s") " ( HEX )",
                               sprint_hex_inrow(container_issue_info_response.mobile_phone_model_information,
                                                sizeof(container_issue_info_response.mobile_phone_model_information)));
             }
@@ -3223,6 +3333,13 @@ static int info_felica(bool verbose, bool no_ic_optimizations) {
             transit_print_idents(&transit_ids);
             transit_print_ident_hints(&transit_ids, NULL);
         }
+
+        for (size_t i = 0; i < ncodes; i++) {
+            if (codes[i] == FELICA_SYSTEM_CODE_NFC_TYPE3) {
+                PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf felica ndefread") "`");
+                break;
+            }
+        }
     }
 
     felica_auth_key_store_free(&auth_keys);
@@ -3241,7 +3358,7 @@ static int CmdHFFelicaInfo(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_lit0("v", "verbose", "verbose output (authentication trace)"),
+        arg_lit0("v", "verbose", "verbose output ( authentication trace )"),
         arg_lit0(NULL, "no-ic-optimizations", "attempt all commands even if the IC is known not to support them"),
         arg_param_end
     };
@@ -3253,10 +3370,69 @@ static int CmdHFFelicaInfo(const char *Cmd) {
     return ret == PM3_SUCCESS ? ret : info_felica_seac(FELICA_SEAC_POLL_RETRY_COUNT);
 }
 
+static int seac_parse_selector(CLIParserContext *ctx, int idx, uint8_t *selector) {
+    uint8_t selector_data[1] = {0};
+    int selector_len = 0;
+    int ret = CLIParamHexToBuf(arg_get_str(ctx, idx), selector_data, sizeof(selector_data), &selector_len);
+    if (ret != PM3_SUCCESS || (selector_len != 0 && selector_len != (int)sizeof(selector_data))) {
+        PrintAndLogEx(ERR, "Selector must be exactly 1 byte");
+        return PM3_EINVARG;
+    }
+    *selector = selector_len == 0 ? 0x01 : selector_data[0];
+    return PM3_SUCCESS;
+}
+
+static int seac_parse_challenge(CLIParserContext *ctx, int idx, const char *name, bool required, uint8_t *challenge) {
+    int challenge_len = 0;
+    int ret = CLIParamHexToBuf(arg_get_str(ctx, idx), challenge, FELICA_SEAC_CHALLENGE_LEN, &challenge_len);
+    if (ret != PM3_SUCCESS || (challenge_len != 0 && challenge_len != FELICA_SEAC_CHALLENGE_LEN) ||
+            (required && challenge_len == 0)) {
+        PrintAndLogEx(ERR, "%s must be exactly 8 bytes", name);
+        return PM3_EINVARG;
+    }
+    return PM3_SUCCESS;
+}
+
+typedef struct {
+    uint8_t selector;
+    uint8_t idm[FELICA_SEAC_IDM_LEN];
+    uint8_t ctx[FELICA_SEAC_CTX_LEN];
+    uint8_t challenge1a[FELICA_SEAC_CHALLENGE_LEN];
+    uint8_t challenge1b[FELICA_SEAC_CHALLENGE_LEN];
+    uint8_t challenge2a[FELICA_SEAC_CHALLENGE_LEN];
+    uint8_t trailer;
+} seac_auth1_result_t;
+
+// Leaves the field on, the caller drops it.
+static int seac_poll_and_auth1(seac_auth1_result_t *r) {
+    int ret = poll_seac(r->selector, r->idm, r->ctx, FELICA_SEAC_POLL_RETRY_COUNT);
+    if (ret != PM3_SUCCESS) {
+        PrintAndLogEx(ERR, "No SEAC card response for selector %02X", r->selector);
+        return ret;
+    }
+
+    ret = auth1_seac(r->selector, r->idm, r->challenge1a, r->challenge1b, r->challenge2a, &r->trailer);
+    if (ret != PM3_SUCCESS) {
+        PrintAndLogEx(ERR, "No valid SEAC Authentication1 response");
+    }
+    return ret;
+}
+
+static void print_seac_auth1(const seac_auth1_result_t *r) {
+    PrintAndLogEx(NORMAL, "");
+    PrintAndLogEx(INFO, "--- " _CYAN_("SEAC Authentication1") " ----------------------");
+    print_seac_card(r->selector, r->idm, r->ctx);
+    PrintAndLogEx(INFO, "Challenge1a.... " _YELLOW_("%s"), sprint_hex_inrow(r->challenge1a, sizeof(r->challenge1a)));
+    PrintAndLogEx(INFO, "Challenge1b.... " _YELLOW_("%s"), sprint_hex_inrow(r->challenge1b, sizeof(r->challenge1b)));
+    PrintAndLogEx(INFO, "Challenge2a.... " _YELLOW_("%s"), sprint_hex_inrow(r->challenge2a, sizeof(r->challenge2a)));
+    PrintAndLogEx(INFO, "Trailer........ " _YELLOW_("%02X"), r->trailer);
+}
+
 static int CmdHFFelicaSeacAuth1(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf felica seacauth1",
-                  "Send FeliCa SEAC Authentication1",
+                  "Send FeliCa SEAC Authentication1 after polling, in one field.\n"
+                  "Challenge1a defaults to all zero, a real one comes from the reader's SAM.",
                   "hf felica seacauth1\n"
                   "hf felica seacauth1 --selector 0F\n"
                   "hf felica seacauth1 --challenge 0001020304050607\n"
@@ -3264,59 +3440,170 @@ static int CmdHFFelicaSeacAuth1(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("s", "selector", "<hex>", "selector, 1 byte (default 01)"),
-        arg_str0("c", "challenge", "<hex>", "Challenge1a, 8 bytes (default all zero)"),
+        arg_str0("s", "selector", "<hex>", "selector, 1 byte ( default 01 )"),
+        arg_str0("c", "challenge", "<hex>", "Challenge1a, 8 bytes ( default all zero )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
 
-    uint8_t selector_data[1] = {0};
-    int selector_len = 0;
-    int ret = CLIParamHexToBuf(arg_get_str(ctx, 1), selector_data, sizeof(selector_data), &selector_len);
-    if (ret != PM3_SUCCESS || (selector_len != 0 && selector_len != (int)sizeof(selector_data))) {
+    seac_auth1_result_t r = {0};
+    if (seac_parse_selector(ctx, 1, &r.selector) != PM3_SUCCESS ||
+            seac_parse_challenge(ctx, 2, "Challenge1a", false, r.challenge1a) != PM3_SUCCESS) {
         CLIParserFree(ctx);
-        PrintAndLogEx(ERR, "Selector must be exactly 1 byte");
         return PM3_EINVARG;
     }
-
-    uint8_t challenge1a[FELICA_SEAC_CHALLENGE_LEN] = {0};
-    int challenge_len = 0;
-    ret = CLIParamHexToBuf(arg_get_str(ctx, 2), challenge1a, sizeof(challenge1a), &challenge_len);
     CLIParserFree(ctx);
-    if (ret != PM3_SUCCESS || (challenge_len != 0 && challenge_len != (int)sizeof(challenge1a))) {
-        PrintAndLogEx(ERR, "Challenge1a must be exactly 8 bytes");
-        return PM3_EINVARG;
-    }
 
-    const uint8_t selector = selector_len == 0 ? 0x01 : selector_data[0];
-    uint8_t idm[FELICA_SEAC_IDM_LEN] = {0};
-    uint8_t seac_ctx[FELICA_SEAC_CTX_LEN] = {0};
-    ret = poll_seac(selector, idm, seac_ctx, FELICA_SEAC_POLL_RETRY_COUNT);
+    int ret = seac_poll_and_auth1(&r);
+    DropField();
     if (ret != PM3_SUCCESS) {
-        PrintAndLogEx(ERR, "No SEAC card response for selector %02X", selector);
         return ret;
     }
 
-    uint8_t challenge1b[FELICA_SEAC_CHALLENGE_LEN] = {0};
-    uint8_t challenge2a[FELICA_SEAC_CHALLENGE_LEN] = {0};
-    uint8_t trailer = 0;
-    ret = auth1_seac(selector, idm, challenge1a, challenge1b, challenge2a, &trailer);
-    if (ret != PM3_SUCCESS) {
-        PrintAndLogEx(ERR, "No valid SEAC Authentication1 response");
-        return ret;
-    }
-
-    PrintAndLogEx(NORMAL, "");
-    PrintAndLogEx(INFO, "--- " _CYAN_("SEAC Authentication1") " ----------------------");
-    PrintAndLogEx(INFO, "Selector....... " _YELLOW_("%02X"), selector);
-    PrintAndLogEx(INFO, "IDm............ " _YELLOW_("%s"), sprint_hex_inrow(idm, sizeof(idm)));
-    PrintAndLogEx(INFO, "CTX............ " _YELLOW_("%s"), sprint_hex_inrow(seac_ctx, sizeof(seac_ctx)));
-    PrintAndLogEx(INFO, "Challenge1a.... " _YELLOW_("%s"), sprint_hex_inrow(challenge1a, sizeof(challenge1a)));
-    PrintAndLogEx(INFO, "Challenge1b.... " _YELLOW_("%s"), sprint_hex_inrow(challenge1b, sizeof(challenge1b)));
-    PrintAndLogEx(INFO, "Challenge2a.... " _YELLOW_("%s"), sprint_hex_inrow(challenge2a, sizeof(challenge2a)));
-    PrintAndLogEx(INFO, "Trailer........ " _YELLOW_("%02X"), trailer);
+    print_seac_auth1(&r);
     PrintAndLogEx(NORMAL, "");
     return PM3_SUCCESS;
+}
+
+static int CmdHFFelicaSeacAuth2(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf felica seacauth2",
+                  "Run SEAC Polling, Authentication1 and Authentication2 in one field.\n"
+                  "SEAC keys live only in the reader's SAM: Challenge1a and Challenge2b must\n"
+                  "come from a SAM or a captured transaction. A card that accepts a replayed\n"
+                  "pair returns ProtectedIDi, which the SAM decrypts into the card ID.",
+                  "hf felica seacauth2 --challenge2 0011223344556677\n"
+                  "hf felica seacauth2 -s 0F -c 0001020304050607 --challenge2 0011223344556677");
+
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str0("s", "selector", "<hex>", "selector, 1 byte ( default 01 )"),
+        arg_str0("c", "challenge", "<hex>", "Challenge1a, 8 bytes ( default all zero )"),
+        arg_str1(NULL, "challenge2", "<hex>", "Challenge2b, 8 bytes"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    seac_auth1_result_t r = {0};
+    uint8_t challenge2b[FELICA_SEAC_CHALLENGE_LEN] = {0};
+    if (seac_parse_selector(ctx, 1, &r.selector) != PM3_SUCCESS ||
+            seac_parse_challenge(ctx, 2, "Challenge1a", false, r.challenge1a) != PM3_SUCCESS ||
+            seac_parse_challenge(ctx, 3, "Challenge2b", true, challenge2b) != PM3_SUCCESS) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
+    CLIParserFree(ctx);
+
+    int ret = seac_poll_and_auth1(&r);
+    if (ret != PM3_SUCCESS) {
+        DropField();
+        return ret;
+    }
+
+    uint8_t protected_idi[FELICA_SEAC_AUTH2_RESPONSE_DATA_LEN] = {0};
+    int ret2 = auth2_seac(r.selector, challenge2b, protected_idi);
+    DropField();
+
+    print_seac_auth1(&r);
+    PrintAndLogEx(INFO, "--- " _CYAN_("SEAC Authentication2") " ----------------------");
+    PrintAndLogEx(INFO, "Challenge2b.... " _YELLOW_("%s"), sprint_hex_inrow(challenge2b, sizeof(challenge2b)));
+    if (ret2 != PM3_SUCCESS) {
+        PrintAndLogEx(FAILED, "Authentication2 ( " _RED_("no valid response") " )");
+        PrintAndLogEx(NORMAL, "");
+        return ret2;
+    }
+    PrintAndLogEx(INFO, "ProtectedIDi... " _GREEN_("%s"), sprint_hex_inrow(protected_idi, sizeof(protected_idi)));
+    PrintAndLogEx(NORMAL, "");
+    return PM3_SUCCESS;
+}
+
+static int CmdHFFelicaSeacRaw(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf felica seacraw",
+                  "Send SEAC frames in one field, e.g. to replay a captured transaction.\n"
+                  "Each -d is CMD | payload; LEN and CRC are added. A SEAC card echoes CMD.\n"
+                  "Read ( 04 ) and write ( 03 ) carry up to 64 payload bytes, longer bodies and\n"
+                  "formats go out as FF. Frames 03 and FF can change the card and need --force.",
+                  "hf felica seacraw -d 0001010101                                 -> poll, selector 01\n"
+                  "hf felica seacraw -p -d 0101010101020304050607080000000000000000 -> presence probe, IDm 0102030405060708");
+
+    void *argtable[] = {
+        arg_param_begin,
+        arg_lit0("p", "poll", "poll first and print IDm / CTX"),
+        arg_str0("s", "selector", "<hex>", "polling selector, 1 byte ( default 01 )"),
+        arg_strn("d", "data", "<hex>", 1, FELICA_SEAC_RAW_MAX_FRAMES, "frame: CMD | payload, repeatable, sent in order"),
+        arg_lit0(NULL, "force", "allow frames 03 ( write ) and FF ( extended read/write/format )"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    bool poll = arg_get_lit(ctx, 1);
+    uint8_t selector = 0x01;
+    if (seac_parse_selector(ctx, 2, &selector) != PM3_SUCCESS) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
+
+    struct arg_str *frames_arg = arg_get_str(ctx, 3);
+    bool force = arg_get_lit(ctx, 4);
+    int frame_count = frames_arg->count;
+    uint8_t frames[FELICA_SEAC_RAW_MAX_FRAMES][FELICA_MAX_DATA_SIZE];
+    int frame_lens[FELICA_SEAC_RAW_MAX_FRAMES] = {0};
+    for (int i = 0; i < frame_count; i++) {
+        if (param_gethex_to_eol(frames_arg->sval[i], 0, frames[i], FELICA_MAX_DATA_SIZE, &frame_lens[i]) != 0 ||
+                frame_lens[i] == 0) {
+            CLIParserFree(ctx);
+            PrintAndLogEx(ERR, "Frame %d: expected 1..%u hex bytes", i + 1, FELICA_MAX_DATA_SIZE);
+            return PM3_EINVARG;
+        }
+        uint8_t cmd = frames[i][0];
+        if ((cmd == FELICA_SEAC_WRITE_CMD || cmd == FELICA_SEAC_EXTENDED_CMD) && force == false) {
+            CLIParserFree(ctx);
+            PrintAndLogEx(ERR, "Frame %d is %02X ( %s ), add --force to send it", i + 1, cmd, seac_cmd_name(cmd));
+            return PM3_EINVARG;
+        }
+        if ((cmd == FELICA_SEAC_WRITE_CMD || cmd == FELICA_SEAC_READ_CMD) &&
+                frame_lens[i] - 1 > (int)FELICA_SEAC_SHORT_BODY_MAX_LEN) {
+            PrintAndLogEx(WARNING, "Frame %d: %d payload bytes, a reader would send this as FF", i + 1, frame_lens[i] - 1);
+        }
+    }
+    CLIParserFree(ctx);
+
+    bool first = true;
+    if (poll) {
+        uint8_t idm[FELICA_SEAC_IDM_LEN] = {0};
+        uint8_t seac_ctx[FELICA_SEAC_CTX_LEN] = {0};
+        int ret = poll_seac(selector, idm, seac_ctx, FELICA_SEAC_POLL_RETRY_COUNT);
+        if (ret != PM3_SUCCESS) {
+            DropField();
+            PrintAndLogEx(ERR, "No SEAC card response for selector %02X", selector);
+            return ret;
+        }
+        print_seac_card(selector, idm, seac_ctx);
+        first = false;
+    }
+
+    int ret = PM3_SUCCESS;
+    for (int i = 0; i < frame_count; i++) {
+        uint8_t rx[FELICA_MAX_DATA_SIZE] = {0};
+        size_t rx_len = 0;
+        uint8_t cmd = frames[i][0];
+        PrintAndLogEx(INFO, "%-15s -> %s", seac_cmd_name(cmd), sprint_hex_inrow(frames[i], frame_lens[i]));
+        ret = seac_exchange_raw(first, frames[i], frame_lens[i], rx, sizeof(rx), &rx_len);
+        first = false;
+        if (ret == PM3_EWRONGANSWER) {
+            PrintAndLogEx(FAILED, "%-15s <- %s ( " _RED_("CMD not echoed") " )", "", sprint_hex_inrow(rx, rx_len));
+            break;
+        }
+        if (ret != PM3_SUCCESS) {
+            PrintAndLogEx(FAILED, "%-15s <- ( " _RED_("no valid response") " )", "");
+            break;
+        }
+        PrintAndLogEx(SUCCESS, "%-15s <- " _GREEN_("%s"), "", sprint_hex_inrow(rx, rx_len));
+    }
+
+    DropField();
+    return ret;
 }
 
 /**
@@ -3385,7 +3672,7 @@ static int felica_select_target_keep_field(const uint8_t *custom_idm, size_t cus
 
     if (resp.status != PM3_SUCCESS) {
         DropField();
-        PrintAndLogEx(FAILED, "FeliCa card select failed (%d).", resp.status);
+        PrintAndLogEx(FAILED, "FeliCa card select failed ( %d ).", resp.status);
         return resp.status;
     }
 
@@ -3466,10 +3753,10 @@ static int send_felica_payload_with_retries(uint8_t flags, uint16_t datalen, uin
         if (attempt > 0) {
             if (logging) {
                 if (request_name) {
-                    PrintAndLogEx(WARNING, "Retrying %s (%" PRIu32 "/%" PRIu32 ")",
+                    PrintAndLogEx(WARNING, "Retrying %s ( %" PRIu32 "/%" PRIu32 " )",
                                   request_name, attempt, retries);
                 } else {
-                    PrintAndLogEx(WARNING, "Retrying request (%" PRIu32 "/%" PRIu32 ")",
+                    PrintAndLogEx(WARNING, "Retrying request ( %" PRIu32 "/%" PRIu32 " )",
                                   attempt, retries);
                 }
             }
@@ -3503,7 +3790,7 @@ static int send_felica_payload_with_retries(uint8_t flags, uint16_t datalen, uin
             const felica_frame_response_noidm_t *frame_response = (const felica_frame_response_noidm_t *)resp->data.asBytes;
             if (frame_response->cmd_code[0] != (uint8_t)expected_response_cmd) {
                 if (logging && attempt == retries) {
-                    PrintAndLogEx(FAILED, "Bad response cmd 0x%02X (expected 0x%02X).",
+                    PrintAndLogEx(FAILED, "Bad response cmd 0x%02X ( expected 0x%02X ).",
                                   frame_response->cmd_code[0], (uint8_t)expected_response_cmd);
                 }
                 continue;
@@ -3806,6 +4093,19 @@ typedef enum {
     FELICA_AUTH_HARD_FAILURE,
 } felica_auth_candidate_result_t;
 
+// DES session from Authentication1 / 2, Read / Write run in it
+typedef struct {
+    bool auth1_ok;
+    bool auth2_ok;
+    bool field_kept;
+    uint8_t idm[8];
+    uint8_t alpha[8];
+    uint8_t l[8];
+    uint8_t key[8];     // session key, R2
+    uint8_t tid[6];     // transaction id, R1[2..8]
+    uint16_t tn;        // last transaction number
+} felica_des_session_t;
+
 static bool felica_code_from_hex(const char *hex, uint16_t *out) {
     uint8_t bytes[2] = {0};
     size_t parsed = 0;
@@ -3967,7 +4267,7 @@ static json_t *felica_auth_load_key_file(const felica_auth_key_file_t *spec, boo
             strcasecmp(json_string_value(file_type), spec->file_type) != 0 ||
             json_is_integer(version) == false || json_integer_value(version) != FELICA_AUTH_KEY_FILE_VERSION ||
             json_is_array(records) == false) {
-        PrintAndLogEx(WARNING, "Invalid FeliCa authentication key file `%s` (bad header)", path);
+        PrintAndLogEx(WARNING, "Invalid FeliCa authentication key file `%s` ( bad header )", path);
         json_decref(root);
         free(path);
         return NULL;
@@ -4248,7 +4548,7 @@ static int felica_auth_send_authentication2_once(uint8_t flags, const uint8_t id
 
 static bool felica_auth_validate_authentication2(const uint8_t ciphertext[32], const uint8_t session_key[8],
                                                  const uint8_t expected_transaction_id[6],
-                                                 uint8_t idi[8], uint8_t pmi[8]) {
+                                                 uint8_t idi[8], uint8_t pmi[8], uint16_t *tn) {
     uint8_t plaintext[FELICA_AUTH2_CIPHERTEXT_LEN] = {0};
     uint8_t iv[8] = {0};
     mbedtls_des_context context;
@@ -4277,6 +4577,9 @@ static bool felica_auth_validate_authentication2(const uint8_t ciphertext[32], c
     if (valid) {
         memcpy(idi, plaintext + 8, 8);
         memcpy(pmi, plaintext + 16, 8);
+        if (tn) {
+            *tn = (uint16_t)(plaintext[0] | (plaintext[1] << 8));
+        }
     }
 
     mbedtls_platform_zeroize(current, sizeof(current));
@@ -4293,7 +4596,7 @@ static felica_auth_candidate_result_t felica_auth_try_candidate(uint8_t flags, c
         const uint16_t *areas_be, size_t area_count,
         const uint16_t *nodes_be, size_t node_count,
         const uint8_t group_key[8], const uint8_t user_key[8],
-        uint8_t idi[8], uint8_t pmi[8], bool verbose) {
+        uint8_t idi[8], uint8_t pmi[8], felica_des_session_t *session, bool verbose) {
     uint8_t random1[8] = {0};
     uint8_t l[8] = {0};
     uint8_t alpha[8] = {0};
@@ -4320,7 +4623,7 @@ static felica_auth_candidate_result_t felica_auth_try_candidate(uint8_t flags, c
 
     if (felica_auth_send_authentication1(flags, idm, areas_be, area_count, nodes_be, node_count,
                                          challenge1a, &auth1_response) != PM3_SUCCESS) {
-        if (verbose) PrintAndLogEx(INFO, "[auth]     auth1: no/!bad response from card (card may have rejected the scope)");
+        if (verbose) PrintAndLogEx(INFO, "[auth]     auth1: no/!bad response from card ( card may have rejected the scope )");
         goto cleanup;
     }
 
@@ -4337,16 +4640,23 @@ static felica_auth_candidate_result_t felica_auth_try_candidate(uint8_t flags, c
     for (size_t validation_attempt = 0; validation_attempt < 2U; validation_attempt++) {
         mbedtls_platform_zeroize(ciphertext, sizeof(ciphertext));
         if (felica_auth_send_authentication2_once(flags, idm, challenge2b, ciphertext) != PM3_SUCCESS) {
-            if (verbose) PrintAndLogEx(INFO, "[auth]     auth2: no response (attempt %zu)", validation_attempt + 1);
+            if (verbose) PrintAndLogEx(INFO, "[auth]     auth2: no response ( attempt %zu )", validation_attempt + 1);
             result = FELICA_AUTH_HARD_FAILURE;
             goto cleanup;
         }
-        if (felica_auth_validate_authentication2(ciphertext, random2, random1 + 2, idi, pmi)) {
+        uint16_t tn = 0;
+        if (felica_auth_validate_authentication2(ciphertext, random2, random1 + 2, idi, pmi, &tn)) {
             if (verbose) PrintAndLogEx(INFO, "[auth]     auth2: " _GREEN_("SUCCESS"));
+            if (session) {
+                memcpy(session->idm, idm, sizeof(session->idm));
+                memcpy(session->key, random2, sizeof(session->key));
+                memcpy(session->tid, random1 + 2, sizeof(session->tid));
+                session->tn = tn;
+            }
             result = FELICA_AUTH_SUCCESS;
             goto cleanup;
         }
-        if (verbose) PrintAndLogEx(INFO, "[auth]     auth2: MAC/transaction-id validation failed (attempt %zu)", validation_attempt + 1);
+        if (verbose) PrintAndLogEx(INFO, "[auth]     auth2: MAC/transaction-id validation failed ( attempt %zu )", validation_attempt + 1);
     }
     result = FELICA_AUTH_HARD_FAILURE;
 
@@ -4362,6 +4672,187 @@ cleanup:
     mbedtls_platform_zeroize(ciphertext, sizeof(ciphertext));
     mbedtls_platform_zeroize(&auth1_response, sizeof(auth1_response));
     return result;
+}
+
+
+// MAC chain from [LEN, code, 0..], each plaintext block keys the next DES step
+static void felica_des_mac(uint8_t len, uint8_t code, const uint8_t *plain, size_t plain_len, uint8_t mac[8]) {
+    uint8_t m[8] = {len, code, 0, 0, 0, 0, 0, 0};
+    for (size_t i = 0; i + 8 <= plain_len; i += 8) {
+        uint8_t next[8] = {0};
+        des_encrypt(next, m, plain + i);
+        memcpy(m, next, sizeof(m));
+        mbedtls_platform_zeroize(next, sizeof(next));
+    }
+    memcpy(mac, m, sizeof(m));
+    mbedtls_platform_zeroize(m, sizeof(m));
+}
+
+// frame = LEN code E_R2( TN TID payload pad MAC ), uses TN + 1
+static int felica_des_sm_wrap(felica_des_session_t *s, uint8_t code, const uint8_t *payload, size_t payload_len,
+                              uint8_t *frame, size_t frame_size, size_t *frame_len) {
+    size_t body_len = 8 + payload_len;
+    if (body_len % 8) {
+        body_len += 8 - (body_len % 8);
+    }
+
+    const size_t total = body_len + 8;
+    if (2 + total > 0xFF || 2 + total > frame_size) {
+        return PM3_EINVARG;
+    }
+
+    uint8_t plain[0x100] = {0};
+    const uint16_t tn = (uint16_t)(s->tn + 1);
+    plain[0] = (uint8_t)tn;
+    plain[1] = (uint8_t)(tn >> 8);
+    memcpy(plain + 2, s->tid, sizeof(s->tid));
+    memcpy(plain + 8, payload, payload_len);
+    const uint8_t pad = (uint8_t)(body_len - 8 - payload_len);
+    memset(plain + 8 + payload_len, pad, pad);
+    felica_des_mac((uint8_t)(2 + total), code, plain, body_len, plain + body_len);
+
+    uint8_t iv[8] = {0};
+    mbedtls_des_context context;
+    mbedtls_des_init(&context);
+    int res = PM3_SUCCESS;
+    if (mbedtls_des_setkey_enc(&context, s->key) != 0 ||
+            mbedtls_des_crypt_cbc(&context, MBEDTLS_DES_ENCRYPT, total, iv, plain, frame + 2) != 0) {
+        res = PM3_ESOFT;
+    }
+    mbedtls_des_free(&context);
+    mbedtls_platform_zeroize(plain, sizeof(plain));
+
+    if (res == PM3_SUCCESS) {
+        frame[0] = (uint8_t)(2 + total);
+        frame[1] = code;
+        *frame_len = 2 + total;
+        s->tn = tn;
+    }
+    return res;
+}
+
+// frame = LEN code ciphertext. out gets the data after TN TID, pad included
+static int felica_des_sm_unwrap(felica_des_session_t *s, uint8_t code, const uint8_t *frame, size_t frame_len,
+                                uint8_t *out, size_t out_size, size_t *out_len) {
+    if (frame_len < 2 || frame[0] > frame_len || frame[1] != code) {
+        return PM3_ESOFT;
+    }
+
+    if (frame[0] < 18) {
+        return PM3_ESOFT;
+    }
+
+    const size_t ct_len = frame[0] - 2U;
+    if ((ct_len % 8) || ct_len - 16 > out_size) {
+        return PM3_ESOFT;
+    }
+
+    uint8_t plain[0x100] = {0};
+    uint8_t mac[8] = {0};
+    uint8_t iv[8] = {0};
+    mbedtls_des_context context;
+    mbedtls_des_init(&context);
+    int res = PM3_SUCCESS;
+    if (mbedtls_des_setkey_dec(&context, s->key) != 0 ||
+            mbedtls_des_crypt_cbc(&context, MBEDTLS_DES_DECRYPT, ct_len, iv, frame + 2, plain) != 0) {
+        res = PM3_ESOFT;
+        goto out;
+    }
+
+    felica_des_mac(frame[0], code, plain, ct_len - 8, mac);
+    const uint16_t tn = (uint16_t)(plain[0] | (plain[1] << 8));
+    if (memcmp(mac, plain + ct_len - 8, sizeof(mac)) != 0 ||
+            memcmp(plain + 2, s->tid, sizeof(s->tid)) != 0 || tn <= s->tn) {
+        res = PM3_ESOFT;
+        goto out;
+    }
+
+    s->tn = tn;
+    memcpy(out, plain + 8, ct_len - 16);
+    *out_len = ct_len - 16;
+
+out:
+    mbedtls_des_free(&context);
+    mbedtls_platform_zeroize(plain, sizeof(plain));
+    mbedtls_platform_zeroize(mac, sizeof(mac));
+    return res;
+}
+
+static felica_des_session_t felica_des_session;
+
+static void felica_des_session_end(bool drop_field) {
+    mbedtls_platform_zeroize(&felica_des_session, sizeof(felica_des_session));
+    if (drop_field) {
+        DropField();
+    }
+}
+
+// sends a session frame, a field left on by the previous step is required
+static int felica_des_session_send(uint8_t *frame, uint16_t frame_len, uint8_t expected, bool keep, bool verbose,
+                                   PacketResponseNG *resp, const char *name) {
+    uint8_t flags = FELICA_APPEND_CRC | FELICA_RAW;
+    if (keep) {
+        flags |= FELICA_NO_DISCONNECT;
+    }
+
+    if (send_felica_payload_with_retries(flags, frame_len, frame, verbose, expected,
+                                         FELICA_DEFAULT_TIMEOUT_MS, 0, 0, true, resp, name) != PM3_SUCCESS) {
+        PrintAndLogEx(FAILED, "No valid %s response", name);
+        felica_des_session_end(true);
+        return PM3_ERFTRANS;
+    }
+
+    felica_des_session.field_kept = keep;
+    if (keep == false) {
+        felica_des_session.auth1_ok = false;
+        felica_des_session.auth2_ok = false;
+    }
+    return PM3_SUCCESS;
+}
+
+static bool felica_des_session_ready(bool need_auth2) {
+    if (felica_des_session.auth1_ok == false || felica_des_session.field_kept == false) {
+        PrintAndLogEx(WARNING, "No DES session. Run `" _YELLOW_("hf felica auth1") "` with keys and " _YELLOW_("-k") " first");
+        return false;
+    }
+
+    if (need_auth2 && felica_des_session.auth2_ok == false) {
+        PrintAndLogEx(WARNING, "Mutual authentication not complete. Run `" _YELLOW_("hf felica auth2 -k") "` first");
+        return false;
+    }
+    return true;
+}
+
+// sends Read / Write in the DES session, out gets the plaintext after TN TID
+static int felica_des_secure_exchange(uint8_t code, const uint8_t *plain, size_t plain_len, bool keep, bool verbose,
+                                      uint8_t *out, size_t out_size, size_t *out_len, const char *name) {
+    felica_des_session_t *s = &felica_des_session;
+    uint8_t frame[0x100] = {0};
+    size_t frame_len = 0;
+    if (felica_des_sm_wrap(s, code, plain, plain_len, frame, sizeof(frame), &frame_len) != PM3_SUCCESS) {
+        PrintAndLogEx(ERR, "Payload too long");
+        return PM3_EINVARG;
+    }
+
+    PacketResponseNG resp;
+    int res = felica_des_session_send(frame, (uint16_t)frame_len, code + 1, keep, verbose, &resp, name);
+    mbedtls_platform_zeroize(frame, sizeof(frame));
+    if (res != PM3_SUCCESS) {
+        return PM3_ERFTRANS;
+    }
+
+    // skip the two sync bytes
+    if (resp.length < 2 ||
+            felica_des_sm_unwrap(s, code + 1, resp.data.asBytes + 2, resp.length - 2, out, out_size, out_len) != PM3_SUCCESS) {
+        PrintAndLogEx(ERR, "Response MAC, transaction id or number mismatch");
+        felica_des_session_end(true);
+        return PM3_ESOFT;
+    }
+
+    if (keep == false) {
+        felica_des_session_end(false);
+    }
+    return PM3_SUCCESS;
 }
 
 static void felica_auth_collect_matching_node_keys(const felica_auth_key_store_t *store, uint16_t system_code,
@@ -4424,7 +4915,7 @@ static felica_auth_candidate_result_t felica_auth_try_node_pair(uint8_t flags, c
                 *attempted = true;
                 const felica_auth_candidate_result_t result =
                     felica_auth_try_candidate(flags, idm, areas, ARRAYLEN(areas), nodes, ARRAYLEN(nodes),
-                                              group_key, user_key, idi, pmi, verbose);
+                                              group_key, user_key, idi, pmi, NULL, verbose);
                 mbedtls_platform_zeroize(group_key, sizeof(group_key));
                 mbedtls_platform_zeroize(user_key, sizeof(user_key));
                 if (result != FELICA_AUTH_CREDENTIAL_MISS) {
@@ -4493,8 +4984,8 @@ static bool felica_auth_group_versions_match(const json_t *versions_json,
         uint16_t wanted_version = 0;
         if (felica_code_from_hex(code_hex, &code) == false ||
                 felica_auth_parse_key_version(wanted_version_json, &wanted_version) == false) {
-            if (verbose) PrintAndLogEx(INFO, "[auth]     versions entry `%s` unparsable (code must be 4 hex chars, version a number)",
-                                           code_hex ? code_hex : "(null)");
+            if (verbose) PrintAndLogEx(INFO, "[auth]     versions entry `%s` unparsable ( code must be 4 hex chars, version a number )",
+                                           code_hex ? code_hex : "( null )");
             return false;
         }
         const felica_node_t *card_node = felica_find_node(versions, version_count, code);
@@ -4547,7 +5038,7 @@ static felica_auth_candidate_result_t felica_auth_try_group_user_keys(const feli
             if (contains_root != (root_preference != 0)) {
                 continue;
             }
-            if (verbose) PrintAndLogEx(INFO, "[auth]   keyset #%zu (%s root): checking versions",
+            if (verbose) PrintAndLogEx(INFO, "[auth]   keyset #%zu ( %s root ): checking versions",
                                            index, contains_root ? "contains" : "no");
             json_t *versions_json = json_object_get_ci(record, "versions");
             if (felica_auth_group_versions_match(versions_json, versions, version_count, verbose) == false) {
@@ -4576,7 +5067,7 @@ static felica_auth_candidate_result_t felica_auth_try_group_user_keys(const feli
             *attempted = true;
             const felica_auth_candidate_result_t result =
                 felica_auth_try_candidate(flags, idm, areas, area_count, nodes, node_count,
-                                          group_key, user_key, idi, pmi, verbose);
+                                          group_key, user_key, idi, pmi, NULL, verbose);
             mbedtls_platform_zeroize(group_key, sizeof(group_key));
             mbedtls_platform_zeroize(user_key, sizeof(user_key));
             mbedtls_platform_zeroize(areas, sizeof(areas));
@@ -5137,7 +5628,7 @@ static bool felica_discover_nodes_with_read_without_encryption_ex(uint8_t *flags
                 if (supported == false) {
                     return false;
                 }
-                PrintAndLogEx(WARNING, "Stopping ReadWithoutEncryption discovery due to communication loss (possible card removed).");
+                PrintAndLogEx(WARNING, "Stopping ReadWithoutEncryption discovery due to communication loss ( possible card removed ).");
                 if (discovered_count) {
                     *discovered_count = local_count;
                 }
@@ -5392,7 +5883,7 @@ static int felica_scsvcode_discovery_visitor(const felica_discovered_node_t *nod
         if (node->has_end_code) {
             const uint16_t end_code_be = BSWAP_16(node->end_code_le);
             const uint16_t end_number = node->end_code_le >> 6;
-            PrintAndLogEx(INFO, "%sAREA_%04X%04X (%u-%u)", prefix,
+            PrintAndLogEx(INFO, "%sAREA_%04X%04X ( %u-%u )", prefix,
                           node_code_be, end_code_be,
                           node_number, end_number);
 
@@ -5400,11 +5891,11 @@ static int felica_scsvcode_discovery_visitor(const felica_discovered_node_t *nod
                 scsv_ctx->area_end_stack[++scsv_ctx->depth] = node->end_code_le;
             }
         } else {
-            PrintAndLogEx(INFO, "%sAREA_%04X (%u-?)", prefix, node_code_be, node_number);
+            PrintAndLogEx(INFO, "%sAREA_%04X ( %u-? )", prefix, node_code_be, node_number);
         }
     } else {
         scsv_ctx->service_count++;
-        PrintAndLogEx(INFO, "%sSVC_%04X (%u)", prefix, node_code_be, node_number);
+        PrintAndLogEx(INFO, "%sSVC_%04X ( %u )", prefix, node_code_be, node_number);
     }
 
     return PM3_SUCCESS;
@@ -6073,6 +6564,229 @@ static int felica_dump_collect_key_versions(felica_dump_system_t *system, uint32
     return ret;
 }
 
+// node codes in network order, as the service list above
+static void felica_dump_print_key_versions(const felica_dump_system_t *system) {
+    bool any = false;
+    for (size_t i = 0; i < system->node_count; i++) {
+        any |= system->nodes[i].aes_key_version.has_value || system->nodes[i].des_key_version.has_value;
+    }
+
+    if (any == false) {
+        return;
+    }
+
+    PrintAndLogEx(NORMAL, "");
+    PrintAndLogEx(INFO, "--- " _CYAN_("Key versions %04X") " ---------------------------", system->system_code);
+    PrintAndLogEx(INFO, " node | type    | AES  | DES  | read");
+    PrintAndLogEx(INFO, "------+---------+------+------+--------");
+    for (size_t i = 0; i < system->node_count; i++) {
+        const felica_dump_node_t *n = &system->nodes[i];
+        const char *type = "Service";
+        bool keyless = false;
+        if (n->type == FELICA_NODE_TYPE_SYSTEM) {
+            type = "System ";
+        } else if (n->type == FELICA_NODE_TYPE_AREA) {
+            type = "Area   ";
+        } else {
+            keyless = (felica_node_attribute(n->node_code_le) & FELICA_SERVICE_ATTRIBUTE_UNAUTH_READ) != 0;
+        }
+
+        char aes[5] = "--";
+        char des[5] = "--";
+        if (n->aes_key_version.has_value) {
+            snprintf(aes, sizeof(aes), "%04X", n->aes_key_version.value);
+        }
+        if (n->des_key_version.has_value) {
+            snprintf(des, sizeof(des), "%04X", n->des_key_version.value);
+        }
+        PrintAndLogEx(INFO, " %04X | %s | %-4s | %-4s | %s", BSWAP_16(n->node_code_le), type, aes, des,
+                      keyless ? _GREEN_("no key") : "key");
+    }
+}
+
+static felica_dump_node_t *felica_dump_find_service(felica_dump_system_t *system, uint16_t code_be) {
+    for (size_t i = 0; i < system->node_count; i++) {
+        felica_dump_node_t *node = &system->nodes[i];
+        if (node->type == FELICA_NODE_TYPE_SERVICE && node->node_code_le == BSWAP_16(code_be)) {
+            return node;
+        }
+    }
+    return NULL;
+}
+
+// reads blocks 00.. in the DES session until the card refuses one
+static int felica_dump_read_auth_service(felica_dump_node_t *node, uint8_t service_index) {
+    PrintAndLogEx(INFO, "Service %04X ( " _GREEN_("authenticated") " )", BSWAP_16(node->node_code_le));
+    PrintAndLogEx(INFO, " block | data  ");
+    PrintAndLogEx(INFO, "-------+----------------------------------------");
+
+    for (uint16_t block = 0x00; block <= 0xFF; block++) {
+        if (kbd_enter_pressed()) {
+            return PM3_EOPABORTED;
+        }
+
+        // n, 2 byte block list element
+        const uint8_t plain[] = {1, (uint8_t)(0x80 | service_index), (uint8_t)block};
+        uint8_t out[0x100] = {0};
+        size_t out_len = 0;
+        if (felica_des_secure_exchange(FELICA_READ_SECURE_REQ, plain, sizeof(plain), true, false,
+                                       out, sizeof(out), &out_len, "read") != PM3_SUCCESS) {
+            return PM3_ERFTRANS;
+        }
+
+        // SF1 SF2 n data
+        if (out_len < 3 + FELICA_BLK_SIZE || out[0] != 0x00 || out[2] != 1) {
+            break;
+        }
+
+        PrintAndLogEx(INFO, "  %04X | %s  ", block, sprint_hex(out + 3, FELICA_BLK_SIZE));
+        int ret = felica_dump_node_add_block(node, block, out + 3);
+        if (ret != PM3_SUCCESS) {
+            return ret;
+        }
+    }
+    return PM3_SUCCESS;
+}
+
+// polls the system and authenticates, the session is kept on success
+static felica_auth_candidate_result_t felica_dump_auth_keyset(uint8_t flags, uint16_t system_code, uint32_t retry_count,
+        const uint16_t *areas, size_t area_count,
+        const uint16_t *nodes, size_t node_count,
+        const uint8_t group_key[8], const uint8_t user_key[8], uint8_t idi[8]) {
+    uint8_t idm[8] = {0};
+    uint8_t pmm[8] = {0};
+    uint8_t pmi[8] = {0};
+    felica_des_session_end(true);
+    if (send_polling(flags, system_code, FELICA_POLLING_REQUEST_NO_DATA,
+                     FELICA_POLLING_TIMEOUT_MS, retry_count, false, idm, pmm, NULL) != PM3_SUCCESS) {
+        return FELICA_AUTH_HARD_FAILURE;
+    }
+
+    felica_auth_candidate_result_t ar = felica_auth_try_candidate(flags, idm, areas, area_count, nodes, node_count,
+                                        group_key, user_key, idi, pmi, &felica_des_session, false);
+    if (ar != FELICA_AUTH_SUCCESS) {
+        felica_des_session_end(true);
+        return ar;
+    }
+
+    felica_des_session.auth1_ok = true;
+    felica_des_session.auth2_ok = true;
+    felica_des_session.field_kept = true;
+    return ar;
+}
+
+// group/user keysets of the key store, read the services they cover that the public pass could not
+static int felica_dump_auth_system(const felica_auth_key_store_t *store, felica_dump_system_t *system,
+                                   felica_card_capabilities_t *caps, uint32_t retry_count, uint32_t *auth_service_count) {
+    uint8_t flags = FELICA_NO_DISCONNECT | FELICA_APPEND_CRC | FELICA_RAW;
+    uint16_t codes[FELICA_AUTH_MAX_NODES] = {0};
+    size_t code_count = 0;
+    felica_node_t versions[FELICA_AUTH_MAX_NODES] = {0};
+    bool have_versions = false;
+
+    json_t *keysets = json_object_get_ci(store->group_user_root, FELICA_AUTH_GROUP_USER_KEY_FILE.records_key);
+    size_t index = 0;
+    json_t *record = NULL;
+    json_array_foreach(keysets, index, record) {
+        if (felica_auth_record_matches_system(record, system->system_code) == false) {
+            continue;
+        }
+
+        uint16_t areas[FELICA_AUTH_MAX_CODES] = {0};
+        uint16_t nodes[FELICA_AUTH_MAX_CODES] = {0};
+        size_t area_count = 0;
+        size_t node_count = 0;
+        if (felica_auth_parse_code_array(json_object_get_ci(record, "areas"), areas, ARRAYLEN(areas), &area_count) == false ||
+                felica_auth_parse_code_array(json_object_get_ci(record, "nodes"), nodes, ARRAYLEN(nodes), &node_count) == false) {
+            continue;
+        }
+
+        // services still without data, a block list element holds a 4 bit service index
+        bool wanted = false;
+        for (size_t i = 0; i < node_count && i < 16; i++) {
+            const felica_dump_node_t *node = felica_dump_find_service(system, nodes[i]);
+            wanted |= (node && node->block_count == 0);
+        }
+
+        if (wanted == false) {
+            continue;
+        }
+
+        if (have_versions == false) {
+            uint8_t idm[8] = {0};
+            uint8_t pmm[8] = {0};
+            felica_auth_collect_codes(store, system->system_code, codes, &code_count);
+            if (send_polling(flags, system->system_code, FELICA_POLLING_REQUEST_NO_DATA,
+                             FELICA_POLLING_TIMEOUT_MS, retry_count, false, idm, pmm, NULL) != PM3_SUCCESS ||
+                    felica_collect_key_versions(flags, idm, codes, code_count, versions, caps) != PM3_SUCCESS) {
+                PrintAndLogEx(WARNING, "Unable to read key versions of system " _YELLOW_("%04X") " for authentication", system->system_code);
+                return PM3_SUCCESS;
+            }
+            have_versions = true;
+        }
+
+        if (felica_auth_group_versions_match(json_object_get_ci(record, "versions"), versions, code_count, false) == false) {
+            continue;
+        }
+
+        uint8_t group_key[8] = {0};
+        uint8_t user_key[8] = {0};
+        json_string_hex(json_object_get_ci(record, "group_key"), group_key, sizeof(group_key));
+        json_string_hex(json_object_get_ci(record, "user_key"), user_key, sizeof(user_key));
+
+        bool authenticated = false;
+        bool reported = false;
+        int ret = PM3_SUCCESS;
+        for (size_t i = 0; i < node_count && i < 16 && ret == PM3_SUCCESS; i++) {
+            felica_dump_node_t *node = felica_dump_find_service(system, nodes[i]);
+            if (node == NULL || node->block_count != 0) {
+                continue;
+            }
+
+            if (authenticated == false) {
+                uint8_t idi[8] = {0};
+                felica_auth_candidate_result_t ar = felica_dump_auth_keyset(flags, system->system_code, retry_count,
+                                                                            areas, area_count, nodes, node_count,
+                                                                            group_key, user_key, idi);
+                if (reported == false) {
+                    PrintAndLogEx(NORMAL, "");
+                    if (ar == FELICA_AUTH_SUCCESS) {
+                        PrintAndLogEx(SUCCESS, "Keyset #%zu, system " _YELLOW_("%04X") " ( " _GREEN_("ok") " ) IDi " _YELLOW_("%s"),
+                                      index, system->system_code, sprint_hex_inrow(idi, sizeof(idi)));
+                    } else {
+                        PrintAndLogEx(INFO, "Keyset #%zu, system " _YELLOW_("%04X") " ( " _RED_("fail") " )", index, system->system_code);
+                    }
+                    reported = true;
+                }
+
+                if (ar != FELICA_AUTH_SUCCESS) {
+                    break;
+                }
+                authenticated = true;
+            }
+
+            ret = felica_dump_read_auth_service(node, (uint8_t)i);
+            if (node->block_count) {
+                (*auth_service_count)++;
+            }
+
+            // session lost at the end of a service, authenticate again for the next one
+            if (ret == PM3_ERFTRANS && node->block_count) {
+                authenticated = false;
+                ret = PM3_SUCCESS;
+            }
+        }
+
+        mbedtls_platform_zeroize(group_key, sizeof(group_key));
+        mbedtls_platform_zeroize(user_key, sizeof(user_key));
+        felica_des_session_end(true);
+        if (ret == PM3_EOPABORTED || ret == PM3_EMALLOC) {
+            return ret;
+        }
+    }
+    return PM3_SUCCESS;
+}
+
 static int felica_dump_discovery_visitor(const felica_discovered_node_t *node, void *ctx) {
     if (node == NULL || ctx == NULL) {
         return PM3_EINVARG;
@@ -6173,7 +6887,7 @@ static int felica_dump_single_system(const felica_discovered_system_t *system,
     const json_t *system_annotation = felica_find_system_annotation(system->system_code);
     const char *system_name = felica_get_json_string(system_annotation, "name");
     if (system_name) {
-        PrintAndLogEx(INFO, "--- " _CYAN_("System %04X") " (%s) ---------------------------", system->system_code, system_name);
+        PrintAndLogEx(INFO, "--- " _CYAN_("System %04X") " ( %s ) ---------------------------", system->system_code, system_name);
     } else {
         PrintAndLogEx(INFO, "--- " _CYAN_("System %04X") " ---------------------------", system->system_code);
     }
@@ -6263,16 +6977,14 @@ static int send_write_without_encryption(uint8_t flags, uint16_t datalen, uint8_
     return PM3_SUCCESS;
 }
 
-/**
- * Reverses the master secret. Example: AA AA AA AA AA AA AA BB to BB AA AA AA AA AA AA AA
- * @param master_key the secret which order will be reversed.
- * @param length in bytes of the master secret.
- * @param reverse_master_key output in which the reversed secret is stored.
- */
-static void reverse_3des_key(const uint8_t *master_key, int length, uint8_t *reverse_master_key) {
-    for (int i = 0; i < length; i++) {
-        reverse_master_key[i] = master_key[(length - 1) - i];
+// card keys from group/user service keys, as felica_auth_try_candidate
+static void felica_auth_diversify(const uint8_t gsk[8], const uint8_t usk[8], const uint8_t idm[8],
+                                  uint8_t l[8], uint8_t alpha[8], uint8_t beta[8]) {
+    for (size_t i = 0; i < 8; i++) {
+        l[i] = gsk[i] ^ idm[i];
     }
+    des_encrypt(alpha, usk, l);
+    des_encrypt(beta, l, alpha);
 }
 
 /**
@@ -6285,19 +6997,22 @@ static int CmdHFFelicaAuthentication1(const char *Cmd) {
     CLIParserInit(&ctx, "hf felica auth1",
                   "Initiate mutual authentication. This command must always be executed before Auth2 command\n"
                   "and mutual authentication is achieve only after Auth2 command has succeeded.\n"
+                  "Use -k to keep the field on for `hf felica auth2`.\n"
                   _RED_("INCOMPLETE / EXPERIMENTAL COMMAND!!!"),
-                  "hf felica auth1 --an 01 --acl 0000 --sn 01 --scl 8B00 --key AAAAAAAAAAAAAAAABBBBBBBBBBBBBBBB\n"
-                  "hf felica auth1 --an 01 --acl 0000 --sn 01 --scl 8B00 --key AAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBAAAAAAAAAAAAAAAA\n"
-                  "hf felica auth1 --idm 11100910C11BC407 --an 01 --acl 0000 --sn 01 ..scl 8B00 --key AAAAAAAAAAAAAAAABBBBBBBBBBBBBBBB\n"
+                  "hf felica auth1 --an 01 --acl 0000 --sn 01 --scl 8B00 --gsk 0011223344556677 --usk 8899AABBCCDDEEFF\n"
+                  "hf felica auth1 --idm 11100910C11BC407 --an 01 --acl 0000 --sn 01 --scl 8B00 --gsk 0011223344556677 --usk 8899AABBCCDDEEFF\n"
+                  "hf felica auth1 --scl 8B000B01 --gsk 0011223344556677 --usk 8899AABBCCDDEEFF -k\n"
                  );
     void *argtable[] = {
         arg_param_begin,
-        arg_str0(NULL, "an",  "<hex>", "number of areas, 1 byte"),
-        arg_str0(NULL, "acl", "<hex>", "area code list, 2 bytes"),
+        arg_str0(NULL, "an",  "<hex>", "number of areas, 1 byte ( def: --acl count )"),
+        arg_str0(NULL, "acl", "<hex>", "area code list, 2 bytes each ( def 0000 )"),
         arg_str0(NULL, "idm", "<hex>", "set custom IDm"),
-        arg_str0(NULL, "sn",  "<hex>", "number of service, 1 byte"),
-        arg_str0(NULL, "scl", "<hex>", "service code list, 2 bytes"),
-        arg_str0("k", "key",  "<hex>", "3des key, 16 bytes"),
+        arg_str0(NULL, "sn",  "<hex>", "number of service, 1 byte ( def: --scl count )"),
+        arg_str0(NULL, "scl", "<hex>", "service code list, 2 bytes each"),
+        arg_str0(NULL, "gsk", "<hex>", "group service key, 8 bytes"),
+        arg_str0(NULL, "usk", "<hex>", "user service key, 8 bytes"),
+        arg_lit0("k", "keep", "keep field on for auth2"),
         arg_lit0("v", "verbose", "verbose output"),
         arg_param_end
     };
@@ -6311,7 +7026,7 @@ static int CmdHFFelicaAuthentication1(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    uint8_t acl[2] = {0};
+    uint8_t acl[FELICA_AUTH_MAX_CODES * 2] = {0};
     int acllen = 0;
     res = CLIParamHexToBuf(arg_get_str(ctx, 2), acl, sizeof(acl), &acllen);
     if (res) {
@@ -6335,7 +7050,7 @@ static int CmdHFFelicaAuthentication1(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    uint8_t scl[2] = {0};
+    uint8_t scl[FELICA_AUTH_MAX_CODES * 2] = {0};
     int scllen = 0;
     res = CLIParamHexToBuf(arg_get_str(ctx, 5), scl, sizeof(scl), &scllen);
     if (res) {
@@ -6343,20 +7058,45 @@ static int CmdHFFelicaAuthentication1(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    uint8_t key[24] = {0};
-    int keylen = 0;
-    res = CLIParamHexToBuf(arg_get_str(ctx, 6), key, sizeof(key), &keylen);
+    uint8_t gsk[8] = {0};
+    int gsklen = 0;
+    res = CLIParamHexToBuf(arg_get_str(ctx, 6), gsk, sizeof(gsk), &gsklen);
     if (res) {
         CLIParserFree(ctx);
         return PM3_EINVARG;
     }
 
-    bool verbose = arg_get_lit(ctx, 7);
+    uint8_t usk[8] = {0};
+    int usklen = 0;
+    res = CLIParamHexToBuf(arg_get_str(ctx, 7), usk, sizeof(usk), &usklen);
+    if (res) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
+
+    bool keep = arg_get_lit(ctx, 8);
+    bool verbose = arg_get_lit(ctx, 9);
     CLIParserFree(ctx);
     if (verbose) {
         print_authentication1();
         return PM3_SUCCESS;
     }
+
+    if (gsklen != 8 || usklen != 8) {
+        PrintAndLogEx(ERR, "Need group and user service keys, 8 bytes each");
+        return PM3_EINVARG;
+    }
+
+    if (acllen == 0) {
+        acllen = 2;
+    }
+
+    if ((acllen % 2) || (scllen % 2) || acllen + scllen > (int)(FELICA_AUTH_MAX_CODES * 2)) {
+        PrintAndLogEx(ERR, "Area and service codes are 2 bytes each, %u codes max", FELICA_AUTH_MAX_CODES);
+        return PM3_EINVARG;
+    }
+
+    felica_des_session_end(false);
 
     uint8_t data[PM3_CMD_DATA_SIZE];
     memset(data, 0, sizeof(data));
@@ -6365,74 +7105,55 @@ static int CmdHFFelicaAuthentication1(const char *Cmd) {
     // Command ID (1),
     // IDm (8),
     // Number of Area (1),
-    // Area Code List (2),
+    // Area Code List (2n),
     // Number of Service (1),
-    // Service Code List (2),
-    // M1c (16)
-    uint16_t datalen = 32;
-    data[0] = (datalen & 0xFF);
-    data[1] = 0x10; // Command ID
+    // Service Code List (2n),
+    // M1c (8)
+    uint16_t datalen = 2;
+    data[1] = FELICA_AUTHENTICATION1_REQ; // Command ID
 
     uint8_t resolved_idm[8] = {0};
     res = felica_ensure_target_present(idm, (size_t)ilen, FELICA_IDM_RESOLVE_STANDALONE, resolved_idm);
     if (res != PM3_SUCCESS) {
         return res;
     }
-    memcpy(data + 2, resolved_idm, sizeof(resolved_idm));
+    memcpy(data + datalen, resolved_idm, sizeof(resolved_idm));
+    datalen += sizeof(resolved_idm);
 
-    if (anlen) {
-        data[10] = an[0];
-    }
-    if (acllen) {
-        data[11] = acl[0];
-        data[12] = acl[1];
-    }
-    if (snlen) {
-        data[13] = sn[0];
-    }
-    if (scllen) {
-        data[14] = scl[0];
-        data[15] = scl[1];
-    }
-    if (keylen) {
-        memcpy(data + 16, key, keylen);
-    }
+    uint8_t l[8], alpha[8], beta[8];
+    felica_auth_diversify(gsk, usk, resolved_idm, l, alpha, beta);
+    mbedtls_platform_zeroize(gsk, sizeof(gsk));
+    mbedtls_platform_zeroize(usk, sizeof(usk));
+
+    data[datalen++] = anlen ? an[0] : (uint8_t)(acllen / 2);
+    memcpy(data + datalen, acl, acllen);
+    datalen += acllen;
+    data[datalen++] = snlen ? sn[0] : (uint8_t)(scllen / 2);
+    memcpy(data + datalen, scl, scllen);
+    datalen += scllen;
 
     // READER CHALLENGE - (RANDOM To Encrypt = Rac)
-    uint8_t nonce[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-    PrintAndLogEx(INFO, "Reader challenge (unencrypted): %s", sprint_hex(nonce, 8));
-
-    // Create M1c Challenge with 3DES (3 Keys = 24, 2 Keys = 16)
-    uint8_t master_key[24] = {0};
-    mbedtls_des3_context des3_ctx;
-    mbedtls_des3_init(&des3_ctx);
-
-    if (keylen == 24) {
-
-        mbedtls_des3_set3key_enc(&des3_ctx, master_key);
-        PrintAndLogEx(INFO, "3DES Master Secret: %s", sprint_hex(master_key, keylen));
-
-    } else if (keylen == 16) {
-
-        // Assumption: Master secret split in half for Kac, Kbc
-        mbedtls_des3_set2key_enc(&des3_ctx, master_key);
-        PrintAndLogEx(INFO, "3DES Master Secret: %s", sprint_hex(master_key, keylen));
-    } else {
-        PrintAndLogEx(ERR, "Invalid key length");
-        mbedtls_des3_free(&des3_ctx);
-        return PM3_EINVARG;
+    uint8_t rc[8] = {0};
+    if (pcrypto_rng_fill_oneshot(rc, sizeof(rc), "hf_felica_auth1") != PM3_SUCCESS) {
+        return PM3_ESOFT;
     }
+    PrintAndLogEx(INFO, "Reader challenge ( unencrypted ): %s", sprint_hex(rc, sizeof(rc)));
 
+    // M1c = 3DES(alpha, L)(Rc)
     uint8_t output[8];
-    mbedtls_des3_crypt_ecb(&des3_ctx, nonce, output);
-    mbedtls_des3_free(&des3_ctx);
+    felica_auth_des3_encrypt(alpha, l, rc, output);
 
     PrintAndLogEx(INFO, "3DES ENCRYPTED M1c: %s", sprint_hex(output, sizeof(output)));
 
     // Add M1c Challenge to frame
-    memcpy(data + 16, output, sizeof(output));
+    memcpy(data + datalen, output, sizeof(output));
+    datalen += sizeof(output);
+    data[0] = (uint8_t)datalen;
 
     uint8_t flags = (FELICA_APPEND_CRC | FELICA_RAW);
+    if (keep) {
+        flags |= FELICA_NO_DISCONNECT;
+    }
 
     PrintAndLogEx(INFO, "Client send AUTH1 frame: %s", sprint_hex(data, datalen));
     clear_and_send_command(flags, datalen, data, false);
@@ -6440,14 +7161,16 @@ static int CmdHFFelicaAuthentication1(const char *Cmd) {
     PacketResponseNG resp;
     if (waitCmdFelica(false, &resp, true) == false) {
         PrintAndLogEx(ERR, "no response from card");
+        felica_des_session_end(keep);
         return PM3_ERFTRANS;
     }
 
     felica_auth1_response_t auth1_response;
     memcpy(&auth1_response, (felica_auth1_response_t *)resp.data.asBytes, sizeof(felica_auth1_response_t));
 
-    if (auth1_response.frame_response.cmd_code[0] != 0x11) {
+    if (auth1_response.frame_response.cmd_code[0] != FELICA_AUTHENTICATION1_RES) {
         PrintAndLogEx(ERR, "response code does not match");
+        felica_des_session_end(keep);
         return PM3_ERFTRANS;
     }
 
@@ -6457,30 +7180,40 @@ static int CmdHFFelicaAuthentication1(const char *Cmd) {
     PrintAndLogEx(SUCCESS, "M3C... %s", sprint_hex(auth1_response.m3c, sizeof(auth1_response.m3c)));
 
 
-    mbedtls_des3_init(&des3_ctx);
+    // M2c = 3DES(L, beta)(Rc)
+    uint8_t m2c[8];
+    felica_auth_des3_encrypt(l, beta, rc, m2c);
 
-    // Assumption: Key swap method used
-    uint8_t rev_master_key[16];
-    reverse_3des_key(master_key, 16, rev_master_key);
-    mbedtls_des3_set2key_dec(&des3_ctx, rev_master_key);
-
-    uint8_t p2c[8];
-    mbedtls_des3_crypt_ecb(&des3_ctx, auth1_response.m2c, p2c);
-    mbedtls_des3_free(&des3_ctx);
-
-    bool is_key_correct = memcmp(p2c, nonce, sizeof(nonce)) == 0;
+    bool is_key_correct = memcmp(m2c, auth1_response.m2c, sizeof(m2c)) == 0;
 
     if (is_key_correct) {
         PrintAndLogEx(SUCCESS, "Auth1 done with correct key material!");
-        PrintAndLogEx(SUCCESS, "Use Auth2 now with M3C and same key");
+        if (keep) {
+            // R2 = 3DES-dec(L, beta)(M3c), session key
+            felica_des_session_t *s = &felica_des_session;
+            felica_auth_des3_decrypt(l, beta, auth1_response.m3c, s->key);
+            memcpy(s->idm, resolved_idm, sizeof(s->idm));
+            memcpy(s->alpha, alpha, sizeof(s->alpha));
+            memcpy(s->l, l, sizeof(s->l));
+            memcpy(s->tid, rc + 2, sizeof(s->tid));
+            s->auth1_ok = true;
+            s->field_kept = true;
+            PrintAndLogEx(HINT, "Hint: complete with `" _YELLOW_("hf felica auth2 -k") "`");
+        } else {
+            PrintAndLogEx(HINT, "Hint: use " _YELLOW_("-k") " to continue with `" _YELLOW_("hf felica auth2") "`");
+        }
     } else {
-        PrintAndLogEx(INFO, "3DES secret (swapped decryption): %s", sprint_hex(rev_master_key, 16));
-        PrintAndLogEx(INFO, "P2c: %s", sprint_hex(p2c, 8));
-        PrintAndLogEx(ERR, "Can't decrypt M2C with master secret (P1c != P2c)!");
-        PrintAndLogEx(ERR, "Probably wrong keys or wrong decryption method");
+        PrintAndLogEx(INFO, "Expected M2c: %s", sprint_hex(m2c, sizeof(m2c)));
+        PrintAndLogEx(ERR, "M2C does not match ( Rc not recovered )!");
+        PrintAndLogEx(ERR, "Probably wrong keys");
+        felica_des_session_end(keep);
     }
 
-    return PM3_SUCCESS;
+    mbedtls_platform_zeroize(l, sizeof(l));
+    mbedtls_platform_zeroize(alpha, sizeof(alpha));
+    mbedtls_platform_zeroize(beta, sizeof(beta));
+    mbedtls_platform_zeroize(rc, sizeof(rc));
+    return is_key_correct ? PM3_SUCCESS : PM3_ESOFT;
 }
 
 /**
@@ -6493,16 +7226,799 @@ static int CmdHFFelicaAuthentication2(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf felica auth2",
                   "Complete mutual authentication. This command can only be executed subsquent to Auth1\n"
-                  _RED_("INCOMPLETE / EXPERIMENTAL COMMAND!!!\n")
-                  _RED_("EXPERIMENTAL COMMAND - M2c/P2c will be not checked"),
-                  "hf felica auth2 --cc 0102030405060708 --key AAAAAAAAAAAAAAAABBBBBBBBBBBBBBBB\n"
-                  "hf felica auth2 --idm 11100910C11BC407 --cc 0102030405060708 --key AAAAAAAAAAAAAAAABBBBBBBBBBBBBBBB\n"
+                  "Needs `hf felica auth1 -k` right before. Use -k to keep the field on for `hf felica read`.\n"
+                  _RED_("INCOMPLETE / EXPERIMENTAL COMMAND!!!"),
+                  "hf felica auth2 -k\n"
                  );
     void *argtable[] = {
         arg_param_begin,
-        arg_str0(NULL, "idm", "<hex>", "set custom IDm"),
-        arg_str0("c", "cc", "<hex>", "M3c card challenge, 8 bytes"),
-        arg_str0("k", "key",  "<hex>", "3des M3c decryption key, 16 bytes"),
+        arg_lit0("k", "keep", "keep field on for read"),
+        arg_lit0("v", "verbose", "verbose output"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+
+    bool keep = arg_get_lit(ctx, 1);
+    bool verbose = arg_get_lit(ctx, 2);
+    CLIParserFree(ctx);
+    if (verbose) {
+        print_authentication2();
+        return PM3_SUCCESS;
+    }
+
+    if (felica_des_session_ready(false) == false) {
+        return PM3_EINVARG;
+    }
+
+    felica_des_session_t *s = &felica_des_session;
+
+    // Length (1), Command ID (1), IDm (8), M4c (8)
+    uint8_t data[18] = {sizeof(data), FELICA_AUTHENTICATION2_REQ};
+    memcpy(data + 2, s->idm, sizeof(s->idm));
+
+    // M4c = 3DES(alpha, L)(R2)
+    felica_auth_des3_encrypt(s->alpha, s->l, s->key, data + 10);
+    PrintAndLogEx(INFO, "3DES encrypted M4c......... %s", sprint_hex_inrow(data + 10, 8));
+
+    PacketResponseNG resp;
+    if (felica_des_session_send(data, sizeof(data), FELICA_AUTHENTICATION2_RES, keep, false, &resp, "authentication2") != PM3_SUCCESS) {
+        return PM3_ERFTRANS;
+    }
+
+    // sync, len, code, then 32 bytes DES-CBC under R2
+    const size_t offset = sizeof(felica_frame_response_noidm_t);
+    uint8_t idi[8] = {0};
+    uint8_t pmi[8] = {0};
+    uint16_t tn = 0;
+    if (resp.length < offset + FELICA_AUTH2_CIPHERTEXT_LEN ||
+            felica_auth_validate_authentication2(resp.data.asBytes + offset, s->key, s->tid, idi, pmi, &tn) == false) {
+        PrintAndLogEx(ERR, "Auth2 response MAC or transaction id mismatch");
+        felica_des_session_end(true);
+        return PM3_ESOFT;
+    }
+
+    // challenge keys are done, Read / Write only need R2
+    mbedtls_platform_zeroize(s->alpha, sizeof(s->alpha));
+    mbedtls_platform_zeroize(s->l, sizeof(s->l));
+    s->tn = tn;
+    s->auth2_ok = true;
+
+    PrintAndLogEx(SUCCESS, "Auth2 response:");
+    PrintAndLogEx(SUCCESS, "TN............ %04X", tn);
+    PrintAndLogEx(SUCCESS, "IDi........... %s", sprint_hex(idi, sizeof(idi)));
+    PrintAndLogEx(SUCCESS, "PMi........... %s", sprint_hex(pmi, sizeof(pmi)));
+    PrintAndLogEx(SUCCESS, "Session key... %s", sprint_hex(s->key, sizeof(s->key)));
+    PrintAndLogEx(SUCCESS, "Mutual authentication ( " _GREEN_("ok") " )");
+    if (keep == false) {
+        felica_des_session_end(false);
+    }
+    return PM3_SUCCESS;
+}
+
+
+// FeliCa AES (v2) mutual authentication and secure messaging, per UM-unofficial / felica-rs v2_aes.rs
+#define FELICA_V2_BLOCK_LEN 16U
+#define FELICA_V2_C3C_LEN 4U
+#define FELICA_V2_MAC_LEN 8U
+#define FELICA_V2_MAX_NODES 32U
+#define FELICA_V2_AUTH1_RES_LEN 46U
+#define FELICA_V2_AUTH2_REQ_LEN 26U
+#define FELICA_V2_AUTH2_RES_LEN 28U
+// LEN + code + TN(2) + MAC(8)
+#define FELICA_V2_SM_OVERHEAD 12U
+#define FELICA_V2_SM_MAX_PLAIN (0xFFU - FELICA_V2_SM_OVERHEAD)
+
+typedef struct {
+    bool auth1_ok;
+    bool auth2_ok;
+    bool field_kept;
+    uint8_t idm[8];
+    uint8_t alpha[FELICA_V2_BLOCK_LEN];
+    uint8_t r1[FELICA_V2_BLOCK_LEN];
+    uint8_t r2[FELICA_V2_BLOCK_LEN];
+    uint8_t c3c[FELICA_V2_C3C_LEN];
+    uint8_t kenc[FELICA_V2_BLOCK_LEN];
+    uint8_t kmac[FELICA_V2_BLOCK_LEN];
+    uint16_t tn;
+} felica_v2_session_t;
+
+static felica_v2_session_t felica_v2_session;
+
+static void felica_v2_session_end(bool drop_field) {
+    mbedtls_platform_zeroize(&felica_v2_session, sizeof(felica_v2_session));
+    if (drop_field) {
+        DropField();
+    }
+}
+
+static int felica_v2_aes_enc(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) {
+    uint8_t tmp[FELICA_V2_BLOCK_LEN];
+    memcpy(tmp, in, sizeof(tmp));
+    return aes_encode(NULL, key, tmp, out, FELICA_V2_BLOCK_LEN);
+}
+
+static int felica_v2_aes_dec(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) {
+    uint8_t tmp[FELICA_V2_BLOCK_LEN];
+    memcpy(tmp, in, sizeof(tmp));
+    return aes_decode(NULL, key, tmp, out, FELICA_V2_BLOCK_LEN);
+}
+
+// alpha = AES_H(01 02 00*4 IDm 01 00), beta = AES_H(02 02 00*4 IDm 01 00)
+static int felica_v2_transform_keys(const uint8_t h[16], const uint8_t idm[8], uint8_t alpha[16], uint8_t beta[16]) {
+    uint8_t b[FELICA_V2_BLOCK_LEN] = {0x01, 0x02};
+    memcpy(b + 6, idm, 8);
+    b[14] = 0x01;
+    if (felica_v2_aes_enc(h, b, alpha)) {
+        return PM3_ESOFT;
+    }
+
+    b[0] = 0x02;
+    return felica_v2_aes_enc(h, b, beta) ? PM3_ESOFT : PM3_SUCCESS;
+}
+
+// K_enc = AES_R2(01 03 00*12 01 00), K_mac = AES_R2(02 03 00*12 01 00)
+static int felica_v2_session_keys(felica_v2_session_t *s) {
+    uint8_t b[FELICA_V2_BLOCK_LEN] = {0x01, 0x03};
+    b[14] = 0x01;
+    if (felica_v2_aes_enc(s->r2, b, s->kenc)) {
+        return PM3_ESOFT;
+    }
+
+    b[0] = 0x02;
+    return felica_v2_aes_enc(s->r2, b, s->kmac) ? PM3_ESOFT : PM3_SUCCESS;
+}
+
+// IV = 01 LEN code TN(2) TID(6) C3C[1..3] 00 00, TID = R1[2..7]
+static void felica_v2_sm_iv(const felica_v2_session_t *s, uint8_t len, uint8_t code, const uint8_t tn[2], uint8_t iv[16]) {
+    iv[0] = 0x01;
+    iv[1] = len;
+    iv[2] = code;
+    iv[3] = tn[0];
+    iv[4] = tn[1];
+    memcpy(iv + 5, s->r1 + 2, 6);
+    memcpy(iv + 11, s->c3c + 1, 3);
+    iv[14] = 0x00;
+    iv[15] = 0x00;
+}
+
+// MAC = AES-CMAC_Kmac(B0 | payload)[0..7], B0 = 19 IV[1..13] len(BE16)
+static int felica_v2_sm_mac(const felica_v2_session_t *s, const uint8_t iv[16], const uint8_t *payload, size_t len, uint8_t mac[8]) {
+    if (len > FELICA_V2_SM_MAX_PLAIN) {
+        return PM3_EINVARG;
+    }
+
+    uint8_t buf[FELICA_V2_BLOCK_LEN + FELICA_V2_SM_MAX_PLAIN] = {0};
+    buf[0] = 0x19;
+    memcpy(buf + 1, iv + 1, 13);
+    buf[14] = (uint8_t)(len >> 8);
+    buf[15] = (uint8_t)len;
+    memcpy(buf + FELICA_V2_BLOCK_LEN, payload, len);
+
+    uint8_t full[FELICA_V2_BLOCK_LEN] = {0};
+    int res = aes_cmac(NULL, s->kmac, buf, full, (int)(FELICA_V2_BLOCK_LEN + len));
+    memcpy(mac, full, FELICA_V2_MAC_LEN);
+    return res ? PM3_ESOFT : PM3_SUCCESS;
+}
+
+// OFB under K_enc, payload first, MAC keystream starts at the next 16-byte boundary. Symmetric.
+static int felica_v2_sm_ofb(const felica_v2_session_t *s, const uint8_t iv[16], const uint8_t *in, size_t len,
+                            uint8_t *out, const uint8_t mac_in[8], uint8_t mac_out[8]) {
+    uint8_t ks[FELICA_V2_BLOCK_LEN];
+    memcpy(ks, iv, sizeof(ks));
+
+    for (size_t off = 0; off < len; off += FELICA_V2_BLOCK_LEN) {
+        if (felica_v2_aes_enc(s->kenc, ks, ks)) {
+            return PM3_ESOFT;
+        }
+        for (size_t i = 0; i < FELICA_V2_BLOCK_LEN && off + i < len; i++) {
+            out[off + i] = in[off + i] ^ ks[i];
+        }
+    }
+
+    if (felica_v2_aes_enc(s->kenc, ks, ks)) {
+        return PM3_ESOFT;
+    }
+    for (size_t i = 0; i < FELICA_V2_MAC_LEN; i++) {
+        mac_out[i] = mac_in[i] ^ ks[i];
+    }
+    return PM3_SUCCESS;
+}
+
+// frame = LEN code TN(2,LE) Enc(plain) EncMAC(8), no CRC
+static int felica_v2_sm_wrap(const felica_v2_session_t *s, uint8_t code, uint16_t tn,
+                             const uint8_t *plain, size_t plain_len, uint8_t *frame, uint16_t *frame_len) {
+    if (plain_len > FELICA_V2_SM_MAX_PLAIN) {
+        return PM3_EINVARG;
+    }
+
+    const uint8_t len = (uint8_t)(FELICA_V2_SM_OVERHEAD + plain_len);
+    frame[0] = len;
+    frame[1] = code;
+    frame[2] = (uint8_t)tn;
+    frame[3] = (uint8_t)(tn >> 8);
+
+    uint8_t iv[FELICA_V2_BLOCK_LEN];
+    uint8_t mac[FELICA_V2_MAC_LEN];
+    felica_v2_sm_iv(s, len, code, frame + 2, iv);
+    if (felica_v2_sm_mac(s, iv, plain, plain_len, mac) != PM3_SUCCESS) {
+        return PM3_ESOFT;
+    }
+
+    int res = felica_v2_sm_ofb(s, iv, plain, plain_len, frame + 4, mac, frame + 4 + plain_len);
+    *frame_len = len;
+    return res;
+}
+
+// frame starts at LEN (after sync); checks the MAC, returns plaintext and TN
+static int felica_v2_sm_unwrap(const felica_v2_session_t *s, const uint8_t *frame, size_t frame_size, uint8_t code,
+                               uint8_t *plain, size_t *plain_len, uint16_t *tn) {
+    if (frame_size < FELICA_V2_SM_OVERHEAD || frame[0] < FELICA_V2_SM_OVERHEAD || frame[0] > frame_size || frame[1] != code) {
+        return PM3_ELENGTH;
+    }
+
+    const size_t len = frame[0] - FELICA_V2_SM_OVERHEAD;
+    uint8_t iv[FELICA_V2_BLOCK_LEN];
+    uint8_t mac[FELICA_V2_MAC_LEN];
+    uint8_t expected[FELICA_V2_MAC_LEN];
+    felica_v2_sm_iv(s, frame[0], code, frame + 2, iv);
+    if (felica_v2_sm_ofb(s, iv, frame + 4, len, plain, frame + 4 + len, mac) != PM3_SUCCESS ||
+            felica_v2_sm_mac(s, iv, plain, len, expected) != PM3_SUCCESS) {
+        return PM3_ESOFT;
+    }
+
+    *plain_len = len;
+    *tn = (uint16_t)(frame[2] | (frame[3] << 8));
+    return memcmp(mac, expected, sizeof(mac)) == 0 ? PM3_SUCCESS : PM3_ECRC;
+}
+
+static int felica_v2_parse_node_list(CLIParserContext *ctx, int idx, uint8_t *codes, uint8_t *count) {
+    int len = 0;
+    if (CLIParamHexToBuf(arg_get_str(ctx, idx), codes, FELICA_V2_MAX_NODES * 2, &len) || len == 0 || (len % 2)) {
+        PrintAndLogEx(ERR, "Node code list must be 1..%u codes, 2 bytes each ( little endian )", FELICA_V2_MAX_NODES);
+        return PM3_EINVARG;
+    }
+    *count = (uint8_t)(len / 2);
+    return PM3_SUCCESS;
+}
+
+// block list elements are 2 bytes when bit 7 is set, 3 bytes otherwise
+static bool felica_v2_count_ble(const uint8_t *ble, size_t len, uint8_t *count) {
+    size_t i = 0;
+    size_t n = 0;
+    while (i < len) {
+        i += (ble[i] & 0x80) ? 2 : 3;
+        n++;
+    }
+    if (i != len || n == 0 || n > 0xFF) {
+        return false;
+    }
+    *count = (uint8_t)n;
+    return true;
+}
+
+// sends a session frame, a field left on by the previous step is required
+static int felica_v2_session_send(uint8_t *frame, uint16_t frame_len, uint8_t expected, bool keep, bool verbose,
+                                  PacketResponseNG *resp, const char *name) {
+    uint8_t flags = FELICA_APPEND_CRC | FELICA_RAW;
+    if (keep) {
+        flags |= FELICA_NO_DISCONNECT;
+    }
+
+    if (send_felica_payload_with_retries(flags, frame_len, frame, verbose, expected,
+                                         FELICA_DEFAULT_TIMEOUT_MS, 0, 0, true, resp, name) != PM3_SUCCESS) {
+        PrintAndLogEx(FAILED, "No valid %s response", name);
+        felica_v2_session_end(true);
+        return PM3_ERFTRANS;
+    }
+
+    felica_v2_session.field_kept = keep;
+    if (keep == false) {
+        felica_v2_session.auth1_ok = false;
+        felica_v2_session.auth2_ok = false;
+    }
+    return PM3_SUCCESS;
+}
+
+static bool felica_v2_session_ready(bool need_auth2) {
+    if (felica_v2_session.auth1_ok == false || felica_v2_session.field_kept == false) {
+        PrintAndLogEx(WARNING, "No AES session. Run `" _YELLOW_("hf felica auth1v2") "` with keys and " _YELLOW_("-k") " first");
+        return false;
+    }
+
+    if (need_auth2 && felica_v2_session.auth2_ok == false) {
+        PrintAndLogEx(WARNING, "Mutual authentication not complete. Run `" _YELLOW_("hf felica auth2v2 -k") "` first");
+        return false;
+    }
+    return true;
+}
+
+static int CmdHFFelicaRequestServiceV2(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf felica rqservicev2",
+                  "Use this command to verify the existence of Area or Service, and to acquire Key Version ( v2 ).\n"
+                  "The card returns the encryption identifier and AES key versions, followed by DES key versions\n"
+                  "when it holds both. Node codes are given in little endian, FFFF is the System.",
+                  "hf felica rqservicev2 -c FFFF\n"
+                  "hf felica rqservicev2 -c FFFF00000008\n"
+                  "hf felica rqservicev2 --idm 010110019822D501 -c FFFF00000008"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str1("c", "code", "<hex>", "Node Code List ( little endian ), 1..32 codes"),
+        arg_str0(NULL, "idm", "<hex>", "use custom IDm"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    uint8_t codes[FELICA_V2_MAX_NODES * 2] = {0};
+    uint8_t count = 0;
+    if (felica_v2_parse_node_list(ctx, 1, codes, &count) != PM3_SUCCESS) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
+
+    uint8_t idm[8] = {0};
+    int ilen = 0;
+    int res = CLIParamHexToBuf(arg_get_str(ctx, 2), idm, sizeof(idm), &ilen);
+    CLIParserFree(ctx);
+    if (res) {
+        return PM3_EINVARG;
+    }
+
+    uint8_t resolved_idm[8] = {0};
+    res = felica_ensure_target_present(idm, (size_t)ilen, FELICA_IDM_RESOLVE_STANDALONE, resolved_idm);
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    uint16_t nodes_le[FELICA_V2_MAX_NODES] = {0};
+    for (size_t i = 0; i < count; i++) {
+        nodes_le[i] = (uint16_t)(codes[i * 2] | (codes[i * 2 + 1] << 8));
+    }
+
+    felica_request_service_v2_key_versions_t kv;
+    res = felica_request_service_v2_key_versions(FELICA_CONNECT | FELICA_NO_SELECT | FELICA_APPEND_CRC | FELICA_RAW,
+                                                 resolved_idm, nodes_le, count, 0, &kv);
+    DropField();
+    if (res != PM3_SUCCESS) {
+        PrintAndLogEx(FAILED, "No valid Request Service v2 response ( no answer, status error, or v2 not supported )");
+        return res;
+    }
+
+    const felica_encryption_identifier_info_t *info = felica_encryption_identifier_get_info(kv.encryption_identifier);
+    PrintAndLogEx(SUCCESS, "IDm............. %s", sprint_hex_inrow(resolved_idm, sizeof(resolved_idm)));
+    PrintAndLogEx(SUCCESS, "Encryption id... %02X ( %s )", kv.encryption_identifier, info ? info->name : "unknown");
+    PrintAndLogEx(INFO, "Node   AES    DES");
+    for (size_t i = 0; i < count; i++) {
+        char des[8] = "--";
+        if (kv.has_des_key_versions) {
+            snprintf(des, sizeof(des), "%04X", kv.des_key_versions_le[i]);
+        }
+        PrintAndLogEx(INFO, "%04X   %04X   %s", nodes_le[i], kv.aes_key_versions_le[i], des);
+    }
+    return PM3_SUCCESS;
+}
+
+static int CmdHFFelicaAuthentication1V2(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf felica auth1v2",
+                  "Start AES mutual authentication with Authentication1 v2.\n"
+                  "Raw mode sends --c1a as given and prints C1B, C2A and C3C, no keys needed.\n"
+                  "Key mode uses card key H = K_group XOR K_ind, checks C1B and recovers R2.\n"
+                  "Use -k to keep the field on for `hf felica auth2v2`.\n"
+                  _RED_("INCOMPLETE / EXPERIMENTAL COMMAND!!!"),
+                  "hf felica auth1v2 -c FFFF00000008 --c1a 00000000000000000000000000000000\n"
+                  "hf felica auth1v2 -c 00000008 --kgroup 3925042E238282F085BCEE62593C2385 --kind 00000000000000000000000000000000 -k"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str1("c", "code", "<hex>", "Node Code List ( little endian ), 1..32 codes"),
+        arg_str0(NULL, "idm", "<hex>", "use custom IDm"),
+        arg_str0(NULL, "op", "<hex>", "operation parameter, 1 byte ( def 00 )"),
+        arg_str0(NULL, "c1a", "<hex>", "raw C1A challenge, 16 bytes"),
+        arg_str0(NULL, "kgroup", "<hex>", "AES group key, 16 bytes"),
+        arg_str0(NULL, "kind", "<hex>", "AES individualisation code K_ind, 16 bytes"),
+        arg_lit0("k", "keep", "keep field on for auth2v2"),
+        arg_lit0("v", "verbose", "verbose output"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    uint8_t codes[FELICA_V2_MAX_NODES * 2] = {0};
+    uint8_t count = 0;
+    if (felica_v2_parse_node_list(ctx, 1, codes, &count) != PM3_SUCCESS) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
+
+    uint8_t idm[8] = {0};
+    int ilen = 0;
+    uint8_t op[1] = {0};
+    int oplen = 0;
+    uint8_t c1a[FELICA_V2_BLOCK_LEN] = {0};
+    int c1alen = 0;
+    uint8_t kgroup[FELICA_V2_BLOCK_LEN] = {0};
+    int kglen = 0;
+    uint8_t kind[FELICA_V2_BLOCK_LEN] = {0};
+    int kilen = 0;
+    if (CLIParamHexToBuf(arg_get_str(ctx, 2), idm, sizeof(idm), &ilen) ||
+            CLIParamHexToBuf(arg_get_str(ctx, 3), op, sizeof(op), &oplen) ||
+            CLIParamHexToBuf(arg_get_str(ctx, 4), c1a, sizeof(c1a), &c1alen) ||
+            CLIParamHexToBuf(arg_get_str(ctx, 5), kgroup, sizeof(kgroup), &kglen) ||
+            CLIParamHexToBuf(arg_get_str(ctx, 6), kind, sizeof(kind), &kilen)) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
+    bool keep = arg_get_lit(ctx, 7);
+    bool verbose = arg_get_lit(ctx, 8);
+    CLIParserFree(ctx);
+
+    const bool raw = (c1alen != 0);
+    if (raw == (kglen != 0)) {
+        PrintAndLogEx(ERR, "Give either --c1a ( raw ) or --kgroup ( key mode )");
+        return PM3_EINVARG;
+    }
+
+    if ((raw && c1alen != FELICA_V2_BLOCK_LEN) || (raw == false && kglen != FELICA_V2_BLOCK_LEN) ||
+            (kilen != 0 && kilen != FELICA_V2_BLOCK_LEN)) {
+        PrintAndLogEx(ERR, "C1A, K_group and K_ind are 16 bytes each");
+        return PM3_EINVARG;
+    }
+
+    // K_ind is derived per card by the issuer, out of spec
+    if (raw == false && kilen == 0) {
+        PrintAndLogEx(ERR, "Key mode needs " _YELLOW_("--kind") ", its derivation is not known");
+        return PM3_EINVARG;
+    }
+
+    felica_v2_session_end(false);
+
+    uint8_t resolved_idm[8] = {0};
+    int res = felica_ensure_target_present(idm, (size_t)ilen, FELICA_IDM_RESOLVE_STANDALONE, resolved_idm);
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    felica_v2_session_t *s = &felica_v2_session;
+    uint8_t beta[FELICA_V2_BLOCK_LEN] = {0};
+    if (raw == false) {
+        uint8_t h[FELICA_V2_BLOCK_LEN];
+        for (size_t i = 0; i < sizeof(h); i++) {
+            h[i] = kgroup[i] ^ kind[i];
+        }
+        res = felica_v2_transform_keys(h, resolved_idm, s->alpha, beta);
+        mbedtls_platform_zeroize(h, sizeof(h));
+        if (res != PM3_SUCCESS ||
+                pcrypto_rng_fill_oneshot(s->r1, sizeof(s->r1), "hf_felica_auth1v2") != PM3_SUCCESS ||
+                felica_v2_aes_enc(s->alpha, s->r1, c1a)) {
+            felica_v2_session_end(false);
+            return PM3_ESOFT;
+        }
+    }
+
+    // LEN 40 IDm op n nodes(LE) C1A
+    uint8_t frame[2 + 8 + 2 + (FELICA_V2_MAX_NODES * 2) + FELICA_V2_BLOCK_LEN] = {0};
+    uint16_t frame_len = (uint16_t)(28 + (count * 2));
+    frame[0] = (uint8_t)frame_len;
+    frame[1] = FELICA_AUTHENTICATION1_V2_REQ;
+    memcpy(frame + 2, resolved_idm, 8);
+    frame[10] = op[0];
+    frame[11] = count;
+    memcpy(frame + 12, codes, count * 2);
+    memcpy(frame + 12 + (count * 2), c1a, FELICA_V2_BLOCK_LEN);
+
+    if (verbose) {
+        PrintAndLogEx(INFO, "C1A............ %s", sprint_hex_inrow(c1a, sizeof(c1a)));
+    }
+
+    uint8_t flags = FELICA_CONNECT | FELICA_NO_SELECT | FELICA_APPEND_CRC | FELICA_RAW;
+    if (keep) {
+        flags |= FELICA_NO_DISCONNECT;
+    }
+
+    PacketResponseNG resp;
+    if (send_felica_payload_with_retries(flags, frame_len, frame, verbose, FELICA_AUTHENTICATION1_V2_RES,
+                                         FELICA_DEFAULT_TIMEOUT_MS, 0, 0, true, &resp, "authentication1 v2") != PM3_SUCCESS) {
+        PrintAndLogEx(FAILED, "No Authentication1 v2 response ( card refused the node list, or no AES )");
+        felica_v2_session_end(true);
+        return PM3_ERFTRANS;
+    }
+
+    // B2 4D LEN 41 IDm C1B C2A C3C
+    const uint8_t *r = resp.data.asBytes;
+    if (resp.length < 2 + FELICA_V2_AUTH1_RES_LEN || r[2] != FELICA_V2_AUTH1_RES_LEN || memcmp(r + 4, resolved_idm, 8) != 0) {
+        PrintAndLogEx(ERR, "Got wrong frame format");
+        felica_v2_session_end(true);
+        return PM3_ESOFT;
+    }
+
+    const uint8_t *c1b = r + 12;
+    const uint8_t *c2a = r + 28;
+    memcpy(s->c3c, r + 44, FELICA_V2_C3C_LEN);
+
+    PrintAndLogEx(SUCCESS, "Auth1 v2 response:");
+    PrintAndLogEx(SUCCESS, "IDm............ %s", sprint_hex_inrow(r + 4, 8));
+    PrintAndLogEx(SUCCESS, "C1B............ %s", sprint_hex_inrow(c1b, FELICA_V2_BLOCK_LEN));
+    PrintAndLogEx(SUCCESS, "C2A............ %s", sprint_hex_inrow(c2a, FELICA_V2_BLOCK_LEN));
+    PrintAndLogEx(SUCCESS, "C3C............ %s", sprint_hex_inrow(s->c3c, FELICA_V2_C3C_LEN));
+
+    if (raw) {
+        felica_v2_session_end(keep == false);
+        return PM3_SUCCESS;
+    }
+
+    // beta' = beta XOR (C3C | 00*12)
+    for (size_t i = 0; i < FELICA_V2_C3C_LEN; i++) {
+        beta[i] ^= s->c3c[i];
+    }
+
+    uint8_t expected_c1b[FELICA_V2_BLOCK_LEN] = {0};
+    if (felica_v2_aes_enc(beta, s->r1, expected_c1b) || memcmp(expected_c1b, c1b, FELICA_V2_BLOCK_LEN) != 0) {
+        PrintAndLogEx(ERR, "C1B does not match, wrong keys");
+        if (verbose) {
+            PrintAndLogEx(INFO, "Expected C1B... %s", sprint_hex_inrow(expected_c1b, sizeof(expected_c1b)));
+        }
+        mbedtls_platform_zeroize(beta, sizeof(beta));
+        felica_v2_session_end(true);
+        return PM3_ESOFT;
+    }
+
+    res = felica_v2_aes_dec(beta, c2a, s->r2);
+    mbedtls_platform_zeroize(beta, sizeof(beta));
+    if (res || felica_v2_session_keys(s) != PM3_SUCCESS) {
+        felica_v2_session_end(true);
+        return PM3_ESOFT;
+    }
+
+    memcpy(s->idm, resolved_idm, sizeof(s->idm));
+    s->auth1_ok = true;
+    s->field_kept = keep;
+    PrintAndLogEx(SUCCESS, "C1B ( " _GREEN_("ok") " ), card authenticated");
+    if (keep) {
+        PrintAndLogEx(HINT, "Hint: complete with `" _YELLOW_("hf felica auth2v2 -k") "`");
+    } else {
+        felica_v2_session_end(false);
+        PrintAndLogEx(HINT, "Hint: use " _YELLOW_("-k") " to continue with `" _YELLOW_("hf felica auth2v2") "`");
+    }
+    return PM3_SUCCESS;
+}
+
+static int CmdHFFelicaAuthentication2V2(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf felica auth2v2",
+                  "Complete AES mutual authentication with Authentication2 v2.\n"
+                  "Needs a key mode `hf felica auth1v2 -k` right before. Use -k to keep the field on for readv2/writev2.\n"
+                  _RED_("INCOMPLETE / EXPERIMENTAL COMMAND!!!"),
+                  "hf felica auth2v2 -k"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_lit0("k", "keep", "keep field on for readv2/writev2"),
+        arg_lit0("v", "verbose", "verbose output"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+    bool keep = arg_get_lit(ctx, 1);
+    bool verbose = arg_get_lit(ctx, 2);
+    CLIParserFree(ctx);
+
+    if (felica_v2_session_ready(false) == false) {
+        return PM3_EINVARG;
+    }
+
+    felica_v2_session_t *s = &felica_v2_session;
+
+    // LEN 42 IDm C2B, C2B = AES_alpha(R2)
+    uint8_t frame[FELICA_V2_AUTH2_REQ_LEN] = {FELICA_V2_AUTH2_REQ_LEN, FELICA_AUTHENTICATION2_V2_REQ};
+    memcpy(frame + 2, s->idm, 8);
+    if (felica_v2_aes_enc(s->alpha, s->r2, frame + 10)) {
+        felica_v2_session_end(true);
+        return PM3_ESOFT;
+    }
+
+    PacketResponseNG resp;
+    if (felica_v2_session_send(frame, sizeof(frame), FELICA_AUTHENTICATION2_V2_RES, keep, verbose, &resp, "authentication2 v2") != PM3_SUCCESS) {
+        return PM3_ERFTRANS;
+    }
+
+    // B2 4D LEN 43 TN Enc(IDi PMi) EncMAC
+    uint8_t plain[FELICA_V2_SM_MAX_PLAIN] = {0};
+    size_t plain_len = 0;
+    uint16_t tn = 0;
+    int res = felica_v2_sm_unwrap(s, resp.data.asBytes + 2, resp.length - 2, FELICA_AUTHENTICATION2_V2_RES, plain, &plain_len, &tn);
+    if (res != PM3_SUCCESS || plain_len != 16) {
+        PrintAndLogEx(ERR, "Auth2 v2 response MAC mismatch or bad length");
+        felica_v2_session_end(true);
+        return PM3_ESOFT;
+    }
+
+    s->tn = tn;
+    s->auth2_ok = true;
+    PrintAndLogEx(SUCCESS, "Auth2 v2 response:");
+    PrintAndLogEx(SUCCESS, "TN............. %04X", tn);
+    PrintAndLogEx(SUCCESS, "IDi............ %s", sprint_hex_inrow(plain, 8));
+    PrintAndLogEx(SUCCESS, "PMi............ %s", sprint_hex_inrow(plain + 8, 8));
+    PrintAndLogEx(SUCCESS, "Mutual authentication ( " _GREEN_("ok") " )");
+    if (keep == false) {
+        felica_v2_session_end(false);
+    }
+    return PM3_SUCCESS;
+}
+
+// sends Read/Write v2 with TN = last card TN + 1, returns the response plaintext
+static int felica_v2_secure_exchange(uint8_t code, const uint8_t *plain, size_t plain_len, bool keep, bool verbose,
+                                     uint8_t *out, size_t *out_len, const char *name) {
+    felica_v2_session_t *s = &felica_v2_session;
+    uint8_t frame[0xFF] = {0};
+    uint16_t frame_len = 0;
+    const uint16_t tn = (uint16_t)(s->tn + 1);
+    if (felica_v2_sm_wrap(s, code, tn, plain, plain_len, frame, &frame_len) != PM3_SUCCESS) {
+        PrintAndLogEx(ERR, "Payload too long");
+        return PM3_EINVARG;
+    }
+
+    PacketResponseNG resp;
+    if (felica_v2_session_send(frame, frame_len, code + 1, keep, verbose, &resp, name) != PM3_SUCCESS) {
+        return PM3_ERFTRANS;
+    }
+
+    uint16_t card_tn = 0;
+    int res = felica_v2_sm_unwrap(s, resp.data.asBytes + 2, resp.length - 2, code + 1, out, out_len, &card_tn);
+    if (res != PM3_SUCCESS) {
+        PrintAndLogEx(ERR, "Response MAC mismatch or bad length");
+        felica_v2_session_end(true);
+        return PM3_ESOFT;
+    }
+
+    if (card_tn != (uint16_t)(tn + 1)) {
+        PrintAndLogEx(WARNING, "Card TN %04X, expected %04X", card_tn, (uint16_t)(tn + 1));
+    }
+    s->tn = card_tn;
+    if (keep == false) {
+        felica_v2_session_end(false);
+    }
+    return PM3_SUCCESS;
+}
+
+static int CmdHFFelicaReadV2(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf felica readv2",
+                  "Read blocks from authentication-required Services in an AES session ( Read v2 ).\n"
+                  "Block list elements refer to the node list order of auth1v2.\n"
+                  "Needs `hf felica auth2v2 -k` right before.\n"
+                  _RED_("INCOMPLETE / EXPERIMENTAL COMMAND!!!"),
+                  "hf felica readv2 -b 8000\n"
+                  "hf felica readv2 -b 800080018002 -k"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str1("b", "ble", "<hex>", "block list elements, 2 or 3 bytes each"),
+        arg_lit0("k", "keep", "keep field on for further commands"),
+        arg_lit0("v", "verbose", "verbose output"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    uint8_t plain[FELICA_V2_SM_MAX_PLAIN] = {0};
+    int blelen = 0;
+    int res = CLIParamHexToBuf(arg_get_str(ctx, 1), plain + 1, sizeof(plain) - 1, &blelen);
+    bool keep = arg_get_lit(ctx, 2);
+    bool verbose = arg_get_lit(ctx, 3);
+    CLIParserFree(ctx);
+    if (res || felica_v2_count_ble(plain + 1, blelen, plain) == false) {
+        PrintAndLogEx(ERR, "Invalid block list");
+        return PM3_EINVARG;
+    }
+
+    if (felica_v2_session_ready(true) == false) {
+        return PM3_EINVARG;
+    }
+
+    uint8_t out[FELICA_V2_SM_MAX_PLAIN] = {0};
+    size_t out_len = 0;
+    res = felica_v2_secure_exchange(FELICA_READ_SECURE_V2_REQ, plain, 1 + blelen, keep, verbose, out, &out_len, "read v2");
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    // SF1 SF2 [n data(16n)]
+    if (out_len < 2) {
+        PrintAndLogEx(ERR, "Short Read v2 response");
+        return PM3_ESOFT;
+    }
+
+    PrintAndLogEx(SUCCESS, "Status Flag1... %02X", out[0]);
+    PrintAndLogEx(SUCCESS, "Status Flag2... %02X", out[1]);
+    if (out[0] != 0x00 || out_len < 3) {
+        return PM3_ESOFT;
+    }
+
+    const size_t n = out[2];
+    if (out_len < 3 + (n * 16)) {
+        PrintAndLogEx(ERR, "Short Read v2 response");
+        return PM3_ESOFT;
+    }
+
+    for (size_t i = 0; i < n; i++) {
+        PrintAndLogEx(SUCCESS, "%2zu | %s", i, sprint_hex(out + 3 + (i * 16), 16));
+    }
+    return PM3_SUCCESS;
+}
+
+static int CmdHFFelicaWriteV2(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf felica writev2",
+                  "Write blocks to authentication-required Services in an AES session ( Write v2 ).\n"
+                  "Block list elements refer to the node list order of auth1v2.\n"
+                  "Needs `hf felica auth2v2 -k` right before.\n"
+                  _RED_("INCOMPLETE / EXPERIMENTAL COMMAND!!!"),
+                  "hf felica writev2 -b 8000 -d 000102030405060708090A0B0C0D0E0F"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str1("b", "ble", "<hex>", "block list elements, 2 or 3 bytes each"),
+        arg_str1("d", "data", "<hex>", "block data, 16 bytes per block"),
+        arg_lit0("k", "keep", "keep field on for further commands"),
+        arg_lit0("v", "verbose", "verbose output"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    uint8_t ble[FELICA_V2_SM_MAX_PLAIN] = {0};
+    int blelen = 0;
+    uint8_t data[FELICA_V2_SM_MAX_PLAIN] = {0};
+    int dlen = 0;
+    int res = CLIParamHexToBuf(arg_get_str(ctx, 1), ble, sizeof(ble), &blelen);
+    res |= CLIParamHexToBuf(arg_get_str(ctx, 2), data, sizeof(data), &dlen);
+    bool keep = arg_get_lit(ctx, 3);
+    bool verbose = arg_get_lit(ctx, 4);
+    CLIParserFree(ctx);
+
+    uint8_t n = 0;
+    if (res || felica_v2_count_ble(ble, blelen, &n) == false || dlen != n * 16 ||
+            1 + blelen + dlen > (int)FELICA_V2_SM_MAX_PLAIN) {
+        PrintAndLogEx(ERR, "Invalid block list or data length, need 16 bytes per block");
+        return PM3_EINVARG;
+    }
+
+    if (felica_v2_session_ready(true) == false) {
+        return PM3_EINVARG;
+    }
+
+    // n BLE data
+    uint8_t plain[FELICA_V2_SM_MAX_PLAIN] = {0};
+    plain[0] = n;
+    memcpy(plain + 1, ble, blelen);
+    memcpy(plain + 1 + blelen, data, dlen);
+
+    uint8_t out[FELICA_V2_SM_MAX_PLAIN] = {0};
+    size_t out_len = 0;
+    res = felica_v2_secure_exchange(FELICA_WRITE_SECURE_V2_REQ, plain, 1 + blelen + dlen, keep, verbose, out, &out_len, "write v2");
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    if (out_len < 2) {
+        PrintAndLogEx(ERR, "Short Write v2 response");
+        return PM3_ESOFT;
+    }
+
+    PrintAndLogEx(SUCCESS, "Status Flag1... %02X", out[0]);
+    PrintAndLogEx(SUCCESS, "Status Flag2... %02X", out[1]);
+    return (out[0] == 0x00) ? PM3_SUCCESS : PM3_ESOFT;
+}
+
+static int CmdHFFelicaGetSystemStatus(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf felica getsysstatus",
+                  "Use this command to acquire the setup information in System ( Get System Status ).\n"
+                  "The meaning of the returned flag and data is unknown, they are printed raw.",
+                  "hf felica getsysstatus\n"
+                  "hf felica getsysstatus --idm 11100910C11BC407"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str0(NULL, "idm", "<hex>", "use custom IDm"),
         arg_lit0("v", "verbose", "verbose output"),
         arg_param_end
     };
@@ -6511,129 +8027,51 @@ static int CmdHFFelicaAuthentication2(const char *Cmd) {
     uint8_t idm[8] = {0};
     int ilen = 0;
     int res = CLIParamHexToBuf(arg_get_str(ctx, 1), idm, sizeof(idm), &ilen);
-    if (res) {
-        CLIParserFree(ctx);
-        return PM3_EINVARG;
-    }
-
-    uint8_t cc[8] = {0};
-    int cclen = 0;
-    res = CLIParamHexToBuf(arg_get_str(ctx, 2), cc, sizeof(cc), &cclen);
-    if (res) {
-        CLIParserFree(ctx);
-        return PM3_EINVARG;
-    }
-
-    uint8_t key[16] = {0};
-    int keylen = 0;
-    res = CLIParamHexToBuf(arg_get_str(ctx, 3), key, sizeof(key), &keylen);
-    if (res) {
-        CLIParserFree(ctx);
-        return PM3_EINVARG;
-    }
-
-    bool verbose = arg_get_lit(ctx, 4);
+    bool verbose = arg_get_lit(ctx, 2);
     CLIParserFree(ctx);
-    if (verbose) {
-        print_authentication2();
-        return PM3_SUCCESS;
+    if (res) {
+        return PM3_EINVARG;
     }
 
-    uint8_t data[PM3_CMD_DATA_SIZE];
-    memset(data, 0, sizeof(data));
-
-    uint16_t datalen = 18; // Length (1), Command ID (1), IDm (8), M4c (8)
-    data[0] = (datalen & 0xFF);
-    data[1] = 0x12; // Command ID
-
-    uint8_t resolved_idm[8] = {0};
-    res = felica_ensure_target_present(idm, (size_t)ilen, FELICA_IDM_RESOLVE_CHAINED, resolved_idm);
+    // LEN 38 IDm reserved(2)
+    uint8_t frame[12] = {sizeof(frame), FELICA_GET_SYSTEM_STATUS_REQ};
+    res = felica_ensure_target_present(idm, (size_t)ilen, FELICA_IDM_RESOLVE_STANDALONE, frame + 2);
     if (res != PM3_SUCCESS) {
         return res;
     }
-    memcpy(data + 2, resolved_idm, sizeof(resolved_idm));
-
-    if (cclen) {
-        memcpy(data + 16, cc, cclen);
-    }
-
-    if (keylen) {
-        memcpy(data + 16, key, keylen);
-    }
-
-    // M3c (8) == cc
-//    unsigned char m3c[8];  == cc
-
-
-    mbedtls_des3_context des3_ctx_enc;
-    mbedtls_des3_context des3_ctx_dec;
-
-    mbedtls_des3_init(&des3_ctx_enc);
-    mbedtls_des3_init(&des3_ctx_dec);
-
-    if (keylen == 16) {
-
-        // set encryption context
-        mbedtls_des3_set2key_enc(&des3_ctx_enc, key);
-
-        // Create M4c challenge response with 3DES
-        uint8_t rev_key[16];
-        reverse_3des_key(key, sizeof(key), rev_key);
-
-        // set decryption context
-        mbedtls_des3_set2key_dec(&des3_ctx_dec, rev_key);
-
-        // Assumption: Key swap method used for E2
-        PrintAndLogEx(INFO, "3DES Master Secret (encryption)... %s", sprint_hex_inrow(key, sizeof(key)));
-        PrintAndLogEx(INFO, "3DES Master Secret (decryption)... %s", sprint_hex_inrow(rev_key, sizeof(rev_key)));
-    } else {
-        PrintAndLogEx(ERR, "Invalid key length");
-        mbedtls_des3_free(&des3_ctx_enc);
-        mbedtls_des3_free(&des3_ctx_dec);
-        return PM3_EINVARG;
-    }
-
-    // Decrypt m3c with reverse_master_key
-    unsigned char p3c[8];
-    mbedtls_des3_crypt_ecb(&des3_ctx_dec, cc, p3c);
-    PrintAndLogEx(INFO, "3DES decrypted M3c = P3c... %s", sprint_hex_inrow(p3c, sizeof(p3c)));
-
-    // Encrypt p3c with master_key
-    unsigned char m4c[8];
-    mbedtls_des3_crypt_ecb(&des3_ctx_enc, p3c, m4c);
-    PrintAndLogEx(INFO, "3DES encrypted M4c......... %s", sprint_hex_inrow(m4c, sizeof(m4c)));
-
-    // free contexts
-    mbedtls_des3_free(&des3_ctx_enc);
-    mbedtls_des3_free(&des3_ctx_dec);
-
-    // Add M4c Challenge to frame
-    memcpy(data + 10, m4c, sizeof(m4c));
-
-    uint8_t flags = (FELICA_APPEND_CRC | FELICA_RAW);
-
-    PrintAndLogEx(INFO, "Client Send AUTH2 Frame: %s", sprint_hex(data, datalen));
-    clear_and_send_command(flags, datalen, data, 0);
 
     PacketResponseNG resp;
-    if (waitCmdFelica(false, &resp, true) == false) {
-        PrintAndLogEx(ERR, "no response from card");
+    if (send_felica_payload_with_retries(FELICA_CONNECT | FELICA_NO_SELECT | FELICA_APPEND_CRC | FELICA_RAW,
+                                         sizeof(frame), frame, verbose, FELICA_GET_SYSTEM_STATUS_RES,
+                                         FELICA_DEFAULT_TIMEOUT_MS, 0, 0, true, &resp, "get system status") != PM3_SUCCESS) {
+        PrintAndLogEx(FAILED, "Got no response from card");
         return PM3_ERFTRANS;
     }
 
-    felica_auth2_response_t auth2_response;
-    memcpy(&auth2_response, (felica_auth2_response_t *)resp.data.asBytes, sizeof(felica_auth2_response_t));
-    if (auth2_response.code[0] != 0x12) {
-        PrintAndLogEx(SUCCESS, "Auth2 response:");
-        PrintAndLogEx(SUCCESS, "IDtc.............. %s", sprint_hex(auth2_response.IDtc, sizeof(auth2_response.IDtc)));
-        PrintAndLogEx(SUCCESS, "IDi (encrypted)... %s", sprint_hex(auth2_response.IDi, sizeof(auth2_response.IDi)));
-        PrintAndLogEx(SUCCESS, "PMi (encrypted)... %s", sprint_hex(auth2_response.PMi, sizeof(auth2_response.PMi)));
-    } else {
+    // B2 4D LEN 39 IDm SF1 SF2 [flag n data]
+    const uint8_t *r = resp.data.asBytes;
+    const size_t end = (size_t)r[2] + 2;
+    if (resp.length < 14 || end > resp.length) {
         PrintAndLogEx(ERR, "Got wrong frame format");
+        return PM3_ESOFT;
     }
+
+    PrintAndLogEx(SUCCESS, "IDm............ %s", sprint_hex_inrow(r + 4, 8));
+    PrintAndLogEx(SUCCESS, "Status Flag1... %02X", r[12]);
+    PrintAndLogEx(SUCCESS, "Status Flag2... %02X", r[13]);
+    if (r[12] != 0x00 || end < 16) {
+        return PM3_SUCCESS;
+    }
+
+    const size_t n = r[15];
+    PrintAndLogEx(SUCCESS, "Flag........... %02X", r[14]);
+    if (16 + n > end) {
+        PrintAndLogEx(WARNING, "Data length %zu exceeds frame", n);
+        return PM3_ESOFT;
+    }
+    PrintAndLogEx(SUCCESS, "Data........... %s", n ? sprint_hex_inrow(r + 16, n) : "( none )");
     return PM3_SUCCESS;
 }
-
 
 /**
  * Command parser for wrunencrypted.
@@ -6657,7 +8095,7 @@ static int CmdHFFelicaWritePlain(const char *Cmd) {
         arg_str0(NULL, "sn",  "<hex>", "number of service"),
         arg_str0(NULL, "scl", "<hex>", "service code list"),
         arg_str0(NULL, "bn",  "<hex>", "number of block"),
-        arg_str0(NULL, "ble", "<hex>", "block list element (def 2|3 bytes)"),
+        arg_str0(NULL, "ble", "<hex>", "block list element ( def 2|3 bytes )"),
         arg_lit0("v", "verbose", "verbose output"),
         arg_param_end
     };
@@ -6792,6 +8230,71 @@ static int CmdHFFelicaWritePlain(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+static int CmdHFFelicaRead(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf felica read",
+                  "Read blocks from authentication-required Services in a DES session ( Read 0x14 ).\n"
+                  "Block list elements refer to the service list order of auth1.\n"
+                  "Needs `hf felica auth2 -k` right before.\n"
+                  _RED_("INCOMPLETE / EXPERIMENTAL COMMAND!!!"),
+                  "hf felica read -b 8000\n"
+                  "hf felica read -b 800080018100 -k"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str1("b", "ble", "<hex>", "block list elements, 2 or 3 bytes each"),
+        arg_lit0("k", "keep", "keep field on for further commands"),
+        arg_lit0("v", "verbose", "verbose output"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    uint8_t plain[0x100] = {0};
+    int blelen = 0;
+    int res = CLIParamHexToBuf(arg_get_str(ctx, 1), plain + 1, sizeof(plain) - 1, &blelen);
+    bool keep = arg_get_lit(ctx, 2);
+    bool verbose = arg_get_lit(ctx, 3);
+    CLIParserFree(ctx);
+    if (res || felica_v2_count_ble(plain + 1, blelen, plain) == false) {
+        PrintAndLogEx(ERR, "Invalid block list");
+        return PM3_EINVARG;
+    }
+
+    if (felica_des_session_ready(true) == false) {
+        return PM3_EINVARG;
+    }
+
+    uint8_t out[0x100] = {0};
+    size_t out_len = 0;
+    res = felica_des_secure_exchange(FELICA_READ_SECURE_REQ, plain, 1 + blelen, keep, verbose, out, sizeof(out), &out_len, "read");
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    // SF1 SF2 [n data(16n)]
+    if (out_len < 2) {
+        PrintAndLogEx(ERR, "Short Read response");
+        return PM3_ESOFT;
+    }
+
+    PrintAndLogEx(SUCCESS, "Status Flag1... %02X", out[0]);
+    PrintAndLogEx(SUCCESS, "Status Flag2... %02X", out[1]);
+    if (out[0] != 0x00 || out_len < 3) {
+        return PM3_ESOFT;
+    }
+
+    const size_t n = out[2];
+    if (out_len < 3 + (n * FELICA_BLK_SIZE)) {
+        PrintAndLogEx(ERR, "Short Read response");
+        return PM3_ESOFT;
+    }
+
+    for (size_t i = 0; i < n; i++) {
+        PrintAndLogEx(SUCCESS, "%2zu | %s", i, sprint_hex(out + 3 + (i * FELICA_BLK_SIZE), FELICA_BLK_SIZE));
+    }
+    return PM3_SUCCESS;
+}
+
 /**
  * Command parser for rdunencrypted.
  * @param Cmd input data of the user.
@@ -6816,7 +8319,7 @@ static int CmdHFFelicaReadPlain(const char *Cmd) {
         arg_str0(NULL, "sn",  "<hex>", "number of service"),
         arg_str0(NULL, "scl", "<hex>", "service code list"),
         arg_str0(NULL, "bn",  "<hex>", "number of block"),
-        arg_str0(NULL, "ble", "<hex>", "block list element (def 2|3 bytes)"),
+        arg_str0(NULL, "ble", "<hex>", "block list element ( def 2|3 bytes )"),
         arg_lit0("v", "verbose", "verbose output"),
         arg_param_end
     };
@@ -7017,7 +8520,7 @@ static int CmdHFFelicaRequestSpecificationVersion(const char *Cmd) {
                   " - Format version: Fixed value 00h. Provided only if Status Flag1 = 00h\n"
                   " - Basic version: Each value of version is expressed in BCD notation. Provided only if Status Flag1 = 00h\n"
                   " - Number of Option: number of entries in Option Version List.\n"
-                  " - Option version list: BCD notation (major.minor.patch), little-endian, provided only if Status Flag1 = 00h",
+                  " - Option version list: BCD notation ( major.minor.patch ), little-endian, provided only if Status Flag1 = 00h",
 
                   "hf felica rqspecver\n"
                   "hf felica rqspecver -r 0001\n"
@@ -7261,16 +8764,18 @@ static int CmdHFFelicaDump(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf felica dump",
                   "Dump all existing Area Code and Service Code.\n"
-                  "Only works on services that do not require authentication yet.\n",
+                  "Services that need authentication are read with the DES group/user keysets\n"
+                  "in `felica/group_user_keys.json` when their key versions match the card.\n",
                   "hf felica dump\n"
                   "hf felica dump --retry 5\n"
+                  "hf felica dump --no-auth\n"
                   "hf felica dump --idm 11100910C11BC407\n"
                   "hf felica dump -f my-felica-dump\n"
                   "hf felica dump --ns\n"
                   "hf felica dump --selftest");
     void *argtable[] = {
         arg_param_begin,
-        arg_lit0(NULL, "no-auth", "read public services"),
+        arg_lit0(NULL, "no-auth", "read public services only, skip the keysets"),
         arg_u64_0("r", "retry", "<dec>", "number of retries"),
         arg_str0(NULL, "idm", "<hex>", "use custom IDm"),
         arg_str0("f", "file", "<fn>", "Specify a filename for JSON dump file"),
@@ -7280,6 +8785,7 @@ static int CmdHFFelicaDump(const char *Cmd) {
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
+    bool no_auth = arg_get_lit(ctx, 1);
     uint32_t retry_count = arg_get_u32_def(ctx, 2, FELICA_DEFAULT_RETRY_COUNT);
     uint8_t idm[8] = {0};
     int ilen = 0;
@@ -7304,8 +8810,6 @@ static int CmdHFFelicaDump(const char *Cmd) {
         PrintAndLogEx(WARNING, "Only offline mode is available, use `" _YELLOW_("--selftest") "`");
         return PM3_ENOTTY;
     }
-
-    // bool no_auth = arg_get_lit(ctx, 1);
 
     const uint64_t dump_started_ms = msclock();
     res = felica_select_target_keep_field(idm, (size_t)ilen, idm);
@@ -7369,7 +8873,25 @@ static int CmdHFFelicaDump(const char *Cmd) {
     }
 
     for (size_t i = 0; i < dump_system_count; i++) {
-        (void)felica_dump_collect_key_versions(&dump_systems[i], retry_count);
+        if (felica_dump_collect_key_versions(&dump_systems[i], retry_count) == PM3_SUCCESS) {
+            felica_dump_print_key_versions(&dump_systems[i]);
+        }
+    }
+
+    uint32_t total_auth_service_count = 0;
+    if (no_auth == false) {
+        felica_auth_key_store_t auth_keys = {0};
+        felica_auth_key_store_load(&auth_keys, false);
+        for (size_t i = 0; i < dump_system_count; i++) {
+            res = felica_dump_auth_system(&auth_keys, &dump_systems[i], &caps, retry_count, &total_auth_service_count);
+            if (res != PM3_SUCCESS) {
+                felica_auth_key_store_free(&auth_keys);
+                DropField();
+                felica_dump_systems_free(dump_systems, dump_system_count);
+                return res;
+            }
+        }
+        felica_auth_key_store_free(&auth_keys);
     }
 
     DropField();
@@ -7405,10 +8927,10 @@ static int CmdHFFelicaDump(const char *Cmd) {
     felica_dump_systems_free(dump_systems, dump_system_count);
 
     const uint64_t dump_duration_ms = msclock() - dump_started_ms;
-    PrintAndLogEx(SUCCESS, "Card dump complete in %" PRIu64 ".%03" PRIu64 " seconds. Dumped %u/%u system(s), discovered %" PRIu32 " node(s), visited %" PRIu32 " service(s), dumped %" PRIu32 " public service(s).",
+    PrintAndLogEx(SUCCESS, "Card dump complete in %" PRIu64 ".%03" PRIu64 " seconds. Dumped %u/%u system(s), discovered %" PRIu32 " node(s), visited %" PRIu32 " service(s), dumped %" PRIu32 " public, %" PRIu32 " authenticated service(s).",
                   dump_duration_ms / 1000U, dump_duration_ms % 1000U,
                   (unsigned int)dump_system_count, (unsigned int)discovered_systems.count,
-                  total_discovered_nodes, total_service_count, total_public_service_count);
+                  total_discovered_nodes, total_service_count, total_public_service_count, total_auth_service_count);
 
     return PM3_SUCCESS;
 }
@@ -7438,7 +8960,7 @@ static int CmdHFFelicaRequestService(const char *Cmd) {
         arg_param_begin,
         arg_lit0("a", "all", "auto node number mode, iterates through all nodes 1 < n < 32"),
         arg_str0("n", "node", "<hex>", "Number of Node"),
-        arg_str0("c", "code", "<hex>", "Node Code List (little endian)"),
+        arg_str0("c", "code", "<hex>", "Node Code List ( little endian )"),
         arg_str0(NULL, "idm", "<hex>", "use custom IDm"),
         arg_param_end
     };
@@ -7683,7 +9205,7 @@ static int CmdHFFelicaSniff(const char *Cmd) {
                  );
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0("s", "samples", "<dec>", "stop after this many frames (def 0 = no limit)"),
+        arg_u64_0("s", "samples", "<dec>", "stop after this many frames ( def 0 = no limit )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -8449,7 +9971,7 @@ static int felica_sim_upload_model(const felica_sim_model_t *model) {
     const felica_sim_model_header_t *hdr = (const felica_sim_model_header_t *)model->model;
     int ret = felica_sim_send_control(FELICA_SIM_CLEAR, 0, 0, 0, NULL, 0, 5000);
     if (ret != PM3_SUCCESS) {
-        PrintAndLogEx(FAILED, "Unable to clear FeliCa simulator state (%d)", ret);
+        PrintAndLogEx(FAILED, "Unable to clear FeliCa simulator state ( %d )", ret);
         return ret;
     }
 
@@ -8470,7 +9992,7 @@ static int felica_sim_upload_model(const felica_sim_model_t *model) {
                                       model->model + offset, bytes_to_send, 2500);
         if (ret != PM3_SUCCESS) {
             g_conn.block_after_ACK = false;
-            PrintAndLogEx(FAILED, "Unable to upload simulator model at offset %" PRIu32 " (%d)", offset, ret);
+            PrintAndLogEx(FAILED, "Unable to upload simulator model at offset %" PRIu32 " ( %d )", offset, ret);
             return ret;
         }
 
@@ -8523,6 +10045,178 @@ static int felica_sim_start(const felica_sim_model_t *model, uint8_t rwe_error_l
     }
 }
 
+// Rebuilds the systems of a `hf felica dump` JSON file
+static int felica_dump_node_from_json(felica_dump_system_t *system, const json_t *node_json) {
+    const char *type = json_string_value(json_object_get(node_json, "type"));
+    const char *code = json_string_value(json_object_get(node_json, "code"));
+    const json_t *data_json = json_object_get(node_json, "data");
+    if (type == NULL || code == NULL || (strlen(code) != 4U && strlen(code) != 8U)) {
+        return PM3_EINVARG;
+    }
+
+    felica_discovered_node_t node = { .type = FELICA_NODE_TYPE_SERVICE };
+    if (strcmp(type, "system") == 0) {
+        node.type = FELICA_NODE_TYPE_SYSTEM;
+    } else if (strcmp(type, "area") == 0) {
+        node.type = FELICA_NODE_TYPE_AREA;
+    } else if (strcmp(type, "service") != 0) {
+        return PM3_EINVARG;
+    }
+
+    // codes are stored in wire byte order
+    char hex[5] = {0};
+    uint16_t value = 0;
+    memcpy(hex, code, 4);
+    if (felica_sim_parse_u16_be_hex(hex, &value) == false) {
+        return PM3_EINVARG;
+    }
+    node.node_code_le = BSWAP_16(value);
+    if (strlen(code) == 8U) {
+        memcpy(hex, code + 4, 4);
+        if (felica_sim_parse_u16_be_hex(hex, &value) == false) {
+            return PM3_EINVARG;
+        }
+        node.has_end_code = true;
+        node.end_code_le = BSWAP_16(value);
+    }
+
+    felica_dump_node_t *dump_node = felica_dump_system_add_node(system, &node);
+    if (dump_node == NULL) {
+        return PM3_EMALLOC;
+    }
+
+    if (felica_sim_parse_key_version_json(json_object_get(node_json, "des_key_version"),
+                                          &dump_node->des_key_version.value, &dump_node->des_key_version.has_value) == false ||
+            felica_sim_parse_key_version_json(json_object_get(node_json, "aes_key_version"),
+                                              &dump_node->aes_key_version.value, &dump_node->aes_key_version.has_value) == false) {
+        return PM3_EINVARG;
+    }
+
+    const char *block_hex = NULL;
+    json_t *block_json = NULL;
+    json_object_foreach((json_t *)data_json, block_hex, block_json) {
+        uint16_t block_number = 0;
+        uint8_t data[FELICA_BLK_SIZE] = {0};
+        if (felica_sim_parse_u16_be_hex(block_hex, &block_number) == false ||
+                felica_sim_hex_to_bytes(json_string_value(block_json), data, sizeof(data)) == false) {
+            return PM3_EINVARG;
+        }
+        int ret = felica_dump_node_add_block(dump_node, block_number, data);
+        if (ret != PM3_SUCCESS) {
+            return ret;
+        }
+    }
+    return PM3_SUCCESS;
+}
+
+static int felica_dump_systems_from_json(const json_t *root, felica_dump_system_t *systems, size_t *system_count) {
+    *system_count = 0;
+    const json_t *systems_json = json_object_get(root, "systems");
+    if (json_is_array(systems_json) == false) {
+        PrintAndLogEx(ERR, "Invalid FeliCa dump: no systems array");
+        return PM3_EINVARG;
+    }
+
+    for (size_t i = 0; i < json_array_size(systems_json) && *system_count < FELICA_DISCOVERED_SYSTEM_MAX_COUNT; i++) {
+        const json_t *system_json = json_array_get(systems_json, i);
+        felica_dump_system_t *system = &systems[*system_count];
+        memset(system, 0, sizeof(*system));
+
+        const json_t *nodes_json = json_object_get(system_json, "nodes");
+        if (felica_sim_parse_u16_be_hex(json_string_value(json_object_get(system_json, "code")), &system->system_code) == false ||
+                felica_sim_hex_to_bytes(json_string_value(json_object_get(system_json, "idm")), system->idm, sizeof(system->idm)) == false ||
+                json_is_array(nodes_json) == false) {
+            PrintAndLogEx(ERR, "Invalid FeliCa dump: system %zu is missing code/idm/nodes", i);
+            return PM3_EINVARG;
+        }
+        // older dumps may lack it
+        (void)felica_sim_hex_to_bytes(json_string_value(json_object_get(system_json, "pmm")), system->pmm, sizeof(system->pmm));
+        (*system_count)++;
+
+        for (size_t j = 0; j < json_array_size(nodes_json); j++) {
+            int ret = felica_dump_node_from_json(system, json_array_get(nodes_json, j));
+            if (ret != PM3_SUCCESS) {
+                PrintAndLogEx(ERR, "Invalid FeliCa dump: system %04X node %zu", system->system_code, j);
+                return ret;
+            }
+        }
+    }
+    return PM3_SUCCESS;
+}
+
+static void felica_dump_print_system(const felica_dump_system_t *system) {
+    const char *system_name = felica_get_json_string(felica_find_system_annotation(system->system_code), "name");
+    PrintAndLogEx(NORMAL, "");
+    if (system_name) {
+        PrintAndLogEx(INFO, "--- " _CYAN_("System %04X") " ( %s ) ---------------------------", system->system_code, system_name);
+    } else {
+        PrintAndLogEx(INFO, "--- " _CYAN_("System %04X") " ---------------------------", system->system_code);
+    }
+    PrintAndLogEx(INFO, "IDm............ " _YELLOW_("%s"), sprint_hex_inrow(system->idm, sizeof(system->idm)));
+    PrintAndLogEx(INFO, "PMm............ %s", sprint_hex_inrow(system->pmm, sizeof(system->pmm)));
+
+    for (size_t i = 0; i < system->node_count; i++) {
+        const felica_dump_node_t *node = &system->nodes[i];
+        if (node->type != FELICA_NODE_TYPE_SERVICE) {
+            continue;
+        }
+        char attrib_str[64] = {0};
+        (void)felica_format_service_attribute(node->node_code_le, attrib_str, sizeof(attrib_str));
+        PrintAndLogEx(INFO, "Service %04X %s", BSWAP_16(node->node_code_le), attrib_str);
+        if (node->block_count == 0) {
+            continue;
+        }
+        PrintAndLogEx(INFO, " block | data  ");
+        PrintAndLogEx(INFO, "-------+----------------------------------------");
+        for (size_t j = 0; j < node->block_count; j++) {
+            PrintAndLogEx(INFO, "  %04X | %s  ", node->blocks[j].block_number, sprint_hex(node->blocks[j].data, FELICA_BLK_SIZE));
+        }
+    }
+    felica_dump_print_key_versions(system);
+}
+
+static int CmdHFFelicaView(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf felica view",
+                  "Print a JSON dump file generated by `hf felica dump` and decode it with the transit parsers.",
+                  "hf felica view -f hf-felica-0114000000000000-dump.json"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str1("f", "file", "<fn>", "JSON dump file"),
+        arg_lit0("v", "verbose", "verbose output"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    char filename[FILE_PATH_SIZE] = {0};
+    int fnlen = 0;
+    CLIParamStrToBuf(arg_get_str(ctx, 1), (uint8_t *)filename, FILE_PATH_SIZE, &fnlen);
+    bool verbose = arg_get_lit(ctx, 2);
+    CLIParserFree(ctx);
+
+    json_t *root = NULL;
+    int ret = loadFileJSONroot(filename, (void **)&root, verbose);
+    if (ret != PM3_SUCCESS) {
+        return ret;
+    }
+
+    felica_dump_system_t systems[FELICA_DISCOVERED_SYSTEM_MAX_COUNT];
+    size_t system_count = 0;
+    ret = felica_dump_systems_from_json(root, systems, &system_count);
+    json_decref(root);
+
+    if (ret == PM3_SUCCESS) {
+        for (size_t i = 0; i < system_count; i++) {
+            felica_dump_print_system(&systems[i]);
+        }
+        felica_dump_run_transit_parsers(systems, system_count);
+    }
+
+    felica_dump_systems_free(systems, system_count);
+    return ret;
+}
+
 static int CmdHFFelicaSim(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf felica sim",
@@ -8535,7 +10229,7 @@ static int CmdHFFelicaSim(const char *Cmd) {
         arg_param_begin,
         arg_str1("f", "file", "<fn>", "JSON dump file"),
         arg_str0(NULL, "read-without-encryption-error-location-indication",
-                 "<mask|index|flag>", "Read Without Encryption error location indication (default: mask)"),
+                 "<mask|index|flag>", "Read Without Encryption error location indication ( default: mask )"),
         arg_lit0("v", "verbose", "verbose output"),
         arg_param_end
     };
@@ -9326,8 +11020,11 @@ static void printSep(void) {
     PrintAndLogEx(INFO, "------------------------------------------------------------------------------------");
 }
 
+// block number, status flag 1 and 2, data
+#define FELICA_LITE_DUMP_REC_LEN (3 + FELICA_BLK_SIZE)
+
 static uint16_t PrintFliteBlock(uint16_t tracepos, uint8_t *trace, uint16_t tracelen) {
-    if (tracepos + 19 >= tracelen)
+    if (tracepos + FELICA_LITE_DUMP_REC_LEN > tracelen)
         return tracelen;
 
     trace += tracepos;
@@ -9335,15 +11032,15 @@ static uint16_t PrintFliteBlock(uint16_t tracepos, uint8_t *trace, uint16_t trac
     uint8_t status1 = trace[1];
     uint8_t status2 = trace[2];
 
-    bool error = (status1 != 0x00 && (status2 == 0xB1 || status2 == 0xB2));
+    // no data in the answer
+    if (status1 != 0x00) {
+        PrintAndLogEx(NORMAL, "block number %02x, status: %02x %02x ( " _YELLOW_("refused") " )", blocknum, status1, status2);
+        return tracepos + FELICA_LITE_DUMP_REC_LEN;
+    }
 
     char line[110] = {0};
     for (int j = 0; j < 16; j++) {
-        if (error) {
-            snprintf(line + (j * 4), sizeof(line) - 1 - (j * 4), "??  ");
-        } else {
-            snprintf(line + (j * 4), sizeof(line) - 1 - (j * 4), "%02x  ", trace[j + 3]);
-        }
+        snprintf(line + (j * 4), sizeof(line) - 1 - (j * 4), "%02x  ", trace[j + 3]);
     }
 
     PrintAndLogEx(NORMAL, "block number %02x, status: %02x %02x", blocknum, status1, status2);
@@ -9397,11 +11094,7 @@ static uint16_t PrintFliteBlock(uint16_t tracepos, uint8_t *trace, uint16_t trac
             for (int j = 0; j < 8; j++)
                 snprintf(line + (j * 2), sizeof(line) - 1 - (j * 2), "%02x", trace[j + 11]);
 
-            if (error) {
-                PrintAndLogEx(NORMAL,  "REG: regA: ???????? regB: ???????? regC: ???????????????? ");
-            } else {
-                PrintAndLogEx(NORMAL,  "REG: regA: %d regB: %d regC: %s ", regA, regB, line);
-            }
+            PrintAndLogEx(NORMAL,  "REG: regA: %d regB: %d regC: %s ", regA, regB, line);
         }
         break;
         case 0x80:
@@ -9441,13 +11134,13 @@ static uint16_t PrintFliteBlock(uint16_t tracepos, uint8_t *trace, uint16_t trac
             PrintAndLogEx(NORMAL,  "SYS_Cl 0x%02x%02x ", trace[3], trace[4]);
             break;
         case 0x86:
-            PrintAndLogEx(NORMAL,  "CKV (key version): 0x%02x%02x ", trace[3], trace[4]);
+            PrintAndLogEx(NORMAL,  "CKV ( key version ): 0x%02x%02x ", trace[3], trace[4]);
             break;
         case 0x87:
-            PrintAndLogEx(NORMAL,  "CK (card key), WO:   %s ", line);
+            PrintAndLogEx(NORMAL,  "CK ( card key ), WO:   %s ", line);
             break;
         case 0x88: {
-            PrintAndLogEx(NORMAL,  "Memory Configuration (MC):");
+            PrintAndLogEx(NORMAL,  "Memory Configuration ( MC ):");
             PrintAndLogEx(NORMAL,  "MAC needed to write state: %s", trace[3 + 12] ? "on" : "off");
             //order might be off here...
             PrintAndLogEx(NORMAL,  "Write with MAC for S_PAD  : %s ", sprint_bin(trace + 3 + 10, 2));
@@ -9465,7 +11158,7 @@ static uint16_t PrintFliteBlock(uint16_t tracepos, uint8_t *trace, uint16_t trac
         }
         break;
         case 0x91: {
-            PrintAndLogEx(NORMAL,  "MAC_A, RW (auth):   %s ", line);
+            PrintAndLogEx(NORMAL,  "MAC_A, RW ( auth ):   %s ", line);
         }
         break;
         case 0x92:
@@ -9480,7 +11173,7 @@ static uint16_t PrintFliteBlock(uint16_t tracepos, uint8_t *trace, uint16_t trac
             PrintAndLogEx(WARNING,  "INVALID %d: %s", blocknum, line);
             break;
     }
-    return tracepos + 19;
+    return tracepos + FELICA_LITE_DUMP_REC_LEN;
 }
 
 static int CmdHFFelicaDumpLite(const char *Cmd) {
@@ -9583,7 +11276,7 @@ static int CmdHFFelicaDumpLite(const char *Cmd) {
     }
 
     if (resp.status != PM3_SUCCESS) {
-        PrintAndLogEx(WARNING, "FeliCa lite dump failed (%d)", resp.status);
+        PrintAndLogEx(WARNING, "FeliCa lite dump failed ( %d )", resp.status);
         return resp.status;
     }
 
@@ -9616,8 +11309,14 @@ static int CmdHFFelicaDumpLite(const char *Cmd) {
         return PM3_ETIMEOUT;
     }
 
+    // the device leaves bytes of earlier answers in the data of a refused block
+    for (uint32_t i = 0; i + FELICA_LITE_DUMP_REC_LEN <= tracelen; i += FELICA_LITE_DUMP_REC_LEN) {
+        if (trace[i + 1] != 0x00) {
+            memset(trace + i + 3, 0, FELICA_BLK_SIZE);
+        }
+    }
 
-    PrintAndLogEx(SUCCESS, "Recorded Activity (trace len = %"PRIu32" bytes)", (uint32_t)tracelen);
+    PrintAndLogEx(SUCCESS, "Recorded Activity ( trace len = %"PRIu32" bytes )", (uint32_t)tracelen);
     print_hex_break(trace, tracelen, 32);
     printSep();
 
@@ -9647,7 +11346,7 @@ static int CmdHFFelicaCmdRaw(const char *Cmd) {
         arg_lit0("c",  NULL, "calculate and append CRC"),
         arg_lit0("k",  NULL, "keep signal field ON after receive"),
         arg_u64_0("n", NULL, "<dec>", "number of bits"),
-        arg_lit0("p",  "probe", "report antenna envelope instead of decoding (needs `hw dbg -4`)"),
+        arg_lit0("p",  "probe", "report antenna envelope instead of decoding ( needs `hw dbg -4` )"),
         arg_lit0("r",  NULL, "do not read response"),
         arg_lit0("s",  NULL, "active signal field ON with select"),
         arg_str1(NULL, NULL, "<hex>", "raw bytes to send"),
@@ -9697,7 +11396,7 @@ static int CmdHFFelicaCmdRaw(const char *Cmd) {
 
     // FeliCa length byte includes itself, so raw payload must be <= 254 bytes.
     if (datalen > 254) {
-        PrintAndLogEx(FAILED, "FeliCa raw payload too long (%d). Max is 254 bytes.", datalen);
+        PrintAndLogEx(FAILED, "FeliCa raw payload too long ( %d ). Max is 254 bytes.", datalen);
         return PM3_EINVARG;
     }
 
@@ -9728,12 +11427,155 @@ static int CmdHFFelicaCmdRaw(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+// NFC Forum Type 3 Tag, block 0 is the attribute block, see TI SLOA227B 5.2.2.3
+// version, max blocks per read, max blocks per write, NDEF blocks[2], unused[4], write flag, RW flag,
+// message length[3], checksum[2]
+static uint16_t felica_ndef_checksum(const uint8_t *attr) {
+    uint16_t sum = 0;
+    for (int i = 0; i < 14; i++) {
+        sum += attr[i];
+    }
+    return sum;
+}
+
+static void felica_print_ndef_attributes(const uint8_t *attr) {
+    const char *rwflag = (attr[10] == 0x00) ? "read only" : ((attr[10] == 0x01) ? "read/write" : "RFU");
+
+    PrintAndLogEx(NORMAL, "");
+    PrintAndLogEx(SUCCESS, "Attribute block: " _YELLOW_("%s"), sprint_hex_inrow(attr, FELICA_BLK_SIZE));
+    PrintAndLogEx(SUCCESS, "  %02X: version %u.%u", attr[0], attr[0] >> 4, attr[0] & 0x0F);
+    PrintAndLogEx(SUCCESS, "  %02X: max blocks per read", attr[1]);
+    PrintAndLogEx(SUCCESS, "  %02X: max blocks per write", attr[2]);
+    PrintAndLogEx(SUCCESS, "  %02X%02X: NDEF Memory Size: %u bytes", attr[3], attr[4], MemBeToUint2byte(attr + 3) * FELICA_BLK_SIZE);
+    PrintAndLogEx(SUCCESS, "  %02X: last write %s", attr[9], (attr[9] == 0x00) ? "finished" : _RED_("not finished"));
+    PrintAndLogEx(SUCCESS, "  %02X: %s", attr[10], rwflag);
+    PrintAndLogEx(SUCCESS, "  %02X%02X%02X: NDEF message length: %u bytes", attr[11], attr[12], attr[13], MemBeToUint3byte(attr + 11));
+    PrintAndLogEx(SUCCESS, "  %02X%02X: checksum ( %s )", attr[14], attr[15], (felica_ndef_checksum(attr) == MemBeToUint2byte(attr + 14)) ? _GREEN_("ok") : _RED_("fail"));
+}
+
+static int felica_read_ndef_block(uint8_t flags, const uint8_t *idm, uint16_t blockno, uint8_t *data) {
+    // block numbers above 255 need a 3 byte element
+    uint8_t ble[3] = {(blockno > 0xFF) ? 0x00 : 0x80, blockno & 0xFF, blockno >> 8};
+    size_t n = 0;
+    return felica_read_service_block_for_node(flags, idm, FELICA_SERVICE_ATTRIBUTE_RANDOM_RO_WITHOUT_KEY,
+                                              ble, (blockno > 0xFF) ? 3 : 2, data, FELICA_BLK_SIZE, &n);
+}
+
+int CmdHFFelicaNdefRead(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf felica ndefread",
+                  "Print NFC Data Exchange Format ( NDEF ) from an NFC Forum Type 3 tag",
+                  "hf felica ndefread\n"
+                  "hf felica ndefread -v                -> show the attribute block too\n"
+                  "hf felica ndefread -f myfilename     -> save raw NDEF to file"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str0("f", "file", "<fn>", "Save raw NDEF to file"),
+        arg_lit0("v", "verbose", "Verbose output"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+    int fnlen = 0;
+    char filename[FILE_PATH_SIZE] = {0};
+    CLIParamStrToBuf(arg_get_str(ctx, 1), (uint8_t *)filename, FILE_PATH_SIZE, &fnlen);
+    bool verbose = arg_get_lit(ctx, 2);
+    CLIParserFree(ctx);
+
+    uint8_t flags = FELICA_NO_SELECT | FELICA_NO_DISCONNECT | FELICA_APPEND_CRC | FELICA_RAW;
+    uint8_t idm[8] = {0};
+    if (send_polling(flags | FELICA_CONNECT | FELICA_CLEARTRACE, FELICA_SYSTEM_CODE_NFC_TYPE3, FELICA_POLLING_REQUEST_NO_DATA,
+                     FELICA_DEFAULT_TIMEOUT_MS, FELICA_OPTIONAL_CMD_RETRIES, false, idm, NULL, NULL) != PM3_SUCCESS) {
+        DropField();
+        PrintAndLogEx(WARNING, "No FeliCa tag with NDEF system " _YELLOW_("%04X") " found", FELICA_SYSTEM_CODE_NFC_TYPE3);
+        return PM3_ESOFT;
+    }
+
+    uint8_t attr[FELICA_BLK_SIZE] = {0};
+    int res = felica_read_ndef_block(flags, idm, 0, attr);
+    if (res != PM3_SUCCESS) {
+        DropField();
+        PrintAndLogEx(ERR, "Error: can't read the attribute block");
+        return res;
+    }
+
+    if (verbose) {
+        felica_print_ndef_attributes(attr);
+    }
+
+    if ((attr[0] >> 4) != 1) {
+        DropField();
+        PrintAndLogEx(ERR, "Error: tag didn't contain a NDEF attribute block, version 1");
+        return PM3_ESOFT;
+    }
+
+    if (felica_ndef_checksum(attr) != MemBeToUint2byte(attr + 14)) {
+        PrintAndLogEx(WARNING, "Attribute block checksum ( " _RED_("fail") " )");
+    }
+
+    if (attr[9] != 0x00) {
+        PrintAndLogEx(WARNING, "The last write was not finished, the message can be damaged");
+    }
+
+    uint32_t len = MemBeToUint3byte(attr + 11);
+    uint32_t blocks = (len + FELICA_BLK_SIZE - 1) / FELICA_BLK_SIZE;
+    if (blocks > MemBeToUint2byte(attr + 3)) {
+        PrintAndLogEx(WARNING, "NDEF message is bigger than the NDEF memory size");
+    }
+
+    if (len == 0) {
+        DropField();
+        PrintAndLogEx(INFO, "No NDEF message");
+        return PM3_SUCCESS;
+    }
+
+    if (blocks > 0xFFFF) {
+        DropField();
+        PrintAndLogEx(ERR, "Error: NDEF message length %u is not possible", len);
+        return PM3_EOVFLOW;
+    }
+
+    uint8_t *mem = calloc((blocks * FELICA_BLK_SIZE) + 1, sizeof(uint8_t));
+    if (mem == NULL) {
+        DropField();
+        PrintAndLogEx(WARNING, "Failed to allocate memory");
+        return PM3_EMALLOC;
+    }
+
+    for (uint32_t i = 0; i < blocks; i++) {
+
+        if (kbd_enter_pressed()) {
+            PrintAndLogEx(INFO, "Aborted by user");
+            res = PM3_EOPABORTED;
+            break;
+        }
+
+        // the message starts in block 1
+        res = felica_read_ndef_block(flags, idm, i + 1, mem + (i * FELICA_BLK_SIZE));
+        if (res != PM3_SUCCESS) {
+            PrintAndLogEx(ERR, "Error: can't read block %u", i + 1);
+            break;
+        }
+    }
+    DropField();
+
+    if (res == PM3_SUCCESS) {
+        PrintAndLogEx(SUCCESS, "Found NDEF message ( " _YELLOW_("%u") " bytes )", len);
+        res = NDEFRecordsDecodeAndPrint(mem, len, verbose);
+        pm3_save_dump(filename, mem, len, jsfNDEF);
+    }
+
+    free(mem);
+    return res;
+}
+
 static command_t CommandTable[] = {
     {"-----------",     CmdHelp,                          AlwaysAvailable, "----------------------- " _CYAN_("General") " -----------------------"},
     {"help",            CmdHelp,                          AlwaysAvailable, "This help"},
     {"list",            CmdHFFelicaList,                  AlwaysAvailable, "List ISO 18092/FeliCa history"},
     {"-----------",     CmdHelp,                          AlwaysAvailable, "----------------------- " _CYAN_("Operations") " -----------------------"},
     {"info",            CmdHFFelicaInfo,                  IfPm3Felica,     "Tag information"},
+    {"ndefread",        CmdHFFelicaNdefRead,              IfPm3Felica,     "Read NDEF from an NFC Forum Type 3 tag"},
     {"raw",             CmdHFFelicaCmdRaw,                IfPm3Felica,     "Send raw hex data to tag"},
     {"rdbl",            CmdHFFelicaReadPlain,             IfPm3Felica,     "read block data from authentication-not-required Service."},
     {"reader",          CmdHFFelicaReader,                IfPm3Felica,     "Act like an ISO18092/FeliCa reader"},
@@ -9741,26 +11583,29 @@ static command_t CommandTable[] = {
     {"wrbl",            CmdHFFelicaWritePlain,            IfPm3Felica,     "write block data to an authentication-not-required Service."},
     {"-----------",     CmdHelp,                          AlwaysAvailable, "----------------------- " _CYAN_("FeliCa SEAC") " -----------------------"},
     {"seacauth1",       CmdHFFelicaSeacAuth1,             IfPm3Felica,     "FeliCa SEAC Authentication1"},
+    {"seacauth2",       CmdHFFelicaSeacAuth2,             IfPm3Felica,     "FeliCa SEAC Polling + Authentication1 + Authentication2"},
+    {"seacraw",         CmdHFFelicaSeacRaw,               IfPm3Felica,     "Send raw FeliCa SEAC frames in one field"},
     {"-----------",     CmdHelp,                          AlwaysAvailable, "----------------------- " _CYAN_("FeliCa Standard") " -----------------------"},
     {"dump",            CmdHFFelicaDump,                  AlwaysAvailable, "Wait for and try dumping FeliCa"},
     {"discnodes",       CmdHFFelicaDiscoverNodes,         IfPm3Felica,     "discover Area Code and Service Code nodes."},
     {"sim",             CmdHFFelicaSim,                   IfPm3Felica,     "Emulate FeliCa Standard from dump file"},
+    {"view",            CmdHFFelicaView,                  AlwaysAvailable, "Display content from tag dump file"},
     {"rqservice",       CmdHFFelicaRequestService,        IfPm3Felica,     "verify the existence of Area and Service, and to acquire Key Version."},
     {"rqresponse",      CmdHFFelicaRequestResponse,       IfPm3Felica,     "verify the existence of a card and its Mode."},
     {"scsvcode",        CmdHFFelicaDumpServiceArea,       IfPm3Felica,     "acquire Area Code and Service Code."},
     {"rqsyscode",       CmdHFFelicaRequestSystemCode,     IfPm3Felica,     "acquire System Code registered to the card."},
     {"auth1",           CmdHFFelicaAuthentication1,       IfPm3Felica,     "authenticate a card. Start mutual authentication with Auth1"},
     {"auth2",           CmdHFFelicaAuthentication2,       IfPm3Felica,     "allow a card to authenticate a Reader/Writer. Complete mutual authentication"},
-    //{"read",          CmdHFFelicaNotImplementedYet,     IfPm3Felica,     "read Block Data from authentication-required Service."},
+    {"read",            CmdHFFelicaRead,                  IfPm3Felica,     "read Block Data from authentication-required Service ( DES )."},
     //{"write",         CmdHFFelicaNotImplementedYet,     IfPm3Felica,     "write Block Data to an authentication-required Service."},
-    //{"scsvcodev2",    CmdHFFelicaNotImplementedYet,     IfPm3Felica,     "verify the existence of Area or Service, and to acquire Key Version."},
-    //{"getsysstatus",  CmdHFFelicaNotImplementedYet,     IfPm3Felica,     "acquire the setup information in System."},
+    {"rqservicev2",     CmdHFFelicaRequestServiceV2,      IfPm3Felica,     "verify the existence of Area or Service, and to acquire Key Version."},
+    {"getsysstatus",    CmdHFFelicaGetSystemStatus,       IfPm3Felica,     "acquire the setup information in System."},
     {"rqspecver",       CmdHFFelicaRequestSpecificationVersion, IfPm3Felica,  "acquire the version of card OS."},
     {"resetmode",       CmdHFFelicaResetMode,             IfPm3Felica,     "reset Mode to Mode 0."},
-    //{"auth1v2",       CmdHFFelicaNotImplementedYet,     IfPm3Felica,     "authenticate a card."},
-    //{"auth2v2",       CmdHFFelicaNotImplementedYet,     IfPm3Felica,     "allow a card to authenticate a Reader/Writer."},
-    //{"readv2",        CmdHFFelicaNotImplementedYet,     IfPm3Felica,     "read Block Data from authentication-required Service."},
-    //{"writev2",       CmdHFFelicaNotImplementedYet,     IfPm3Felica,     "write Block Data to authentication-required Service."},
+    {"auth1v2",         CmdHFFelicaAuthentication1V2,     IfPm3Felica,     "authenticate a card ( AES )."},
+    {"auth2v2",         CmdHFFelicaAuthentication2V2,     IfPm3Felica,     "allow a card to authenticate a Reader/Writer ( AES )."},
+    {"readv2",          CmdHFFelicaReadV2,                IfPm3Felica,     "read Block Data from authentication-required Service ( AES )."},
+    {"writev2",         CmdHFFelicaWriteV2,               IfPm3Felica,     "write Block Data to authentication-required Service ( AES )."},
     //{"uprandomid",    CmdHFFelicaNotImplementedYet,     IfPm3Felica,     "update Random ID (IDr)."},
     {"-----------",     CmdHelp,                          AlwaysAvailable, "----------------------- " _CYAN_("FeliCa Light") " -----------------------"},
     {"litesim",         CmdHFFelicaSimLite,               IfPm3Felica,     "Emulate empty NDEF FeliCa Lite-S tag"},

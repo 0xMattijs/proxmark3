@@ -33,9 +33,11 @@
 #define BWM_CMD_WAIT_FOR_WIFI_CONNECT_TASK 2051   // payload: 1 byte timeout(s); resp: {result, err_reason}
 #define BWM_CMD_START_TCP_SERVER           2201   // no payload
 #define BWM_CMD_SET_TCP_SERVER_PORT        2205   // payload: uint16 LE port
+#define BWM_CMD_GET_TCP_SERVER_PORT        2206   // resp: uint16 LE port
 #define BWM_CMD_GET_UDP_SERVER_STATUS      2400   // resp: u8 state; CMD_ERROR when not in UDP forward mode
 #define BWM_CMD_START_UDP_SERVER           2401   // no payload
 #define BWM_CMD_SET_UDP_SERVER_PORT        2405   // payload: uint16 LE port
+#define BWM_CMD_GET_UDP_SERVER_PORT        2406   // resp: uint16 LE port
 
 #define BWM_WIFI_FORWARD_TCP_SERVER        0      // wifi_forward_type_t::WIFI_FORWARD_TCP_SERVER
 #define BWM_WIFI_FORWARD_UDP_SERVER        2      // wifi_forward_type_t::WIFI_FORWARD_UDP_SERVER
@@ -76,6 +78,7 @@ int bwm_wifi_forward_down(void);
 int bwm_wifi_forward_status(uint8_t *state, uint32_t *ip_out);
 // true when the module forwards over its UDP server rather than TCP
 bool bwm_wifi_forward_is_udp(void);
+uint16_t bwm_wifi_forward_port(bool udp);
 
 // ESP OTA over the BWM UART link (no header/soldering): drives the ESP's own
 // OTA commands to reflash a *working* BWM to a new ESP image.
@@ -133,12 +136,18 @@ typedef struct {
     uint32_t flash_size;    // physical, bytes
 } PACKED bwm_chip_info_t;
 int bwm_esp_get_chip_info(bwm_chip_info_t *ci, uint32_t timeout_ms);
-// Debug: ESP uptime, reset reason and per-task free stack (hw status at debug level)
-void bwm_esp_print_runtime_stats(void);
+// Raw APP_CMD_GET_SYS_RUNTIME_STATS reply; *len in: buffer size, out: bytes
+int bwm_esp_get_runtime_stats(uint8_t *buf, uint16_t *len, uint32_t timeout_ms);
 // Per-host forwarding on/off (BWM_CMD_SET_FORWARD_TAGGED). PM3_EFAILED: ESP fw without it.
 int bwm_esp_set_forward_tagged(bool on, uint8_t *applied);
-// JEDEC manufacturer byte -> flash maker name, "?" if unknown
-const char *bwm_flash_vendor(uint8_t mfr);
+// Standalone sequences on the ESP (needs the local endpoint). PM3_EFAILED: refused.
+// slot < 0: sequence 1 uses the active dump slot.
+int bwm_esp_run_sequence(uint8_t id, int slot);
+int bwm_esp_get_sequence_status(bwm_seq_status_t *st);
+// One piece of the stored dump: [idx][count][BWM_DUMP_CHUNK bytes]
+int bwm_esp_dump_write(const uint8_t *req, uint16_t len);
+// action: BWM_DUMP_ACTION_*.
+int bwm_esp_dump_ctl(uint8_t action, uint8_t slot, bwm_dump_info_t *info);
 
 // BLE settings behind `pm5 bwm ble` (app_com_defs.h, BLE block @4000).
 #define BWM_CMD_GET_BLE_DEVICE_ADDR    4007   // resp: 6 bytes

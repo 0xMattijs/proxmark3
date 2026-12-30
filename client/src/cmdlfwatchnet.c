@@ -84,7 +84,7 @@ static void watchnet_print_result(uint8_t fmt_len, uint32_t fc, uint32_t cn, uin
                       parity_ok ? _GREEN_("ok") : _RED_("fail"),
                       sprint_hex_inrow(raw, 12));
     } else {
-        PrintAndLogEx(SUCCESS, "WatchNET - len: " _GREEN_("%u") " (unsupported format), Raw: %s",
+        PrintAndLogEx(SUCCESS, "WatchNET - len: " _GREEN_("%u") " ( unsupported format ), Raw: %s",
                       fmt_len, sprint_hex_inrow(raw, 12));
     }
 }
@@ -283,8 +283,8 @@ static int CmdWatchnetClone(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0(NULL, "fc", "<dec>", "facility code (0..2097151)"),
-        arg_u64_0(NULL, "cn", "<dec>", "card number (32-bit)"),
+        arg_u64_0(NULL, "fc", "<dec>", "facility code ( 0..2097151 )"),
+        arg_u64_0(NULL, "cn", "<dec>", "card number ( 32-bit )"),
         arg_str0("r", "raw", "<hex>", "raw hex data. 12 bytes"),
         arg_lit0(NULL, "q5", "optional - specify writing to Q5/T5555 tag"),
         arg_lit0(NULL, "em", "optional - specify writing to EM4305/4469 tag"),
@@ -325,7 +325,7 @@ static int CmdWatchnetClone(const char *Cmd) {
     uint32_t blocks[4] = {0};
     if (raw_len != 0) {
         if (raw_len != 12) {
-            PrintAndLogEx(ERR, "Data must be 12 bytes (24 HEX characters), got %d", raw_len);
+            PrintAndLogEx(ERR, "Data must be 12 bytes ( 24 HEX characters ), got %d", raw_len);
             return PM3_EINVARG;
         }
         for (uint8_t i = 1; i < ARRAYLEN(blocks); i++) {
@@ -354,7 +354,7 @@ static int CmdWatchnetClone(const char *Cmd) {
     blocks[0] = T55X7_WATCHNET_CONFIG_BLOCK;
     char cardtype[16] = {"T55x7"};
     if (q5) {
-        blocks[0] = T5555_FIXED | T5555_MODULATION_FSK2 | T5555_INVERT_OUTPUT | T5555_SET_BITRATE(50) | 3 << T5555_MAXBLOCK_SHIFT;
+        blocks[0] = T5555_FIXED | T5555_MODULATION_FSK2a | T5555_SET_BITRATE(50) | 3 << T5555_MAXBLOCK_SHIFT;
         snprintf(cardtype, sizeof(cardtype), "Q5/T5555");
     }
     if (em) {
@@ -372,7 +372,7 @@ static int CmdWatchnetClone(const char *Cmd) {
     if (em) {
         res = em4x05_clone_tag(blocks, ARRAYLEN(blocks), 0, false);
     } else {
-        res = clone_t55xx_tag(blocks, ARRAYLEN(blocks));
+        res = clone_t55xx_tag(blocks, ARRAYLEN(blocks), q5);
     }
     PrintAndLogEx(SUCCESS, "Done!");
     PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`lf watchnet reader`") " to verify");
@@ -390,8 +390,8 @@ static int CmdWatchnetSim(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0(NULL, "fc", "<dec>", "facility code (0..2097151)"),
-        arg_u64_0(NULL, "cn", "<dec>", "card number (32-bit)"),
+        arg_u64_0(NULL, "fc", "<dec>", "facility code ( 0..2097151 )"),
+        arg_u64_0(NULL, "cn", "<dec>", "card number ( 32-bit )"),
         arg_str0("r", "raw", "<hex>", "raw hex data. 12 bytes"),
         arg_param_end
     };
@@ -423,7 +423,7 @@ static int CmdWatchnetSim(const char *Cmd) {
     uint8_t bs[96] = {0};
     if (raw_len != 0) {
         if (raw_len != 12) {
-            PrintAndLogEx(ERR, "Data must be 12 bytes (24 HEX characters), got %d", raw_len);
+            PrintAndLogEx(ERR, "Data must be 12 bytes ( 24 HEX characters ), got %d", raw_len);
             return PM3_EINVARG;
         }
         bytes_to_bytebits(raw, sizeof(raw), bs);

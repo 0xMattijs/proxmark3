@@ -75,142 +75,8 @@ uint8_t hitag1_CRC_check(uint8_t *d, uint32_t nbit) {
     return (CRC8Hitag1Bits(d, nbit) == 0);
 }
 
-
-/*
-static size_t nbytes(size_t nbits) {
-    return (nbits / 8) + ((nbits % 8) > 0);
-}
-*/
-
 static int CmdLFHitagList(const char *Cmd) {
     return CmdTraceListAlias(Cmd, "lf hitag", "ht2");
-    /*
-    uint8_t *got = calloc(PM3_CMD_DATA_SIZE, sizeof(uint8_t));
-    if (got == NULL) {
-        PrintAndLogEx(WARNING, "Failed to allocate memory");
-        return PM3_EMALLOC;
-    }
-
-    // Query for the actual size of the trace
-    PacketResponseNG resp;
-    if (!GetFromDevice(BIG_BUF, got, PM3_CMD_DATA_SIZE, 0, NULL, 0, &resp, 2500, false)) {
-        PrintAndLogEx(WARNING, "command execution time out");
-        free(got);
-        return PM3_ETIMEOUT;
-    }
-
-    uint16_t traceLen = resp.arg[2];
-    if (traceLen > PM3_CMD_DATA_SIZE) {
-        uint8_t *p = realloc(got, traceLen);
-        if (p == NULL) {
-            PrintAndLogEx(WARNING, "Failed to allocate memory");
-            free(got);
-            return PM3_EMALLOC;
-        }
-        got = p;
-        if (!GetFromDevice(BIG_BUF, got, traceLen, 0, NULL, 0, NULL, 2500, false)) {
-            PrintAndLogEx(WARNING, "command execution time out");
-            free(got);
-            return PM3_ETIMEOUT;
-        }
-    }
-
-    PrintAndLogEx(NORMAL, "recorded activity (TraceLen = %d bytes):");
-    PrintAndLogEx(NORMAL, " ETU     :nbits: who bytes");
-    PrintAndLogEx(NORMAL, "---------+-----+----+-----------");
-
-    int i = 0;
-    int prev = -1;
-    int len = strlen(Cmd);
-
-    char filename[FILE_PATH_SIZE]  = { 0x00 };
-    FILE *f = NULL;
-
-    if (len > FILE_PATH_SIZE) len = FILE_PATH_SIZE;
-
-    memcpy(filename, Cmd, len);
-
-    if (strlen(filename) > 0) {
-        f = fopen(filename, "wb");
-        if (!f) {
-            PrintAndLogEx(ERR, "Error: Could not open file [%s]", filename);
-            return PM3_EFILE;
-        }
-    }
-
-    for (;;) {
-
-        if (i >= traceLen) { break; }
-
-        bool isResponse;
-        int timestamp = *((uint32_t *)(got + i));
-        if (timestamp & 0x80000000) {
-            timestamp &= 0x7fffffff;
-            isResponse = 1;
-        } else {
-            isResponse = 0;
-        }
-
-        int parityBits = *((uint32_t *)(got + i + 4));
-        // 4 bytes of additional information...
-        // maximum of 32 additional parity bit information
-        //
-        // TODO:
-        // at each quarter bit period we can send power level (16 levels)
-        // or each half bit period in 256 levels.
-
-        int bits = got[i + 8];
-        int len = nbytes(got[i + 8]);
-
-        if (len > 100) {
-            break;
-        }
-        if (i + len > traceLen) { break;}
-
-        uint8_t *frame = (got + i + 9);
-
-        // Break and stick with current result if buffer was not completely full
-        if (frame[0] == 0x44 && frame[1] == 0x44 && frame[3] == 0x44) { break; }
-
-        char line[1000] = "";
-        int j;
-        for (j = 0; j < len; j++) {
-
-            int offset = j * 4;
-            //if((parityBits >> (len - j - 1)) & 0x01) {
-            if (isResponse && (oddparity8(frame[j]) != ((parityBits >> (len - j - 1)) & 0x01))) {
-                snprintf(line + offset, sizeof(line) - offset, "%02x!  ", frame[j]);
-            } else {
-                snprintf(line + offset, sizeof(line) - offset, "%02x   ", frame[j]);
-            }
-        }
-
-        PrintAndLogEx(NORMAL, " +%7d:  %3d: %s %s",
-                      (prev < 0 ? 0 : (timestamp - prev)),
-                      bits,
-                      (isResponse ? "TAG" : "   "),
-                      line);
-
-        if (f) {
-            fprintf(f, " +%7d:  %3d: %s %s\n",
-                    (prev < 0 ? 0 : (timestamp - prev)),
-                    bits,
-                    (isResponse ? "TAG" : "   "),
-                    line);
-        }
-
-        prev = timestamp;
-        i += (len + 9);
-    }
-
-    if (f) {
-        fclose(f);
-        PrintAndLogEx(NORMAL, "Recorded activity successfully written to file: %s", filename);
-    }
-
-    free(got);
-    return PM3_SUCCES;
-    */
 }
 
 // TECOM, pages 4-7.  Byte i is XOR'ed with a per card byte rotated left by i,
@@ -784,7 +650,7 @@ void annotateHitag2(char *exp, size_t size, const uint8_t *cmd, uint16_t cmdsize
 
                     uint64_t key = REV64(_ht2state.key);
                     key = BSWAP_48(key);
-                    snprintf(exp, size, "NrAr " _WHITE_("( ")  _GREEN_("%012" PRIx64)  " )", key);
+                    snprintf(exp, size, "NrAr ( " _GREEN_("%012" PRIx64)  " )", key);
 
                 } else {
                     snprintf(exp, size, "AUTH NrAr");
@@ -911,7 +777,7 @@ static int CmdLFHitagInfo(const char *Cmd) {
     CLIParserFree(ctx);
 
     if ((ukeylen != 0) && (ukeylen != HITAG_PASSWORD_SIZE) && (ukeylen != HITAG_CRYPTOKEY_SIZE)) {
-        PrintAndLogEx(ERR, "Key must be %u bytes (password) or %u bytes (crypto), got %i",
+        PrintAndLogEx(ERR, "Key must be %u bytes ( password ) or %u bytes ( crypto ), got %i",
                       HITAG_PASSWORD_SIZE, HITAG_CRYPTOKEY_SIZE, ukeylen);
         return PM3_EINVARG;
     }
@@ -919,6 +785,7 @@ static int CmdLFHitagInfo(const char *Cmd) {
     // read UID
     uint32_t uid = 0;
     if (ht2_get_uid(&uid, true) == false) {
+        PrintAndLogEx(WARNING, "No Hitag 2 tag found");
         return PM3_ESOFT;
     }
     // Read the configuration byte may need password or key.
@@ -1020,10 +887,10 @@ static int CmdLFHitagRd(const char *Cmd) {
     CLIParserInit(&ctx, "lf hitag read",
                   "Read Hitag memory. It support Hitag 2\n\n"
                   "  Password mode:\n"
-                  "    - default key 4D494B52 (MIKR)\n\n"
+                  "    - default key 4D494B52 ( MIKR )\n\n"
                   "  Crypto mode: \n"
                   "    - key format ISK high + ISK low\n"
-                  "    - default key 4F4E4D494B52 (ONMIKR)\n"
+                  "    - default key 4F4E4D494B52 ( ONMIKR )\n"
                   ,
                   "  lf hitag read --ht2 --pwd                   -> Hitag 2, pwd mode, def key\n"
                   "  lf hitag read --ht2 -k 4D494B52             -> Hitag 2, pwd mode\n"
@@ -1228,7 +1095,7 @@ static int CmdLFHitagSCheckChallenges(const char *Cmd) {
 static int CmdLFHitag2CheckChallenges(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "lf hitag ta",
-                  "Test recorded authentications (replay?)",
+                  "Test recorded authentications ( replay? )",
                   "lf hitag ta"
                  );
     void *argtable[] = {
@@ -1263,10 +1130,10 @@ static int CmdLFHitagWriter(const char *Cmd) {
     CLIParserInit(&ctx, "lf hitag wrbl",
                   "Write a page in Hitag memory. It support Hitag 2\n"
                   "  Password mode:\n"
-                  "    - default key 4D494B52 (MIKR)\n\n"
+                  "    - default key 4D494B52 ( MIKR )\n\n"
                   "  Crypto mode: \n"
                   "    - key format ISK high + ISK low\n"
-                  "    - default key 4F4E4D494B52 (ONMIKR)\n"
+                  "    - default key 4F4E4D494B52 ( ONMIKR )\n"
                   ,
                   "  lf hitag wrbl --ht2 -p 6 -d 01020304 --pwd                   -> Hitag 2, pwd mode, def key\n"
                   "  lf hitag wrbl --ht2 -p 6 -d 01020304 -k 4D494B52             -> Hitag 2, pwd mode\n"
@@ -1512,7 +1379,7 @@ static int CmdLFHitag2Restore(const char *Cmd) {
 
     if ((ukeylen != 0) && (ukeylen != HITAG_PASSWORD_SIZE) && (ukeylen != HITAG_CRYPTOKEY_SIZE)) {
 
-        PrintAndLogEx(ERR, "Key must be %u bytes (password) or %u bytes (crypto), got %i",
+        PrintAndLogEx(ERR, "Key must be %u bytes ( password ) or %u bytes ( crypto ), got %i",
                       HITAG_PASSWORD_SIZE,
                       HITAG_CRYPTOKEY_SIZE,
                       ukeylen
@@ -1641,8 +1508,8 @@ static int CmdLFHitag2Dump(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "lf hitag dump",
                   "Read all Hitag 2 card memory and save to file\n"
-                  "Crypto mode key format: ISK high + ISK low,  4F4E4D494B52 (ONMIKR)\n"
-                  "Password mode, default key 4D494B52 (MIKR)\n",
+                  "Crypto mode key format: ISK high + ISK low,  4F4E4D494B52 ( ONMIKR )\n"
+                  "Password mode, default key 4D494B52 ( MIKR )\n",
                   "lf hitag dump --pwd                -> use def pwd\n"
                   "lf hitag dump -k 4D494B52          -> pwd mode\n"
                   "lf hitag dump --crypto             -> use def crypto\n"
@@ -1708,7 +1575,7 @@ static int CmdLFHitag2Dump(const char *Cmd) {
             keylen != HITAG_PASSWORD_SIZE &&
             keylen != HITAG_CRYPTOKEY_SIZE &&
             keylen != HITAG_NRAR_SIZE) {
-        PrintAndLogEx(WARNING, "Wrong KEY len expected (0,4,6,8) got %d", keylen);
+        PrintAndLogEx(WARNING, "Wrong KEY len expected ( 0,4,6,8 ) got %d", keylen);
         return PM3_EINVARG;
     }
 
@@ -1781,7 +1648,7 @@ static int CmdLFHitag2Dump(const char *Cmd) {
 
         memcpy(packet.NrAr, nrar, sizeof(packet.NrAr));
 
-        PrintAndLogEx(INFO, _YELLOW_("Hitag 2") " - Challenge mode (NrAr)");
+        PrintAndLogEx(INFO, _YELLOW_("Hitag 2") " - Challenge mode ( NrAr )");
 
         uint64_t t1 = msclock();
 
@@ -1909,7 +1776,7 @@ static int CmdLFHitagView(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "lf hitag view",
-                  "Print a HITAG dump file (bin/eml/json)",
+                  "Print a HITAG dump file ( bin/eml/json )",
                   "lf hitag view -f lf-hitag-01020304-dump.bin"
                  );
     void *argtable[] = {
@@ -2087,7 +1954,7 @@ static int CmdLFHitagEview(const char *Cmd) {
         arg_param_begin,
         arg_lit0("v", "verbose", "Verbose output"),
         arg_lit0("1", "ht1", "Card type Hitag 1"),
-        arg_lit0("2", "ht2", "Card type Hitag 2 (default)"),
+        arg_lit0("2", "ht2", "Card type Hitag 2 ( default )"),
         arg_lit0("s", "hts", "Card type Hitag S"),
         arg_lit0("m", "htm", "Card type Hitag µ"),
         arg_param_end
@@ -2157,14 +2024,14 @@ static int CmdLFHitagSim(const char *Cmd) {
         arg_param_begin,
         arg_lit0("1", "ht1", "simulate Hitag 1"),
         arg_lit0("2", "ht2", "simulate Hitag 2"),
-        arg_int0("t", "threshold", "<dec>", "edge detect threshold, 0 = auto (def: 0)"),
+        arg_int0("t", "threshold", "<dec>", "edge detect threshold, 0 = auto ( def: 0 )"),
         arg_int0(NULL, "twait", "<dec>", "tag response delay in T0, 0 = default 227"),
         arg_lit0(NULL, "invert", "invert load modulation polarity"),
         arg_lit0(NULL, "noalt", "answer every START_AUTH, not every second"),
         arg_lit0(NULL, "hold", "diagnostic: hold coil load on"),
-        arg_int0(NULL, "diag", "<dec>", "diagnostic flag bits, ORed into flags (32 = slope, now default)"),
-        arg_int0(NULL, "sof", "<dec>", "SOF bits in the tag answer (def: 6)"),
-        arg_int0(NULL, "duty", "<dec>", "carrier periods loaded per half bit, 1..16 (def: 16)"),
+        arg_int0(NULL, "diag", "<dec>", "diagnostic flag bits, ORed into flags ( 32 = slope, now default )"),
+        arg_int0(NULL, "sof", "<dec>", "SOF bits in the tag answer ( def: 6 )"),
+        arg_int0(NULL, "duty", "<dec>", "carrier periods loaded per half bit, 1..16 ( def: 16 )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -2223,7 +2090,8 @@ static int CmdLFHitagSim(const char *Cmd) {
         // nothing at all while still looking like they had been applied - two
         // no-alternation measurements were taken that way before it was noticed.
         // The named options set the same bits, so they simply agree.
-        .flags = (uint8_t)((invert ? 1 : 0) | (noalt ? 2 : 0) | (hold ? 4 : 0) | (diag & 0xFF)),
+        .flags = (uint8_t)((invert ? HITAG_SIM_INVERT : 0) | (noalt ? HITAG_SIM_NOALT : 0) |
+                           (hold ? HITAG_SIM_DIAG_HOLD : 0) | (diag & 0xFF)),
         .threshold = (uint16_t)threshold,
         .twait = (uint16_t)twait,
         .sof = (uint8_t)sof,
@@ -2816,7 +2684,7 @@ static uint64_t hitag2_verify_crypto_test(void) {
         uint8_t x = (uint8_t) ht2_hitag2_nstep(&state, 8);
         uint8_t y = expected[i];
 
-        PrintAndLogEx(DEBUG, "%02X (%02X)", x, y);
+        PrintAndLogEx(DEBUG, "%02X ( %02X )", x, y);
         if (x != y) {
             return 0;
         }
@@ -2844,7 +2712,7 @@ static uint64_t hitag2_verify_crypto_test_round(void) {
         uint8_t x = (uint8_t) ht2_hitag2_byte(&cs);
         uint8_t y = expected[i];
 
-        PrintAndLogEx(DEBUG, "%02X (%02X)", x, y);
+        PrintAndLogEx(DEBUG, "%02X ( %02X )", x, y);
         if (x != y) {
             return 0;
         }
@@ -2900,8 +2768,8 @@ static command_t CommandTable[] = {
     {"list",        CmdLFHitagList,             AlwaysAvailable, "List Hitag trace history"},
     {"hts",         CmdLFHitagS,                AlwaysAvailable, "{ Hitag S/8211 operations }"},
     {"htu",         CmdLFHitagU,                AlwaysAvailable, "{ Hitag µ/8265 operations }"},
-    {"aes",         CmdLFHitagAes,              AlwaysAvailable, "{ HITAG AES (ID51) operations }"},
-    {"ht3",         CmdLFHitag3,                AlwaysAvailable, "{ HITAG3 (ID52) operations }"},
+    {"aes",         CmdLFHitagAes,              AlwaysAvailable, "{ HITAG AES ( ID51 ) operations }"},
+    {"ht3",         CmdLFHitag3,                AlwaysAvailable, "{ HITAG3 ( ID52 ) operations }"},
     {"pro",         CmdLFHitagPro,              AlwaysAvailable, "{ Hitag PRO operations }"},
     {"-----------", CmdHelp,                    IfPm3Hitag,      "------------------------ " _CYAN_("General") " ------------------------"},
     {"info",        CmdLFHitagInfo,             IfPm3Hitag,      "Tag information"},
@@ -2913,7 +2781,7 @@ static command_t CommandTable[] = {
     {"read",        CmdLFHitagRd,               IfPm3Hitag,      "Read Hitag memory"},
     {"sniff",       CmdLFHitagSniff,            IfPm3Hitag,      "Eavesdrop Hitag communication"},
     {"view",        CmdLFHitagView,             AlwaysAvailable, "Display content from tag dump file"},
-    {"wrbl",        CmdLFHitagWriter,           IfPm3Hitag,      "Write a block (page) in Hitag memory"},
+    {"wrbl",        CmdLFHitagWriter,           IfPm3Hitag,      "Write a block ( page ) in Hitag memory"},
     {"restore",     CmdLFHitag2Restore,         IfPm3Hitag,      "Restore a dump file to a Hitag 2 tag"},
     {"-----------", CmdHelp,                    IfPm3Hitag,      "----------------------- " _CYAN_("Simulation") " -----------------------"},
     {"eload",       CmdLFHitagEload,            IfPm3Hitag,      "Upload file into emulator memory"},

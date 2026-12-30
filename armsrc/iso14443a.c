@@ -189,8 +189,25 @@ Default HF 14a config is set to:
     forcerats = 0 (auto)
     magsafe = 0 (disabled)
     polling_loop_annotation = {{0}, 0, 0, 0} (disabled)
+    target_uidlen = 0 (select any card)
 */
-static hf14a_config_t hf14aconfig = { 0, 0, 0, 0, 0, 0, {{0}, 0, 0, 0} };
+static hf14a_config_t hf14aconfig = { 0, 0, 0, 0, 0, 0, {{0}, 0, 0, 0}, 0, {0} };
+
+// uidlen 0 = not locked
+static iso14a_enum_card_t uid_lock = {0};
+
+void iso14a_set_uid_lock(const iso14a_enum_card_t *card) {
+    if (card == NULL) {
+        memset(&uid_lock, 0, sizeof(uid_lock));
+    } else {
+        memcpy(&uid_lock, card, sizeof(uid_lock));
+    }
+}
+
+// NULL if not locked
+const iso14a_enum_card_t *iso14a_get_uid_lock(void) {
+    return (uid_lock.uidlen) ? &uid_lock : NULL;
+}
 
 static iso14a_polling_parameters_t hf14a_polling_parameters = {
     .frames = { {{ ISO14443A_CMD_WUPA }, 1, 7, 0 }},
@@ -249,6 +266,12 @@ void printHf14aConfig(void) {
                  ""
                 );
     }
+
+    if (hf14aconfig.target_uidlen <= 0) {
+        Dbprintf("  [u] Target UID................. %s", _GREEN_("any"));
+    } else {
+        Dbprintf("  [u] Target UID................. " _YELLOW_("%*D"), hf14aconfig.target_uidlen, hf14aconfig.target_uid, "");
+    }
 }
 
 /**
@@ -286,6 +309,11 @@ void setHf14aConfig(const hf14a_config_t *hc) {
 
     if (hc->polling_loop_annotation.frame_length >= 0) {
         memcpy(&hf14aconfig.polling_loop_annotation, &hc->polling_loop_annotation, sizeof(iso14a_polling_frame_t));
+    }
+
+    if ((hc->target_uidlen == 0) || (hc->target_uidlen == 4) || (hc->target_uidlen == 7) || (hc->target_uidlen == 10)) {
+        hf14aconfig.target_uidlen = hc->target_uidlen;
+        memcpy(hf14aconfig.target_uid, hc->target_uid, sizeof(hf14aconfig.target_uid));
     }
 
     // iceman:  Somehow I think we should memcpy WUPA_CMD and all other hf14a_polling_parameters.frames[xxx] assignments
@@ -435,6 +463,12 @@ RAMFUNC bool MillerDecoding(uint8_t bit, uint32_t non_real_time) {
     Uart.fourBits = (Uart.fourBits << 8) | bit;
 
     if (Uart.state == STATE_14A_UNSYNCD) {                                           // not yet synced
+
+        // every start pattern below needs bits 16-19 set and a clear bit in 7-14
+        if (((Uart.fourBits & 0x000F0000) != 0x000F0000) || ((Uart.fourBits & 0x00007F80) == 0x00007F80)) {
+            return false;
+        }
+
         Uart.syncBit = 9999;                                                 // not set
 
         // 00x11111 2|3 ticks pause followed by 6|5 ticks unmodulated         Sequence Z (a "0" or "start of communication")
@@ -654,7 +688,7 @@ static RAMFUNC int ManchesterDecodingEx(uint8_t bit, uint16_t offset, uint32_t n
             } else {
                 Demod.highCnt = 0;
             }
-        } else {
+        } else if (Demod.twoBits != 0x0000) {  // all zero matches no start pattern
             Demod.syncBit = 0xFFFF;            // not set
             if ((Demod.twoBits & 0x7700) == 0x7000) Demod.syncBit = 7;
             else if ((Demod.twoBits & 0x3B80) == 0x3800) Demod.syncBit = 6;
@@ -765,7 +799,7 @@ RAMFUNC int ManchesterDecoding_Thinfilm(uint8_t bit, uint32_t non_real_time) {
                 Demod.highCnt = 0;
             }
 
-        } else {
+        } else if (Demod.twoBits != 0x0000) {  // all zero matches no start pattern
             Demod.syncBit = 0xFFFF;            // not set
             if ((Demod.twoBits & 0x7700) == 0x7000) Demod.syncBit = 7;
             else if ((Demod.twoBits & 0x3B80) == 0x3800) Demod.syncBit = 6;
@@ -903,7 +937,7 @@ int RAMFUNC SniffIso14443a(uint8_t param) {
     // a good trigger condition to get started is probably when we see a
     // response from the tag.
     // triggered == false -- to wait first for card
-    bool triggered = !(param & 0x03);
+    bool triggered = !(param & SNIFF_14A_TRIG_MASK);
 
     uint32_t rx_samples = 0;
     uint32_t overrun_skips = 0;
@@ -911,14 +945,19 @@ int RAMFUNC SniffIso14443a(uint8_t param) {
     uint16_t checker = 12000;
 
     // loop and listen
-    while (BUTTON_PRESS() == false) {
-        WDT_HIT();
-        LED_A_ON();
+    LED_A_ON();
+    for (;;) {
 
         if (checker == 0) {
+            // button and watchdog only here, the loop has ~226 cycles per sample byte on PM3
+            WDT_HIT();
+            if (BUTTON_PRESS()) {
+                break;
+            }
+
             // USB only while neither side is mid-frame
             if ((Uart.state == STATE_14A_UNSYNCD) && (Demod.state == DEMOD_14A_UNSYNCD)) {
-                if ((usb_read_ng_has_buffered_data() || data_available_fast()) && data_available()) {
+                if (data_available()) {
                     break;
                 }
                 checker = 12000;
@@ -975,8 +1014,6 @@ int RAMFUNC SniffIso14443a(uint8_t param) {
             FPGA_SSC_DMA_RX_Refresh_Secondary(dma->buf, DMA_BUFFER_SIZE);
         }
 
-        LED_A_OFF();
-
         // Need two samples to feed Miller and Manchester-Decoder
         if (rx_samples & 0x01) {
 
@@ -990,7 +1027,7 @@ int RAMFUNC SniffIso14443a(uint8_t param) {
                     LED_C_ON();
 
                     // check - if there is a short 7bit request from reader
-                    if ((!triggered) && (param & 0x02) && (Uart.len == 1) && (Uart.bitCount == 7)) {
+                    if ((!triggered) && (param & SNIFF_14A_TRIG_READER) && (Uart.len == 1) && (Uart.bitCount == 7)) {
                         triggered = true;
                     }
 
@@ -1005,7 +1042,7 @@ int RAMFUNC SniffIso14443a(uint8_t param) {
                         }
                     }
                     // HID Config Card jam: respond to A0 D4 00 00 00 in-band
-                    if ((param & 0x04) && Uart.len >= 8) {
+                    if ((param & SNIFF_14A_HID_JAM) && Uart.len >= 8) {
                         if (hid_config_card_jam(receivedCmd, Uart.len, (uint8_t *)dma->buf))
                             data = dma->buf;
                     }
@@ -1036,7 +1073,7 @@ int RAMFUNC SniffIso14443a(uint8_t param) {
                                   Demod.parity,
                                   false)) break;
 
-                    if ((!triggered) && (param & 0x01)) {
+                    if ((!triggered) && (param & SNIFF_14A_TRIG_CARD)) {
                         triggered = true;
                     }
 
@@ -1085,7 +1122,7 @@ static void CodeIso14443aAsTagPar(const uint8_t *cmd, uint16_t len, const uint8_
     // 1 correction byte + 1 start + 1 stop = 3 + 9*len total.
     // Reject frames that would overflow the tosend buffer.
     if (3 + (9 * (int)len) > TOSEND_BUFFER_SIZE) {
-        Dbprintf("CodeIso14443aAsTagPar: frame too large (%u bytes, max %u)",
+        Dbprintf("CodeIso14443aAsTagPar: frame too large ( %u bytes, max %u )",
                  len, (TOSEND_BUFFER_SIZE - 3) / 9);
         return;
     }
@@ -1266,7 +1303,7 @@ bool prepare_tag_modulation(tag_response_info_t *response_info, size_t max_buffe
 
     // Check that encoding produced valid output
     if (ts->max <= 0) {
-        Dbprintf("ToSend buffer empty after modulation (frame rejected or too large)");
+        Dbprintf("ToSend buffer empty after modulation ( frame rejected or too large )");
         return false;
     }
 
@@ -1520,6 +1557,9 @@ bool SimulateIso14443aInit(uint8_t tagType, uint16_t flags, uint8_t *data,
             rATQA[0] = 0x42;
             rATQA[1] = 0x00;
             sak = 0x20;
+            // DS12365 Rev 2, Table 57: no historical bytes
+            memcpy(rATS, "\x05\x75\x80\x60\x02\x00\x00", 7);
+            rATS_len = 7; // including CRC
             break;
         }
         case 11: { // ISO/IEC 14443-4 - javacard (JCOP) / EMV
@@ -1532,7 +1572,9 @@ bool SimulateIso14443aInit(uint8_t tagType, uint16_t flags, uint8_t *data,
         }
         case 12: { // HID Seos 4K card
             rATQA[0] = 0x01;
-            rATS[1] = 0x78; // FSC=256 required
+            // ATS of an HID Seos card, FSC=256 required
+            memcpy(rATS, "\x05\x78\x77\x80\x02\x00\x00", 7);
+            rATS_len = 7; // including CRC
             sak = 0x20;
             break;
         }
@@ -1597,10 +1639,13 @@ bool SimulateIso14443aInit(uint8_t tagType, uint16_t flags, uint8_t *data,
         case 15: { // MIFARE Plus
             rATQA[0] = 0x44;
             sak = 0x20;
+            // ATS of a MIFARE Plus X, historical bytes in AN10833
+            memcpy(rATS, "\x0C\x75\x77\x80\x02\xC1\x05\x2F\x2F\x01\xBC\xD6\x00\x00", 14);
+            rATS_len = 14; // including CRC
             break;
         }
         default: {
-            if (g_dbglevel >= DBG_ERROR) Dbprintf("Error: unknown tagtype (%d)", tagType);
+            if (g_dbglevel >= DBG_ERROR) Dbprintf("Error: unknown tagtype ( %d )", tagType);
             return false;
         }
     }
@@ -1624,7 +1669,7 @@ bool SimulateIso14443aInit(uint8_t tagType, uint16_t flags, uint8_t *data,
         rATS_len = ats_len + 2;
         // ATS length (without CRC) is supposed to match its first byte TL
         if (ats_len != ats[0]) {
-            if (g_dbglevel >= DBG_INFO) Dbprintf("[-] WARNING: actual ATS length (%zu) differs from its TL value (%u).", ats_len, ats[0]);
+            if (g_dbglevel >= DBG_INFO) Dbprintf("[-] WARNING: actual ATS length ( %zu ) differs from its TL value ( %u ).", ats_len, ats[0]);
         }
     }
 
@@ -1867,18 +1912,52 @@ void iso14a_sim_dep_init(iso14a_sim_dep_t *dep) {
     dep->last_ok = false;
     dep->pps_ok = true;
     dep->iblock = false;
+    dep->chain_len = 0;
 }
 
 // An I-block came: the PICC takes its block number (rule D)
 void iso14a_sim_dep_iblock(iso14a_sim_dep_t *dep, uint8_t pcb) {
     dep->blocknum = pcb & 0x01;
     dep->iblock = true;
+    dep->chain_len = 0;
+}
+
+// FSD, the longest frame the reader takes, from the parameter of its RATS
+// (ISO/IEC 14443-4 Table 1)
+uint16_t iso14a_sim_fsd(uint8_t param) {
+    static const uint16_t fsdtbl[] = { 16, 24, 32, 40, 48, 64, 96, 128, 256 };
+    uint8_t fsdi = param >> 4;
+
+    if (fsdi < ARRAYLEN(fsdtbl)) {
+        return fsdtbl[fsdi];
+    }
+
+    return 256;
+}
+
+// An answer longer than the reader's frame is sent as a chain of I-blocks
+// (ISO/IEC 14443-4 7.5.2). *answer, without its CRC, keeps the first block, the
+// rest is moved behind the room for the CRC until the reader's R(ACK)
+void iso14a_sim_dep_chain(iso14a_sim_dep_t *dep, tag_response_info_t *answer) {
+    uint16_t max = dep->fsd - 2;
+
+    if (answer->response_n <= max) {
+        return;
+    }
+
+    dep->chain_pos = max + 2;
+    dep->chain_len = answer->response_n - max;
+    memmove(answer->response + dep->chain_pos, answer->response + max, dep->chain_len);
+    answer->response[0] |= 0x10;
+    answer->response_n = max;
 }
 
 // ISO/IEC 14443-4 R-block: rule 11 sends the last block again, still in *answer
-// when dep->last_ok, rule 12 an R(ACK) built in *answer. NULL for no answer
+// when dep->last_ok, rule 12 an R(ACK) and rule 13 the next block of a chain,
+// both built in *answer. NULL for no answer
 tag_response_info_t *iso14a_sim_rblock(iso14a_sim_dep_t *dep, const uint8_t *cmd, tag_response_info_t *answer, size_t mod_size) {
     uint8_t pcb = cmd[0];
+    uint8_t block = 0xA2;       // R(ACK)
     bool nak = (pcb & 0x10) == 0x10;
     if ((pcb & 0x01) == dep->blocknum) {
         // an R(NAK) with this number before any block gets an R(ACK) too (note to rule 6)
@@ -1886,38 +1965,113 @@ tag_response_info_t *iso14a_sim_rblock(iso14a_sim_dep_t *dep, const uint8_t *cmd
             return dep->last_ok ? answer : NULL;
         }
     } else if (nak == false) {
-        // an R(ACK) with the other number goes on with a chain, and there is none
-        return NULL;
+        // an R(ACK) with the other number goes on with a chain (rules E and 13)
+        if (dep->chain_len == 0) {
+            return NULL;
+        }
+
+        dep->blocknum ^= 1;
+        block = 0x02;           // I-block
     }
 
     uint16_t n = 0;
-    answer->response[n++] = 0xA2 | (pcb & 0x08) | dep->blocknum;
+    answer->response[n++] = block | (pcb & 0x08) | dep->blocknum;
     if (pcb & 0x08) {
         answer->response[n++] = cmd[1];
     }
+
+    if (block == 0x02) {
+        uint16_t inf = MIN(dep->chain_len, dep->fsd - 2 - n);
+        memmove(answer->response + n, answer->response + dep->chain_pos, inf);
+        n += inf;
+        dep->chain_pos += inf;
+        dep->chain_len -= inf;
+
+        // the chaining bit while more follows
+        if (dep->chain_len > 0) {
+            answer->response[0] |= 0x10;
+        }
+    }
+
     AddCrc14A(answer->response, n);
     answer->response_n = n + 2;
     dep->last_ok = prepare_tag_modulation(answer, mod_size);
     return dep->last_ok ? answer : NULL;
 }
 
+// The status word of the ST25TA for a command it has no other answer to: 90 00 for
+// those of DS12365 Rev 2, Table 13, for any other the error of Table 23
+static uint16_t st25ta_sim_status(uint8_t cla, uint8_t ins) {
+    switch ((cla << 8) | ins) {
+        case 0x00A4:
+        case 0x00B0:
+        case 0x00D6:
+        case 0x0020:
+        case 0x0024:
+        case 0x0026:
+        case 0x0028:
+        case 0xA228:
+        case 0xA2B0:
+        case 0xA2D6:
+            return ISO7816_OK;
+        default:
+            break;
+    }
+
+    if (cla == 0x00 || cla == 0xA2) {
+        return ISO7816_INS_NOT_SUPPORTED;
+    }
+
+    return ISO7816_CLA_NOT_SUPPORTED;
+}
+
 // The answer of the ISO/IEC 14443-4 types to an APDU, in out, and its length.
-// They hold no application, type 10 only its NDEF Tag Application: a SELECT by
-// DF name (ISO/IEC 7816-4, CLA 00 INS A4 P1 04) of any other gets the file not
-// found of a real card. Any other APDU keeps 90 00
+// A SELECT by DF name (ISO/IEC 7816-4, CLA 00 INS A4 P1 04) gets file not found,
+// except for the application of types 10 (NDEF) and 12 (Seos). Any other APDU
+// gets 90 00, except on types 10 and 12. Type 15 has its own status byte
 static uint8_t iso14a_sim_generic_answer(uint8_t tagType, const uint8_t *apdu, int len, uint8_t *out) {
+    // a MIFARE Plus answers with one status byte, OK to the two commands of its
+    // personalization
+    if (tagType == 15) {
+        bool is_perso = (len > 0) && (apdu[0] == MFP_WRITEPERSO || apdu[0] == MFP_COMMITPERSO);
+        out[0] = MFP_STATUS_NOT_AVAILABLE;
+
+        if (is_perso) {
+            out[0] = MFP_STATUS_OK;
+        }
+
+        return 1;
+    }
+
     uint16_t sw = ISO7816_OK;
+    uint8_t n = 0;
+
     if (len >= 5 && apdu[0] == 0x00 && apdu[1] == ISO7816_SELECT_FILE && apdu[2] == 0x04) {
         // ST25TA02KB (DS12365 Rev 2, 6.7.1): the NFC Forum Type 4 Tag AID, of
         // version 2.0 or 1.0, the tag aligns to the reader's (Table 4 note 1)
         static const uint8_t ndef_aid[] = {0xD2, 0x76, 0x00, 0x00, 0x85, 0x01};
-        if (tagType != 10 || len < 12 || apdu[4] != 7 || memcmp(apdu + 5, ndef_aid, sizeof(ndef_aid)) != 0 || apdu[11] > 0x01) {
+        bool is_ndef = (tagType == 10) && (len >= 12) && (apdu[4] == 7) && (memcmp(apdu + 5, ndef_aid, sizeof(ndef_aid)) == 0) && (apdu[11] <= 0x01);
+
+        // FCI of the Seos application, 6F [ 84 AID ], as in hf seos sim
+        static const uint8_t seos_fci[] = {0x6F, 0x0C, 0x84, 0x0A, 0xA0, 0x00, 0x00, 0x04, 0x40, 0x00, 0x01, 0x01, 0x00, 0x01};
+        bool is_seos = (tagType == 12) && (len >= 15) && (apdu[4] == 10) && (memcmp(apdu + 5, seos_fci + 4, 10) == 0);
+
+        if (is_seos) {
+            memcpy(out, seos_fci, sizeof(seos_fci));
+            n = sizeof(seos_fci);
+        } else if (is_ndef == false) {
             sw = ISO7816_FILE_NOT_FOUND;
         }
+    } else if (tagType == 10 && len >= 4) {
+        sw = st25ta_sim_status(apdu[0], apdu[1]);
+    } else if (tagType == 12) {
+        // as hf seos sim answers anything it does not know
+        sw = ISO7816_FILE_NOT_FOUND;
     }
-    out[0] = sw >> 8;
-    out[1] = sw & 0xFF;
-    return 2;
+
+    out[n++] = sw >> 8;
+    out[n++] = sw & 0xFF;
+    return n;
 }
 
 // ST25TA512B (DS12365 Rev 2, 3.1.2)
@@ -2037,16 +2191,49 @@ static uint8_t st25ta_sim_block(st25ta_sim_t *st, const uint8_t *cmd, uint8_t bl
 // no reader frame this long after an S(WTX): the reader is gone
 #define ISO14A_SIM_WTX_READER_MS 1000
 
-// the client's answer to a forwarded APDU, asking the reader for more time with
-// S(WTX) while it waits. <buf> and <par> receive reader frames. Any other client
-// packet, or a reader frame other than the S(WTX) answer or an R-block, ends the simulation
-static int iso14a_sim_client_answer(PacketCommandNG *rx, uint8_t *buf, uint8_t *par, bool with_cid, uint8_t cid) {
+// largest APDU answer, sent in chained blocks when it exceeds the reader's frame
+#define ISO14A_SIM_ANSWER_MAX 2048
+
+// a packet of the client's answer, added to <ans>. <answered> is set with the last one
+static int iso14a_sim_client_part(uint8_t *ans, uint16_t *ans_len, bool *answered) {
+
+    PacketCommandNG rx;
+    int res = receive_ng(&rx);
+
+    if (res != PM3_SUCCESS) {
+        return PM3_EOPABORTED;
+    }
+
+    // CMD_HF_ISO14443A_SIM_APDU carries the last part
+    bool last = (rx.cmd == CMD_HF_ISO14443A_SIM_APDU);
+
+    if (last == false && rx.cmd != CMD_HF_ISO14443A_SIM_APDU_PART) {
+        return PM3_EOPABORTED;
+    }
+
+    if (*ans_len + rx.length > ISO14A_SIM_ANSWER_MAX) {
+        return PM3_EOVFLOW;
+    }
+
+    memcpy(ans + *ans_len, rx.data.asBytes, rx.length);
+    *ans_len += rx.length;
+    *answered = last;
+    return PM3_SUCCESS;
+}
+
+// the client's answer to a forwarded APDU, in one or more packets, into <ans>, asking
+// the reader for more time with S(WTX) while it waits. <buf> and <par> receive reader
+// frames. Any other client packet, or a reader frame other than the S(WTX) answer or an
+// R-block, ends the simulation
+static int iso14a_sim_client_answer(uint8_t *ans, uint16_t *ans_len, uint8_t *buf, uint8_t *par, bool with_cid, uint8_t cid) {
 
     uint8_t wtx[5] = { (uint8_t)(0xF2 | (with_cid ? 0x08 : 0x00)), cid, 0x00, 0x00, 0x00 };
     uint8_t n = with_cid ? 2 : 1;
     wtx[n++] = ISO14A_SIM_WTXM;
     AddCrc14A(wtx, n);
     n += 2;
+
+    bool answered = false;
 
     for (;;) {
 
@@ -2062,14 +2249,14 @@ static int iso14a_sim_client_answer(PacketCommandNG *rx, uint8_t *buf, uint8_t *
                 continue;
             }
 
-            if (receive_ng(rx) != PM3_SUCCESS || rx->cmd != CMD_HF_ISO14443A_SIM_APDU) {
-                return PM3_EOPABORTED;
+            int res = iso14a_sim_client_part(ans, ans_len, &answered);
+
+            if (res != PM3_SUCCESS || answered) {
+                return res;
             }
-            return PM3_SUCCESS;
         }
 
         // S(WTX), sent again on an R-block, until the reader answers it
-        bool answered = false;
         bool send = true;
         uint32_t t_wtx = 0;
         for (;;) {
@@ -2090,10 +2277,12 @@ static int iso14a_sim_client_answer(PacketCommandNG *rx, uint8_t *buf, uint8_t *
 
             // the client's answer, held until the reader answers the S(WTX)
             if (res == 1 && answered == false && data_available()) {
-                if (receive_ng(rx) != PM3_SUCCESS || rx->cmd != CMD_HF_ISO14443A_SIM_APDU) {
-                    return PM3_EOPABORTED;
+                res = iso14a_sim_client_part(ans, ans_len, &answered);
+
+                if (res != PM3_SUCCESS) {
+                    return res;
                 }
-                answered = true;
+
                 continue;
             }
 
@@ -2197,11 +2386,11 @@ void SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, u
 #define DYNAMIC_RESPONSE_BUFFER_SIZE 64
 
     uint16_t dynamic_response_buffer_size = DYNAMIC_RESPONSE_BUFFER_SIZE;
-    if (tagType == 10) {
+    if (apdu) {
+        // the client's answer, a PCB, a CID and a CRC
+        dynamic_response_buffer_size = ISO14A_SIM_ANSWER_MAX + 4;
+    } else if (tagType == 10) {
         dynamic_response_buffer_size = ST25TA_EML_NDEF_MAX + 4;
-    } else if (apdu) {
-        // an APDU answer fills a frame of up to FSC 256
-        dynamic_response_buffer_size = MAX_FRAME_SIZE;
     }
 
     // prepare_tag_modulation() memcpy's the encoded answer out of the ToSend
@@ -2215,7 +2404,8 @@ void SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, u
     // simulation. The 512 the other tag types got was 68 bytes short of what a
     // full 64 byte dynamic response needs, so those were refused at modulation
     // time with an out-of-bound message
-    uint16_t dynamic_modulation_buffer_size = MIN((9 * dynamic_response_buffer_size) + 4, TOSEND_BUFFER_SIZE);
+    // a frame is at most MAX_FRAME_SIZE, a longer answer goes in chained blocks
+    uint16_t dynamic_modulation_buffer_size = MIN((9 * MIN(dynamic_response_buffer_size, MAX_FRAME_SIZE)) + 4, TOSEND_BUFFER_SIZE);
 
     uint8_t *dynamic_response_buffer = BigBuf_calloc(dynamic_response_buffer_size);
     if (dynamic_response_buffer == NULL) {
@@ -2667,10 +2857,9 @@ void SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, u
                 EmSend4bit(CARD_NACK_NA);
                 p_response = NULL;
             } else {
-                static const uint16_t fsdtbl[] = { 16, 24, 32, 40, 48, 64, 96, 128, 256 };
-                uint8_t fsdi = receivedCmd[1] >> 4;
-                fsd = (fsdi < ARRAYLEN(fsdtbl)) ? fsdtbl[fsdi] : 256;
+                fsd = iso14a_sim_fsd(receivedCmd[1]);
                 iso14a_sim_dep_init(&dep);
+                dep.fsd = fsd;
                 iso4 = true;
                 memset(&st25ta, 0, sizeof(st25ta));
                 p_response = &responses[RESP_INDEX_ATS];
@@ -2928,13 +3117,14 @@ void SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, u
             p_response = NULL;
 
         } else if (apdu && iso4 && (receivedCmd[0] & 0xE2) == 0x02) {
-            // I-block: the APDU goes to the client, its answer back
+            // I-block: the APDU goes to the client, its answer back, in chained blocks
+            // when it exceeds the reader's frame
             bool with_cid = (receivedCmd[0] & 0x08) == 0x08;
             uint8_t cid = with_cid ? receivedCmd[1] : 0;
             uint8_t cidlen = with_cid ? 1 : 0;
             uint8_t hdr = 1 + cidlen + ((receivedCmd[0] & 0x04) ? 1 : 0);
 
-            // no chaining: a chained block gets no answer
+            // no chaining from the reader: a chained block gets no answer
             if ((receivedCmd[0] & 0x10) || len < hdr + 2 || CheckCrc14A(receivedCmd, len) == false) {
                 iso14a_sim_trace_rx(receivedCmd);
                 goto jump;
@@ -2944,25 +3134,24 @@ void SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, u
             iso14a_sim_dep_iblock(&dep, receivedCmd[0]);
             reply_ng(CMD_HF_ISO14443A_SIM_APDU, PM3_SUCCESS, receivedCmd + hdr, len - hdr - 2);
 
-            // receivedCmd holds reader frames from here
-            PacketCommandNG rx;
-            retval = iso14a_sim_client_answer(&rx, receivedCmd, receivedCmdPar, with_cid, cid);
-            if (retval != PM3_SUCCESS) {
-                if (retval == PM3_EFAILED && g_dbglevel >= DBG_ERROR) DbpString("14a sim: reader did not answer S(WTX)");
-                break;
-            }
-
-            // no chaining, the answer has to fit the reader's frame
-            if (1 + cidlen + rx.length + 2 > fsd) {
-                if (g_dbglevel >= DBG_ERROR) Dbprintf("14a sim: APDU answer of %u bytes exceeds FSD %u", rx.length, fsd);
-                retval = PM3_EOVFLOW;
-                break;
-            }
-
+            // the answer goes behind the PCB and the CID
             dynamic_response_info.response[0] = 0x02 | dep.blocknum | (with_cid ? 0x08 : 0x00);
             dynamic_response_info.response[1] = cid;
-            memcpy(dynamic_response_info.response + 1 + cidlen, rx.data.asBytes, rx.length);
-            dynamic_response_info.response_n = 1 + cidlen + rx.length;
+            uint8_t *ans = dynamic_response_info.response + 1 + cidlen;
+            uint16_t ans_len = 0;
+
+            // receivedCmd holds reader frames from here
+            retval = iso14a_sim_client_answer(ans, &ans_len, receivedCmd, receivedCmdPar, with_cid, cid);
+            if (retval != PM3_SUCCESS) {
+                if (retval == PM3_EFAILED && g_dbglevel >= DBG_ERROR) DbpString("14a sim: reader did not answer S(WTX)");
+
+                if (retval == PM3_EOVFLOW && g_dbglevel >= DBG_ERROR) Dbprintf("14a sim: APDU answer exceeds %u bytes", ISO14A_SIM_ANSWER_MAX);
+
+                break;
+            }
+
+            dynamic_response_info.response_n = 1 + cidlen + ans_len;
+            iso14a_sim_dep_chain(&dep, &dynamic_response_info);
             AddCrc14A(dynamic_response_info.response, dynamic_response_info.response_n);
             dynamic_response_info.response_n += 2;
 
@@ -3089,7 +3278,7 @@ void SimulateIso14443aTagEx(uint8_t tagType, uint16_t flags, uint8_t *useruid, u
                         // Never seen this command before
                         LogTrace(receivedCmd, Uart.len, Uart.startTime * 16 - DELAY_AIR2ARM_AS_TAG, Uart.endTime * 16 - DELAY_AIR2ARM_AS_TAG, Uart.parity, true);
                         if (g_dbglevel >= DBG_DEBUG) {
-                            Dbprintf("Received unknown command (len=%d):", len);
+                            Dbprintf("Received unknown command ( len=%d ):", len);
                             Dbhexdump(len, receivedCmd, false);
                         }
                         // Do not respond
@@ -3201,6 +3390,7 @@ static void TransmitFor14443a(const uint8_t *cmd, uint16_t len, uint32_t *timing
             *timing = (GetCountSspClk() + 8) & 0xfffffff8;
         } else {
             PrepareDelayedTransfer(*timing & 0x00000007);        // Delay transfer (fine tuning - up to 7 MF clock ticks)
+            len = get_tosend()->max;                             // the delay adds a byte
         }
 
         while (GetCountSspClk() < (*timing & 0xfffffff8)) {};    // Delay transfer (multiple of 8 MF clock ticks)
@@ -3397,11 +3587,19 @@ int EmGetCmdTimeout(uint8_t *received, uint16_t received_max_len, uint16_t *len,
         // test if the field exists
         if (AdcRssiDataReady(ADC_RSSI_CH_HF)) {
 
-            analogCnt++;
-
-            analogAVG += AdcRssiDataRead(ADC_RSSI_CH_HF);
+            uint16_t rssi = (uint16_t)AdcRssiDataRead(ADC_RSSI_CH_HF);
+            uint32_t field_mv = AdcRssiDataToMilliVolt(rssi, ADC_RSSI_CH_HF);
 
             AdcRssiConversionStart();
+
+            // no carrier: a card loses its power at once, it does not wait 4 ms
+            if (field_mv < MF_NOFIELDV) {
+                return 2;
+            }
+
+            analogCnt++;
+
+            analogAVG += rssi;
 
             if (analogCnt >= 32) {
 
@@ -3829,7 +4027,7 @@ static void CodeIso14443aAsTagAnticollTail(const uint8_t *uid, uint8_t known, ui
 
     // 1 correction byte + 1 start bit + 1 stop bit on top of the payload
     if (3 + (int)anticoll_answer_symbols(known) > TOSEND_BUFFER_SIZE) {
-        Dbprintf("CodeIso14443aAsTagAnticollTail: frame too large (%u known)", known);
+        Dbprintf("CodeIso14443aAsTagAnticollTail: frame too large ( %u known )", known);
         return;
     }
 
@@ -4201,13 +4399,13 @@ void iso14443a_antifuzz(uint32_t flags, uint8_t mode) {
             // command is looking for, so log it here
             LogTrace(received, len, Uart.startTime * 16 - DELAY_AIR2ARM_AS_TAG,
                      Uart.endTime * 16 - DELAY_AIR2ARM_AS_TAG, Uart.parity, true);
-            if (g_dbglevel >= DBG_EXTENDED) Dbprintf("unknown command %02x (len %d)", received[0], len);
+            if (g_dbglevel >= DBG_EXTENDED) Dbprintf("unknown command %02x ( len %d )", received[0], len);
             continue;
         }
 
         uint8_t level = ((received[0] - ISO14443A_CMD_ANTICOLL_OR_SELECT) >> 1) + 1;
         if (level > max_level && g_dbglevel >= DBG_INFO) {
-            Dbprintf("cascade level " _YELLOW_("%u") " (SEL %02x)", level, received[0]);
+            Dbprintf("cascade level " _YELLOW_("%u") " ( SEL %02x )", level, received[0]);
         }
 
         if (depth == 0) {
@@ -4234,7 +4432,7 @@ void iso14443a_antifuzz(uint32_t flags, uint8_t mode) {
         if (nvb < 0x20 || nvb > 0x67 || (nvb & 0x0F) > 7) {
             LogTrace(received, len, Uart.startTime * 16 - DELAY_AIR2ARM_AS_TAG,
                      Uart.endTime * 16 - DELAY_AIR2ARM_AS_TAG, Uart.parity, true);
-            if (g_dbglevel >= DBG_EXTENDED) Dbprintf("bad NVB %02x (SEL %02x)", nvb, received[0]);
+            if (g_dbglevel >= DBG_EXTENDED) Dbprintf("bad NVB %02x ( SEL %02x )", nvb, received[0]);
             continue;
         }
 
@@ -4345,6 +4543,13 @@ int GetATQA(uint8_t *resp, uint16_t resp_len, uint8_t *resp_par, const iso14a_po
 }
 
 
+static void iso14a_send_halt(void) {
+    uint8_t hlta[4] = { ISO14443A_CMD_HALT, 0x00 };
+    AddCrc14A(hlta, 2);
+    ReaderTransmit(hlta, sizeof(hlta), NULL);
+    SpinDelay(2);   // no answer within 1 ms means halted
+}
+
 int iso14443a_select_card(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint32_t *cuid_ptr, bool anticollision, uint8_t num_cascades, bool no_rats) {
     return iso14443a_select_cardEx(uid_ptr, p_card, cuid_ptr, anticollision, num_cascades, no_rats, NULL, false);
 }
@@ -4354,12 +4559,31 @@ int iso14443a_select_card_for_magic(uint8_t *uid_ptr, iso14a_card_select_t *p_ca
     return iso14443a_select_cardEx(uid_ptr, p_card, cuid_ptr, anticollision, num_cascades, false, NULL, true);
 }
 
+// UID CLn + BCC of the target UID, false if it has no such cascade level
+static bool target_uid_cln(int cascade_level, uint8_t *uid_cln) {
+    int last_level = (hf14aconfig.target_uidlen - 4) / 3;
+    if (cascade_level > last_level) {
+        return false;
+    }
+
+    const uint8_t *uid = hf14aconfig.target_uid + (cascade_level * 3);
+    if (cascade_level < last_level) {
+        uid_cln[0] = MIFARE_SELECT_CT;
+        memcpy(uid_cln + 1, uid, 3);
+    } else {
+        memcpy(uid_cln, uid, 4);
+    }
+    uid_cln[4] = uid_cln[0] ^ uid_cln[1] ^ uid_cln[2] ^ uid_cln[3];
+    return true;
+}
+
 // performs iso14443a anticollision (optional) and card select procedure
 // fills the uid and cuid pointer unless NULL
 // fills the card info record unless NULL
 // if anticollision is false, then the UID must be provided in uid_ptr[]
 // and num_cascades must be set (1: 4 Byte UID, 2: 7 Byte UID, 3: 10 Byte UID)
 // requests ATS unless no_rats is true
+// a UID lock replaces the anticollision
 int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint32_t *cuid_ptr,
                             bool anticollision, uint8_t num_cascades, bool no_rats,
                             const iso14a_polling_parameters_t *polling_parameters, bool force_rats) {
@@ -4370,10 +4594,23 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
     bool do_cascade = 1;
     int cascade_level = 0;
 
+    // callers that bring their own UID keep it
+    bool use_target = anticollision && (hf14aconfig.target_uidlen > 0);
+    bool target_retry = use_target;
+
     if (p_card) {
         p_card->uidlen = 0;
         memset(p_card->uid, 0, 10);
         p_card->ats_len = 0;
+    }
+
+    const iso14a_enum_card_t *lock = anticollision ? iso14a_get_uid_lock() : NULL;
+    const uint8_t *known_uid = uid_ptr;
+    if (lock) {
+        known_uid = lock->uid;
+        num_cascades = lock->uidlen / 3;
+        // an already active card does not answer the next WUPA, the others do
+        iso14a_send_halt();
     }
 
     /*
@@ -4398,10 +4635,15 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
     if (p_card) {
         p_card->atqa[0] = resp[0];
         p_card->atqa[1] = resp[1];
+
+        // resp is the ATQA of all cards on top of each other
+        if (lock && (lock->atqa[0] || lock->atqa[1])) {
+            memcpy(p_card->atqa, lock->atqa, sizeof(p_card->atqa));
+        }
     }
 
     // 11RF005SH or 11RF005M, Read UID again
-    if (p_card && p_card->atqa[1] == 0x00) {
+    if (lock == NULL && p_card && p_card->atqa[1] == 0x00 && use_target == false) {
 
         if ((p_card->atqa[0] == 0x03) || (p_card->atqa[0] == 0x05)) {
 
@@ -4437,9 +4679,11 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
         }
     }
 
-    if (hf14aconfig.forceanticol == 0) {
+    if (use_target) {
+        // SELECT decides, the ATQA can be from another card
+    } else if (hf14aconfig.forceanticol == 0) {
         // check for proprietary anticollision:
-        if ((resp[0] & 0x1F) == 0) {
+        if (lock == NULL && (resp[0] & 0x1F) == 0) {
             return 3;
         }
 
@@ -4457,7 +4701,14 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
         uint8_t uid_resp[5] = {0}; // UID + original BCC
         sel_uid[0] = sel_all[0] = 0x93 + cascade_level * 2;
 
-        if (anticollision) {
+        if (use_target) {
+
+            if (target_uid_cln(cascade_level, uid_resp) == false) {
+                if (g_dbglevel >= DBG_ERROR) Dbprintf("Card UID is longer than the target UID");
+                return 0;
+            }
+
+        } else if (anticollision && lock == NULL) {
 
             // SELECT_ALL
             ReaderTransmit(sel_all, sizeof(sel_all), NULL);
@@ -4509,9 +4760,9 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
         } else {
             if (cascade_level < num_cascades - 1) {
                 uid_resp[0] = MIFARE_SELECT_CT;
-                memcpy(uid_resp + 1, uid_ptr + cascade_level * 3, 3);
+                memcpy(uid_resp + 1, known_uid + cascade_level * 3, 3);
             } else {
-                memcpy(uid_resp, uid_ptr + cascade_level * 3, 4);
+                memcpy(uid_resp, known_uid + cascade_level * 3, 4);
             }
         }
         size_t uid_resp_len = 4;
@@ -4523,7 +4774,7 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
         // Construct SELECT UID command
         sel_uid[1] = 0x70;                                              // transmitting a full UID (1 Byte cmd, 1 Byte NVB, 4 Byte UID, 1 Byte BCC, 2 Bytes CRC)
 
-        if (anticollision) {
+        if (anticollision && lock == NULL) {
 
             memcpy(sel_uid + 2, uid_resp, 5);                               // the UID received during anticollision with original BCC
             uint8_t bcc = sel_uid[2] ^ sel_uid[3] ^ sel_uid[4] ^ sel_uid[5]; // calculate BCC
@@ -4550,6 +4801,22 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
 
         // Receive the SAK
         if (ReaderReceive(resp, sizeof(resp), parity_array) == 0) {
+            // an active target goes idle on the first WUPA, while another card answers it
+            if (target_retry) {
+                target_retry = false;
+                if (GetATQA(resp, sizeof(resp), parity_array, polling_parameters)) {
+                    if (p_card) {
+                        p_card->atqa[0] = resp[0];
+                        p_card->atqa[1] = resp[1];
+                        p_card->uidlen = 0;
+                    }
+                    // start over at CL1
+                    cascade_level = -1;
+                    do_cascade = true;
+                    continue;
+                }
+            }
+            if (use_target && g_dbglevel >= DBG_ERROR) Dbprintf("Target UID didn't answer, see " _YELLOW_("hf 14a config"));
             if (g_dbglevel >= DBG_INFO) Dbprintf("Card didn't answer to select");
             return 0;
         }
@@ -4589,6 +4856,11 @@ int iso14443a_select_cardEx(uint8_t *uid_ptr, iso14a_card_select_t *p_card, uint
             memcpy(p_card->uid + (cascade_level * 3), uid_resp, uid_resp_len);
             p_card->uidlen += uid_resp_len;
         }
+    }
+
+    if (use_target && (cascade_level != (hf14aconfig.target_uidlen - 4) / 3 + 1)) {
+        if (g_dbglevel >= DBG_ERROR) Dbprintf("Card UID is shorter than the target UID");
+        return 0;
     }
 
     if (p_card) {
@@ -4700,6 +4972,7 @@ void iso14443a_setup_ex(uint8_t fpga_minor_mode, uint16_t settle_ms) {
     // whenever the HF bitstream was not already resident. The decompressor still
     // has BigBuf below the emulator memory to work in.
     FpgaDownloadAndGo_keep_EM(FPGA_BITSTREAM_HF);
+    hf_field_claim(FPGA_MAJOR_MODE_HF_ISO14443A);
     // Set up the synchronous serial port
     FpgaSetupSsc(FPGA_MAJOR_MODE_HF_ISO14443A);
     // connect Demodulated Signal to ADC:
@@ -4771,6 +5044,33 @@ static bool iso14_block_valid(const uint8_t *data, uint16_t len) {
     return (len >= 3 && CheckCrc14A(data, len));
 }
 
+// Receive a block.  Anything shorter than one is noise while the PICC is still
+// busy, and a frame sent to it then can kill its answer.  Keep listening for
+// the rest of the waiting time.
+static uint16_t iso14_receive(uint8_t *data, uint16_t data_len) {
+
+    const uint32_t fwt = iso14a_get_timeout();
+    const uint32_t start = GetTickCount();
+    uint16_t len;
+
+    while (true) {
+        len = ReaderReceive(data, data_len, parity_array);
+        if (len == 0 || len >= 3) {
+            break;
+        }
+
+        uint32_t waited = GetTickCountDelta(start) * 106; // ms to 128/fc
+        if (waited >= fwt) {
+            len = 0;
+            break;
+        }
+        iso14a_set_timeout(fwt - waited);
+    }
+
+    iso14a_set_timeout(fwt);
+    return len;
+}
+
 // Is this block an answer to the block we just sent?  The PICC echoes our
 // block number, so a mismatch is a frame from another step of the exchange and
 // must not be handed to the caller as data.  S-blocks carry no block number.
@@ -4811,14 +5111,14 @@ static int iso14_recover(const uint8_t *block, uint16_t block_len, uint8_t *data
         AddCrc14A(nak, 1);
         ReaderTransmit(nak, sizeof(nak), NULL);
 
-        uint16_t len = ReaderReceive(data, data_len, parity_array);
+        uint16_t len = iso14_receive(data, data_len);
         if (iso14_answer_valid(data, len)) {
             return len;
         }
 
         ReaderTransmit(block, block_len, NULL);
 
-        len = ReaderReceive(data, data_len, parity_array);
+        len = iso14_receive(data, data_len);
         if (iso14_answer_valid(data, len)) {
             return len;
         }
@@ -4862,7 +5162,7 @@ int iso14_apdu(uint8_t *cmd, uint16_t cmd_len, bool send_chaining, void *data, u
     }
 
     uint8_t *data_bytes = (uint8_t *) data;
-    uint16_t len = ReaderReceive(data, data_len, parity_array);
+    uint16_t len = iso14_receive(data_bytes, data_len);
 
     if (iso14_block_valid(data_bytes, len) == false) {
         int rc = iso14_recover(real_cmd, real_cmd_len, data_bytes, data_len);
@@ -4899,7 +5199,7 @@ int iso14_apdu(uint8_t *cmd, uint16_t cmd_len, bool send_chaining, void *data, u
         ReaderTransmit(data_bytes, len, NULL);
 
         // retrieve the result again (with increased timeout)
-        len = ReaderReceive(data_bytes, data_len, parity_array);
+        len = iso14_receive(data_bytes, data_len);
 
         if (iso14_block_valid(data_bytes, len) == false) {
             int rc = iso14_recover(real_cmd, real_cmd_len, data_bytes, data_len);
@@ -4942,6 +5242,366 @@ static void reply_iso14a_raw(iso14a_raw_resp_t *response, uint8_t *respbuf, uint
     response->len = len;
     response->sel = 0;
     reply_ng(CMD_HF_ISO14443A_READER, PM3_SUCCESS, respbuf, ISO14A_RESP_LEN(len));
+}
+
+// Enumerate every ISO14443-A tag in the field (multi-tag anticollision).
+
+#define ISO14A_ENUM_MAX_CHOICES 6   // collision choice bits: 48, covers the 40 UID+BCC bits
+#define ISO14A_ENUM_MAX_WALKS   128 // enum_walk calls per pass
+static bool enum_verbose;
+static bool enum_abort;
+static uint16_t enum_walks;
+static const iso14a_polling_parameters_t *enum_poll = &WUPA_POLLING_PARAMETERS;
+
+// WUPA re-wakes all tags, then fully select each resolved prior level so the
+// next SELECT_ALL targets cascade `level`. WUPA (not a field drop) keeps the
+// weaker-coupling tag powered.
+static bool enum_reset_to_level(uint8_t level, uint8_t casc[][3]) {
+    uint8_t resp[16] = {0};
+
+    // a tag in READY or ACTIVE goes silent on a WUPA, park them all first
+    iso14a_send_halt();
+
+    if (GetATQA(resp, sizeof(resp), parity_array, enum_poll) == 0) {
+        return false;
+    }
+
+    for (uint8_t l = 0; l < level; l++) {
+        uint8_t sel[9] = { (uint8_t)(ISO14443A_CMD_ANTICOLL_OR_SELECT + l * 2), 0x70,
+                           MIFARE_SELECT_CT, casc[l][0], casc[l][1], casc[l][2], 0, 0, 0
+                         };
+        sel[6] = sel[2] ^ sel[3] ^ sel[4] ^ sel[5]; // BCC
+        AddCrc14A(sel, 7);
+        ReaderTransmit(sel, sizeof(sel), NULL);
+        if (ReaderReceive(resp, sizeof(resp), parity_array) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool enum_seen(const iso14a_enum_t *out, const uint8_t *uid, uint8_t uidlen) {
+    for (uint8_t i = 0; i < out->count; i++) {
+        if (out->cards[i].uidlen == uidlen && memcmp(out->cards[i].uid, uid, uidlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Enumerate every tag at cascade `level` by driving the proven in-activation
+// anticollision walk (as in iso14443a_select_cardEx) with a forced decision at
+// each collision. `choices`/`n_choices` replay the path back to a subtree after
+// a field reset; the first collision past the replay forks into both branches.
+static void enum_walk(uint8_t level, uint8_t casc[][3], const uint8_t choices[ISO14A_ENUM_MAX_CHOICES], uint16_t n_choices, iso14a_enum_t *out) {
+
+    if (out->count >= ISO14A_ENUM_MAXTAGS) return;
+    if (level > 2) return;
+    if (enum_abort) return;
+
+    if (BUTTON_PRESS() || data_available()) {
+        enum_abort = true;
+        return;
+    }
+    if (++enum_walks > ISO14A_ENUM_MAX_WALKS) {
+        out->flags |= ISO14A_ENUM_TRUNCATED;
+        enum_abort = true;
+        return;
+    }
+
+    if (enum_reset_to_level(level, casc) == false) return;
+
+    uint8_t resp[16] = {0};
+    uint8_t sel_all[2] = { (uint8_t)(ISO14443A_CMD_ANTICOLL_OR_SELECT + level * 2), 0x20 };
+    uint8_t sel_uid[9] = { (uint8_t)(ISO14443A_CMD_ANTICOLL_OR_SELECT + level * 2), 0x70, 0, 0, 0, 0, 0, 0, 0 };
+    uint8_t uid_resp[5] = {0};
+
+    ReaderTransmit(sel_all, sizeof(sel_all), NULL);
+    if (ReaderReceive(resp, sizeof(resp), parity_array) == 0) return;
+
+    if (Demod.collisionPos) {
+        uint16_t uid_resp_bits = 0;
+        uint16_t collision_answer_offset = 0;
+        uint16_t choice_idx = 0;
+
+        while (Demod.collisionPos) {
+            // agreed UID bits before the collision point (UID+BCC is 40 bits)
+            for (uint16_t i = collision_answer_offset; i < Demod.collisionPos && uid_resp_bits < 40; i++, uid_resp_bits++) {
+                uint16_t UIDbit = (resp[i / 8] >> (i % 8)) & 0x01;
+                uid_resp[uid_resp_bits / 8] |= UIDbit << (uid_resp_bits % 8);
+            }
+            if (uid_resp_bits >= 40) return;
+
+            if (choice_idx >= n_choices) {
+                // first collision past the replayed path: fork both ways
+                // a real fork splits the tags in two, so a path has at most MAXTAGS-1
+                if (n_choices >= ISO14A_ENUM_MAXTAGS - 1) {
+                    out->flags |= ISO14A_ENUM_UNSTABLE;
+                    return;
+                }
+                uint8_t child[ISO14A_ENUM_MAX_CHOICES];
+                memcpy(child, choices, sizeof(child));
+                child[n_choices / 8] &= ~(1 << (n_choices % 8));
+                enum_walk(level, casc, child, n_choices + 1, out);
+                child[n_choices / 8] |= (1 << (n_choices % 8));
+                enum_walk(level, casc, child, n_choices + 1, out);
+                return;
+            }
+
+            uint8_t decision = (choices[choice_idx / 8] >> (choice_idx % 8)) & 0x01;
+            uid_resp[uid_resp_bits / 8] |= decision << (uid_resp_bits % 8);
+            uid_resp_bits++;
+            choice_idx++;
+            if (uid_resp_bits >= 40) return;   // uid_resp holds 40 bits
+
+            sel_uid[1] = ((2 + uid_resp_bits / 8) << 4) | (uid_resp_bits & 0x07);
+            for (uint16_t i = 0; i <= uid_resp_bits / 8; i++) {
+                sel_uid[2 + i] = uid_resp[i];
+            }
+            collision_answer_offset = uid_resp_bits % 8;
+            ReaderTransmitBits(sel_uid, 16 + uid_resp_bits, NULL);
+            if (ReaderReceiveOffset(resp, sizeof(resp), collision_answer_offset, parity_array) == 0) return;
+        }
+
+        // last bits + BCC after the final collision resolves
+        for (uint32_t i = collision_answer_offset; i < (uint32_t)(Demod.len * 8) && uid_resp_bits < 40; i++, uid_resp_bits++) {
+            uint16_t UIDbit = (resp[i / 8] >> (i % 8)) & 0x01;
+            uid_resp[uid_resp_bits / 8] |= UIDbit << (uid_resp_bits % 8);
+        }
+    } else {
+        if (Demod.len < 5) return;  // not a full UID + BCC frame
+        memcpy(uid_resp, resp, 5); // UID + BCC
+    }
+
+    // Reject a garbled or merged frame (and a bad-BCC card, as a standard reader
+    // would): the BCC must check, otherwise this is not one real tag's UID.
+    if ((uid_resp[0] ^ uid_resp[1] ^ uid_resp[2] ^ uid_resp[3]) != uid_resp[4]) return;
+
+    // SELECT this exact UID to read its SAK
+    uint8_t selu[9] = { (uint8_t)(ISO14443A_CMD_ANTICOLL_OR_SELECT + level * 2), 0x70,
+                        uid_resp[0], uid_resp[1], uid_resp[2], uid_resp[3], uid_resp[4], 0, 0
+                      };
+    AddCrc14A(selu, 7);
+    ReaderTransmit(selu, sizeof(selu), NULL);
+    if (ReaderReceive(resp, sizeof(resp), parity_array) == 0) return;
+    uint8_t sak = resp[0];
+
+    if (sak & 0x04) {
+        // longer UID: keep this level's 3 bytes (drop CT) and descend
+        if (level >= 2) return;
+        if (uid_resp[0] != MIFARE_SELECT_CT) return;
+        casc[level][0] = uid_resp[1];
+        casc[level][1] = uid_resp[2];
+        casc[level][2] = uid_resp[3];
+        uint8_t none[ISO14A_ENUM_MAX_CHOICES] = {0};
+        enum_walk(level + 1, casc, none, 0, out);
+        return;
+    }
+
+    // leaf: assemble the complete UID across all cascade levels
+    uint8_t uid[10] = {0};
+    uint8_t ulen = 0;
+    for (uint8_t l = 0; l < level; l++) {
+        uid[ulen++] = casc[l][0];
+        uid[ulen++] = casc[l][1];
+        uid[ulen++] = casc[l][2];
+    }
+    uid[ulen++] = uid_resp[0];
+    uid[ulen++] = uid_resp[1];
+    uid[ulen++] = uid_resp[2];
+    uid[ulen++] = uid_resp[3];
+
+    if (enum_seen(out, uid, ulen)) return;
+    if (out->count >= ISO14A_ENUM_MAXTAGS) return;
+
+    iso14a_enum_card_t *slot = &out->cards[out->count];
+    memcpy(slot->uid, uid, ulen);
+    slot->uidlen = ulen;
+    slot->sak = sak;
+    out->count++;
+
+    if (enum_verbose || g_dbglevel >= DBG_INFO) {
+        Dbprintf("enum: tag %u uidlen %u SAK %02x", out->count, ulen, sak);
+    }
+}
+
+// Strong tags drown the collisions of weak ones. Halt all known tags and
+// search with REQA until nobody answers.
+static void enum_find_hidden(iso14a_enum_t *out) {
+    uint8_t resp[16] = {0};
+
+    for (uint8_t i = 0; i < out->count; i++) {
+        iso14a_send_halt();
+        if (iso14443a_fast_select_card(out->cards[i].uid, out->cards[i].uidlen / 3)) {
+            iso14a_send_halt();
+        }
+    }
+
+    enum_poll = &REQA_POLLING_PARAMETERS;
+    uint8_t misses = 0;
+    while (out->count < ISO14A_ENUM_MAXTAGS && misses < 3 && enum_abort == false) {
+        iso14a_send_halt();
+        if (GetATQA(resp, sizeof(resp), parity_array, enum_poll) == 0) {
+            break;
+        }
+
+        uint8_t before = out->count;
+        uint8_t casc[3][3] = {{0}};
+        uint8_t choices[ISO14A_ENUM_MAX_CHOICES] = {0};
+        enum_walks = 0;
+        enum_walk(0, casc, choices, 0, out);
+        misses = (out->count == before) ? misses + 1 : 0;
+    }
+    enum_poll = &WUPA_POLLING_PARAMETERS;
+}
+
+// Halt all other tags, then only this one answers a REQA.
+static void enum_read_atqa(iso14a_enum_t *out, uint8_t idx) {
+    uint8_t resp[16] = {0};
+
+    hf_field_off();
+    SpinDelay(10);
+    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+
+    for (uint8_t i = 0; i < out->count; i++) {
+        if (i == idx) {
+            continue;
+        }
+
+        if (iso14443a_fast_select_card(out->cards[i].uid, out->cards[i].uidlen / 3) == 0) {
+            return;
+        }
+        iso14a_send_halt();
+    }
+
+    if (GetATQA(resp, sizeof(resp), parity_array, &REQA_POLLING_PARAMETERS) == 2 && Demod.collisionPos == 0) {
+        memcpy(out->cards[idx].atqa, resp, sizeof(out->cards[idx].atqa));
+    }
+}
+
+// Annex C timeslot frames: CRC-B, no parity. Returns length without CRC, 0 on error.
+static uint16_t enum_timeslot_exchange(uint8_t *cmd, uint16_t len, uint8_t *resp, uint16_t resp_len) {
+    AddCrc14B(cmd, len);
+    SpinDelayUsPrecision(1100);
+    ReaderTransmitBitsPar(cmd, (len + 2) * 8, NULL, NULL);
+    uint16_t n = ReaderReceiveEx(resp, resp_len, parity_array, true);
+    if (n < 3 || check_crc(CRC_14443_B, resp, n) == false) {
+        return 0;
+    }
+    return n - 2;
+}
+
+// Timeslot tags ignore REQA / WUPA and only answer REQA_t. Finds one tag.
+static void enum_find_timeslot(iso14a_enum_t *out) {
+    uint8_t resp[40] = {0};
+
+    for (uint8_t i = 0; i < 3 && out->count < ISO14A_ENUM_MAXTAGS; i++) {
+        hf_field_off();
+        SpinDelay(10);
+        iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+
+        uint8_t reqa_t[1] = { 0x35 };
+        iso14a_set_timeout(79);
+        ReaderTransmitBitsPar(reqa_t, 7, NULL, NULL);
+        if (ReaderReceiveEx(resp, sizeof(resp), parity_array, true) == 0) {
+            return;
+        }
+        uint8_t atqa_t = resp[0];
+
+        iso14a_set_timeout(547);
+        uint8_t req_id[5] = { 0x08, 0x44, 0x00 };
+        if (enum_timeslot_exchange(req_id, 3, resp, sizeof(resp)) != 9 || resp[0] != 0x06) {
+            continue;
+        }
+
+        uint8_t sel_t[11] = { 0x40 };   // CID_t 0
+        memcpy(sel_t + 1, resp + 1, 8);
+        uint16_t len = enum_timeslot_exchange(sel_t, 9, resp, sizeof(resp));
+        // SAK_T is one byte or an ATR
+        if (len == 0 || (len > 1 && resp[0] != 0x3B)) {
+            continue;
+        }
+
+        iso14a_enum_card_t *slot = &out->cards[out->count++];
+        memcpy(slot->uid, sel_t + 1, 8);
+        slot->uidlen = 8;
+        slot->sak = resp[0];
+        slot->atqa[0] = atqa_t;
+        slot->type = ISO14A_ENUM_TYPE_TIMESLOT;
+
+        if (out->count >= ISO14A_ENUM_MAXTAGS) {
+            out->flags |= ISO14A_ENUM_TRUNCATED;
+        }
+
+        if (enum_verbose || g_dbglevel >= DBG_INFO) {
+            Dbprintf("enum: tag %u timeslot SAK_T %02x", out->count, slot->sak);
+        }
+        return;
+    }
+}
+
+void EnumerateIso14443a(bool verbose) {
+
+    iso14a_set_uid_lock(NULL);
+
+    enum_verbose = verbose;
+    enum_abort = false;
+
+    iso14a_enum_t result;
+    memset(&result, 0, sizeof(result));
+
+    iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
+    set_tracing(true);
+    iso14_pcb_blocknum = 0;
+
+    // Passes unioned by UID (enum_walk dedups into result). Run a minimum few
+    // (absorbs intermittent coupling), then stop once a pass adds nothing new
+    // (converged). A randomized-UID tag keeps minting new UIDs so it never
+    // converges and exhausts the budget -> flag unstable.
+    const uint8_t min_passes = 3, max_passes = 6;
+    bool converged = false;
+    for (uint8_t pass = 0; pass < max_passes && result.count < ISO14A_ENUM_MAXTAGS; pass++) {
+        uint8_t before = result.count;
+        uint8_t casc[3][3] = {{0}};
+        uint8_t choices[ISO14A_ENUM_MAX_CHOICES] = {0};
+        uint32_t t0 = GetTickCount();
+        enum_walks = 0;
+        enum_walk(0, casc, choices, 0, &result);
+        if (enum_verbose || g_dbglevel >= DBG_INFO) {
+            Dbprintf("enum: pass %u, %u ms, %u tag(s)", pass + 1, GetTickCountDelta(t0), result.count);
+        }
+        if (enum_abort) break;
+        if (pass + 1 >= min_passes && result.count == before) {
+            converged = true;
+            break;
+        }
+    }
+
+    if (converged && result.count) {
+        enum_find_hidden(&result);
+    }
+
+    if (result.count >= ISO14A_ENUM_MAXTAGS) result.flags |= ISO14A_ENUM_TRUNCATED;
+    if (converged == false && (result.flags & ISO14A_ENUM_TRUNCATED) == 0) {
+        result.flags |= ISO14A_ENUM_UNSTABLE;
+    }
+
+    if (result.count > 1 && enum_abort == false && (result.flags & ISO14A_ENUM_UNSTABLE) == 0) {
+        for (uint8_t i = 0; i < result.count; i++) {
+            enum_read_atqa(&result, i);
+        }
+    }
+
+    if (enum_abort == false) {
+        enum_find_timeslot(&result);
+    }
+
+    FpgaDisableTracing();
+    hf_field_off();
+
+    int status = (enum_abort && (result.flags & ISO14A_ENUM_TRUNCATED) == 0) ? PM3_EOPABORTED : PM3_SUCCESS;
+    reply_ng(CMD_HF_ISO14443A_ENUM, status, (uint8_t *)&result,
+             2 + (result.count * sizeof(iso14a_enum_card_t)));
 }
 
 //-----------------------------------------------------------------------------
@@ -5037,6 +5697,19 @@ void ReaderIso14443a(PacketCommandNG *c) {
             }
         }
     }
+
+    // another protocol took the field over
+    if (FpgaGetHfFieldMode() != FPGA_MAJOR_MODE_HF_ISO14443A) {
+        hf_field_off();
+    }
+
+    if (((param & ISO14A_CONNECT) != ISO14A_CONNECT) && g_hf_field_active) {
+        FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_ISO14443A | FPGA_HF_ISO14443A_READER_LISTEN);
+        if (restore_countsspclk(8)) {
+            iso14a_rebase_transfer_time();
+        }
+    }
+
     uint32_t save_iso14a_timeout = 0;
     if ((param & ISO14A_SET_TIMEOUT) == ISO14A_SET_TIMEOUT) {
         save_iso14a_timeout = iso14a_get_timeout();
@@ -5345,7 +6018,7 @@ void ReaderMifare(bool first_try, uint8_t block, uint8_t keytype) {
         WDT_HIT();
 
         // Test if the action was cancelled
-        if (checkbtn_cnt == 1000) {
+        if (checkbtn_cnt == 10) {  // a round is ~79 ms, mostly waiting for sync_time
             if (BUTTON_PRESS() || data_available()) {
                 isOK = 5;
                 return_status = PM3_EOPABORTED;
@@ -5359,7 +6032,7 @@ void ReaderMifare(bool first_try, uint8_t block, uint8_t keytype) {
         if (have_uid == false) { // need a full select cycle to get the uid first
             iso14a_card_select_t card_info;
             if (iso14443a_select_card(uid, &card_info, &cuid, true, 0, true) == 0) {
-                if (g_dbglevel >= DBG_INFO)    Dbprintf("Mifare: Can't select card (ALL)");
+                if (g_dbglevel >= DBG_INFO)    Dbprintf("Mifare: Can't select card ( ALL )");
                 continue;
             }
             switch (card_info.uidlen) {
@@ -5378,7 +6051,7 @@ void ReaderMifare(bool first_try, uint8_t block, uint8_t keytype) {
             have_uid = true;
         } else { // no need for anticollision. We can directly select the card
             if (iso14443a_fast_select_card(uid, cascade_levels) == 0) {
-                if (g_dbglevel >= DBG_INFO)    Dbprintf("Mifare: Can't select card (UID)");
+                if (g_dbglevel >= DBG_INFO)    Dbprintf("Mifare: Can't select card ( UID )");
                 continue;
             }
         }
@@ -5501,8 +6174,13 @@ void ReaderMifare(bool first_try, uint8_t block, uint8_t keytype) {
             } else {
                 sync_cycles += catch_up_cycles;
 
+                // below 8 the sync loop above never moves sync_time on
+                if (sync_cycles <= 10) {
+                    sync_cycles += PRNG_SEQUENCE_LENGTH;
+                }
+
                 if (g_dbglevel >= DBG_EXTENDED) {
-                    Dbprintf("Lost sync in cycle %d for the fourth time consecutively (nt_distance = %d). Adjusting sync_cycles to %d.\n", i, catch_up_cycles, sync_cycles);
+                    Dbprintf("Lost sync in cycle %d for the fourth time consecutively ( nt_distance = %d ). Adjusting sync_cycles to %d.\n", i, catch_up_cycles, sync_cycles);
                 }
 
                 last_catch_up = 0;
@@ -5629,7 +6307,7 @@ void DetectNACKbug(void) {
         WDT_HIT();
 
         // Test if the action was cancelled
-        if (checkbtn_cnt == 1000) {
+        if (checkbtn_cnt == 10) {  // a round is ~79 ms, mostly waiting for sync_time
             if (BUTTON_PRESS() || data_available()) {
                 status = PM3_EOPABORTED;
                 break;
@@ -5642,7 +6320,7 @@ void DetectNACKbug(void) {
         if (have_uid == false) { // need a full select cycle to get the uid first
             iso14a_card_select_t card_info;
             if (iso14443a_select_card(uid, &card_info, &cuid, true, 0, true) == 0) {
-                if (g_dbglevel >= DBG_INFO) Dbprintf("Mifare: Can't select card (ALL)");
+                if (g_dbglevel >= DBG_INFO) Dbprintf("Mifare: Can't select card ( ALL )");
                 i = 0;
                 continue;
             }
@@ -5664,7 +6342,7 @@ void DetectNACKbug(void) {
             have_uid = true;
         } else { // no need for anticollision. We can directly select the card
             if (iso14443a_fast_select_card(uid, cascade_levels) == 0) {
-                if (g_dbglevel >= DBG_INFO)    Dbprintf("Mifare: Can't select card (UID)");
+                if (g_dbglevel >= DBG_INFO)    Dbprintf("Mifare: Can't select card ( UID )");
                 i = 0;
                 have_uid = false;
                 continue;
@@ -5781,8 +6459,13 @@ void DetectNACKbug(void) {
             } else {
                 sync_cycles += catch_up_cycles;
 
+                // below 8 the sync loop above never moves sync_time on
+                if (sync_cycles <= 10) {
+                    sync_cycles += PRNG_SEQUENCE_LENGTH;
+                }
+
                 if (g_dbglevel >= DBG_EXTENDED) {
-                    Dbprintf("Lost sync in cycle %d for the fourth time consecutively (nt_distance = %d). Adjusting sync_cycles to %d\n", i, catch_up_cycles, sync_cycles);
+                    Dbprintf("Lost sync in cycle %d for the fourth time consecutively ( nt_distance = %d ). Adjusting sync_cycles to %d\n", i, catch_up_cycles, sync_cycles);
                     Dbprintf("nt [%08x] attacted [%08x]", nt, nt_attacked);
                 }
                 last_catch_up = 0;
@@ -5981,6 +6664,7 @@ void SimulateIso14443aTagAID(uint8_t tagType, uint16_t flags, uint8_t *uid,
         } else if (receivedCmd[0] == ISO14443A_CMD_RATS && len == 4) {    // Received a RATS request
             p_response = &responses[RESP_INDEX_ATS];
             iso14a_sim_dep_init(&dep);
+            dep.fsd = iso14a_sim_fsd(receivedCmd[1]);
             iso4 = true;
         } else if (rblock) {
             // the dynamic answer may still hold the last block
@@ -6032,7 +6716,7 @@ void SimulateIso14443aTagAID(uint8_t tagType, uint16_t flags, uint8_t *uid,
 
                             // aid enumeration flag
                             if ((flags & FLAG_ENUMERATE_AID) == FLAG_ENUMERATE_AID) {
-                                Dbprintf("Received AID (%d):", received_aid_len);
+                                Dbprintf("Received AID ( %d ):", received_aid_len);
                                 Dbhexdump(received_aid_len, received_aid, false);
                             }
 
@@ -6092,7 +6776,7 @@ void SimulateIso14443aTagAID(uint8_t tagType, uint16_t flags, uint8_t *uid,
                     // Never seen this PCB before
                     LogTrace(receivedCmd, Uart.len, Uart.startTime * 16 - DELAY_AIR2ARM_AS_TAG, Uart.endTime * 16 - DELAY_AIR2ARM_AS_TAG, Uart.parity, true);
                     if (g_dbglevel >= DBG_DEBUG) {
-                        Dbprintf("Received unknown command (len=%d):", len);
+                        Dbprintf("Received unknown command ( len=%d ):", len);
                         Dbhexdump(len, receivedCmd, false);
                     }
                     // an I-block with the chaining bit (ISO/IEC 14443-4 Figure 15)
@@ -6110,6 +6794,8 @@ void SimulateIso14443aTagAID(uint8_t tagType, uint16_t flags, uint8_t *uid,
                 if (offset > 0) {
                     dynamic_response_info.response[1] = receivedCmd[1];
                 }
+
+                iso14a_sim_dep_chain(&dep, &dynamic_response_info);
 
                 // Add CRC bytes, always used in ISO 14443A-4 compliant cards
                 AddCrc14A(dynamic_response_info.response, dynamic_response_info.response_n);

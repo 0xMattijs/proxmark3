@@ -546,6 +546,8 @@ static bool Unpack_H10306(wiegand_message_t *packed, wiegand_card_t *card) {
     return true;
 }
 
+// Trailing parity bit is even, not odd as in H10306.
+// Confirmed on factory programmed HID 1326 cards.
 static bool Pack_N10002(int format_idx, wiegand_card_t *card, wiegand_message_t *packed, bool preamble) {
     memset(packed, 0, sizeof(wiegand_message_t));
 
@@ -559,7 +561,7 @@ static bool Pack_N10002(int format_idx, wiegand_card_t *card, wiegand_message_t 
                         evenparity32(get_linear_field(packed, 1, 16))
                         , 0);
     set_bit_by_position(packed,
-                        oddparity32(get_linear_field(packed, 17, 16))
+                        evenparity32(get_linear_field(packed, 17, 16))
                         , 33);
 
     if (preamble)
@@ -578,7 +580,7 @@ static bool Unpack_N10002(wiegand_message_t *packed, wiegand_card_t *card) {
 
     card->ParityValid =
         (get_bit_by_position(packed, 0) == evenparity32(get_linear_field(packed, 1, 16))) &&
-        (get_bit_by_position(packed, 33) == oddparity32(get_linear_field(packed, 17, 16)));
+        (get_bit_by_position(packed, 33) == evenparity32(get_linear_field(packed, 17, 16)));
 
     return true;
 }
@@ -1762,7 +1764,9 @@ void HIDPackTryAll(wiegand_card_t *card, bool preamble) {
     int i = 0;
     while (FormatTable[i].Name) {
         memset(&packed, 0, sizeof(wiegand_message_t));
-        bool res = FormatTable[i].Pack(i, card, &packed, preamble);
+        // Pack may fill in defaults, e.g. the OEM code of C15001
+        wiegand_card_t tmp = *card;
+        bool res = FormatTable[i].Pack(i, &tmp, &packed, preamble);
         if (res) {
             cardformat_t fmt = HIDGetCardFormat(i);
             print_desc_wiegand(&fmt, &packed);
@@ -1952,7 +1956,7 @@ int HIDDumpPACSBits(const uint8_t *const data, const uint8_t length, bool verbos
             memcpy(mfcbin + 1, binstr, binstrlen);
             binstr_2_bytes(mfcpayload + (sizeof(mfcpayload) - ((binstrlen + 1 + 7) / 8)), &mfchexlen, mfcbin);
 
-            PrintAndLogEx(INFO, "Downgrade to " _YELLOW_("MIFARE Classic") " (Pm3 simulation)");
+            PrintAndLogEx(INFO, "Downgrade to " _YELLOW_("MIFARE Classic") " ( Pm3 simulation )");
             PrintAndLogEx(SUCCESS, "    hf mf eclr;");
             PrintAndLogEx(SUCCESS, "    hf mf esetblk --blk 0 -d 049DBA42A23E80884400C82000000000;");
             PrintAndLogEx(SUCCESS, "    hf mf esetblk --blk 1 -d 1B014D48000000000000000000000000;");

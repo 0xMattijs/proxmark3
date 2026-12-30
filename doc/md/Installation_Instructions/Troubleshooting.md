@@ -29,7 +29,7 @@ Always use the latest repository commits from *master* branch. There are always 
   - [Qt Session management error](#qt-session-management-error)
   - [found architecture 'x86\_64' required architecture 'arm64' error](#found-architecture-x86_64-required-architecture-arm64-error)
   - [wrong permissions on runtime directory /run/user/1000](#wrong-permissions-on-runtime-directory-runuser1000)
-  - [proxspace 'file not found or locked' on Windows 11](#proxspace-file-not-found-or-locked-on-windows-11)
+  - [ProxSpace2 'file not found or locked' on Windows 11](#proxspace2-file-not-found-or-locked-on-windows-11)
   - [qt.qpa.plugin: Could not find the Qt platform plugin 'wayland' error](#qtqpaplugin-could-not-find-the-qt-platform-plugin-wayland-error)
 
 ## `pm3` or `pm3-flash*` doesn't see my Proxmark
@@ -167,9 +167,9 @@ proxmark3 <YOUR_PORT_HERE> --flash --image /usr/local/share/proxmark3/firmware/f
 proxmark3 <YOUR_PORT_HERE> --flash --image /usr/share/proxmark3/firmware/fullimage.elf
 
 using the script:
-pm3 --> smart upgrade -f /usr/local/share/proxmark3/firmware/sim024.bin
+pm3 --> smart upgrade -f /usr/local/share/proxmark3/firmware/sim025.bin
 <>
-pm3 --> smart upgrade -f /usr/share/proxmark3/firmware/sim024.bin
+pm3 --> smart upgrade -f /usr/share/proxmark3/firmware/sim025.bin
 ```
 
 If you didn't install the Proxmark but you're working from the sources directory and depending how you launch the client, your working directory might be the root of the repository:
@@ -192,7 +192,7 @@ client/proxmark3 <YOUR_PORT_HERE> --flash --image armsrc/obj/fullimage.elf
 <>
 ./proxmark3 <YOUR_PORT_HERE> --flash --image ../armsrc/obj/fullimage.elf
 
-pm3 --> smart upgrade -f sim024.bin
+pm3 --> smart upgrade -f sim025.bin
 ```
 
 etc.
@@ -364,7 +364,7 @@ or
 export XDG_RUNTIME_DIR=/var/run/user/1000
 ```
 
-## proxspace 'file not found or locked' on Windows 11
+## ProxSpace2 'file not found or locked' on Windows 11
 ^[Top](#top)
 
 if you receive an error "file not found or locked" for any operation that needs to write a file.

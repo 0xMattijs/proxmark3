@@ -130,7 +130,7 @@ static int sam_send_request_iso14a(const uint8_t *const request, const uint8_t r
             // uint16_t and was relayed on as a 253 byte answer.
             if (nfc_res < 2) {
                 if (g_dbglevel >= DBG_ERROR) {
-                    Dbprintf("SEOS relay: card exchange failed (%d)", nfc_res);
+                    Dbprintf("SEOS relay: card exchange failed ( %d )", nfc_res);
                 }
                 res = PM3_ECARDEXCHANGE;
                 goto out;
@@ -232,9 +232,9 @@ out:
  */
 int sam_seos_get_pacs(PacketCommandNG *c) {
     const uint8_t flags = c->data.asBytes[0];
-    const bool disconnectAfter = !!(flags & BITMASK(0));
-    const bool skipDetect = !!(flags & BITMASK(1));
-    const bool extReply = !!(flags & BITMASK(2));
+    const bool disconnectAfter = !!(flags & SAM_ISO14A_DISCONNECT);
+    const bool skipDetect = !!(flags & SAM_ISO14A_SKIP_DETECT);
+    const bool extReply = !!(flags & SAM_ISO14A_EXT_REPLY);
 
     uint8_t *cmd = c->data.asBytes + 1;
     uint16_t cmd_len = c->length - 1;

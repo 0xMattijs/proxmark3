@@ -127,7 +127,7 @@ static uint32_t PSKDemod(uint8_t *dest, size_t *size, int *startIdx) {
 }
 
 static int demodNexWatch(void) {
-    uint8_t *dest = BigBuf_get_addr();
+    uint8_t *dest = getSampleBuffer();
     size_t size = MIN(16385, BigBuf_max_traceLen());
     int startIdx = 0;
 
@@ -197,7 +197,7 @@ static int demodNexWatch(void) {
         }
     }
 
-    Dbprintf("        88bit id : " _YELLOW_("%"PRIu32) " ("  _YELLOW_("0x%08"PRIx32)")", cn, cn);
+    Dbprintf("        88bit id : " _YELLOW_("%"PRIu32) " ( "  _YELLOW_("0x%08"PRIx32)" )", cn, cn);
     Dbprintf("            mode : %x", mode);
 
     Dbprintf(" Raw : " _YELLOW_("%08"PRIX32"%08"PRIX32"%08"PRIX32), raw1, raw2, raw3);
@@ -218,7 +218,7 @@ static int demodNexWatch(void) {
 }
 
 void ModInfo(void) {
-    DbpString(_YELLOW_(" Nexwatch credentials detection mode") " - a.k.a NexID (jrjgjk & Zolorah)");
+    DbpString(_YELLOW_(" Nexwatch credentials detection mode") " - a.k.a NexID ( jrjgjk & Zolorah )");
 }
 
 void RunMod(void) {

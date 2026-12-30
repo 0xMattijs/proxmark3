@@ -83,6 +83,18 @@
 // FM11NT082C, E2..FB hold dyn lock, AUTH0, config and key
 #define MFU_FM11NT082C_USER_LAST 0xE1
 
+// NTAG I2C plus and NTAG 22x DNA, more pages follow the configuration
+#define MFU_NTAG_I2C_PLUS           (MFU_TT_NTAG_I2C_1K_PLUS | MFU_TT_NTAG_I2C_2K_PLUS)
+#define MFU_NTAG_223                (MFU_TT_NTAG_223_DNA | MFU_TT_NTAG_223_DNA_SD)
+#define MFU_NTAG_224                (MFU_TT_NTAG_224_DNA | MFU_TT_NTAG_224_DNA_SD)
+#define MFU_NTAG_ASCII_MIRROR       (MFU_TT_NTAG_210 | MFU_TT_NTAG_212 | MFU_TT_NTAG_213 | MFU_TT_NTAG_213_C | \
+                                     MFU_TT_NTAG_213_F | MFU_TT_NTAG_213_TT | MFU_TT_NTAG_215 | MFU_TT_NTAG_216 | \
+                                     MFU_TT_NTAG_216_F | MFU_NTAG_223 | MFU_NTAG_224)
+#define MFU_NTAG_I2C_PLUS_CFG_PAGE  0xE3
+#define MFU_NTAG_I2C_PLUS_PROT_LAST 0xEB
+#define MFU_NTAG_223_CFG_PAGE       0x29
+#define MFU_NTAG_224_CFG_PAGE       0x39
+
 #define MFU_DEFAULT_KEY_DIC "mfulc_default_keys.dic"
 
 // The Capability Container sits in block 3, the NDEF data area starts at block 4
@@ -189,9 +201,9 @@ static const ul_family_t ul_family[] = {
     {"NTAG 210", "NT2H1011G0DUD", "\x00\x04\x04\x02\x01\x00\x0B\x03"},
     {"NTAG 212", "NT2L1211F0DUx", "\x00\x04\x04\x01\x01\x00\x0E\x03"},
     {"NTAG 213", "NT2H1311G0DUx", "\x00\x04\x04\x02\x01\x00\x0F\x03"},
-    {"NTAG", "NT2H1411G0DUx", "\x00\x04\x04\x02\x01\x01\x11\x03"},
+    {"NTAG 214", "NT2H1411G0DUx", "\x00\x04\x04\x02\x01\x01\x11\x03"},
     {"NTAG 215", "NT2H1511G0DUx", "\x00\x04\x04\x02\x01\x00\x11\x03"},
-    {"NTAG 215", "NT2H1511F0Dxy", "\x00\x04\x04\x04\x01\x00\x11\x03"},
+    {"NTAG 215F", "NT2H1511F0Dxy", "\x00\x04\x04\x04\x01\x00\x11\x03"},
     {"NTAG 216", "NT2H1611G0DUx", "\x00\x04\x04\x02\x01\x00\x13\x03"},
     {"NTAG 213F", "NT2H1311F0Dxy", "\x00\x04\x04\x04\x01\x00\x0F\x03"},
     {"NTAG 216F", "NT2H1611F0Dxy", "\x00\x04\x04\x04\x01\x00\x13\x03"},
@@ -237,6 +249,16 @@ static bool compare_ul_family(const uint8_t *d, uint8_t n) {
     return false;
 }
 
+static const ul_family_t *find_ul_family(const uint8_t *version) {
+    // skip the first entry, UL-C has no version
+    for (size_t i = 1; i < ARRAYLEN(ul_family); i++) {
+        if (memcmp(version, ul_family[i].version, 8) == 0) {
+            return &ul_family[i];
+        }
+    }
+    return NULL;
+}
+
 //------------------------------------
 // get version nxp product type
 static const char *getProductTypeStr(uint8_t id) {
@@ -276,7 +298,7 @@ static int ul_print_nxp_silicon_info(const uint8_t *card_uid) {
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "--- " _CYAN_("Tag Silicon Information"));
     PrintAndLogEx(INFO, "       Wafer Counter: %" PRId32 " ( 0x%02" PRIX32 " )", waferCounter, waferCounter);
-    PrintAndLogEx(INFO, "   Wafer Coordinates: x %" PRId16 ", y %" PRId16 " (0x%02" PRIX16 ", 0x%02" PRIX16 ")"
+    PrintAndLogEx(INFO, "   Wafer Coordinates: x %" PRId16 ", y %" PRId16 " ( 0x%02" PRIX16 ", 0x%02" PRIX16 " )"
                   , waferCoordX
                   , waferCoordY
                   , waferCoordX
@@ -343,9 +365,9 @@ static const char *getUlev1CardSizeStr(uint8_t fsize) {
 
     // is  LSB set?
     if (fsize & 1)
-        snprintf(buf, sizeof(buf), "%02X, (%u - %u bytes)", fsize, usize, lsize);
+        snprintf(buf, sizeof(buf), "%02X, ( %u - %u bytes )", fsize, usize, lsize);
     else
-        snprintf(buf, sizeof(buf), "%02X, (%u bytes)", fsize, lsize);
+        snprintf(buf, sizeof(buf), "%02X, ( %u bytes )", fsize, lsize);
     return buf;
 }
 
@@ -805,6 +827,29 @@ static int ntagtt_getTamperStatus(uint8_t *response, uint16_t responseLength) {
     return ul_send_cmd_raw(cmd, sizeof(cmd), response, responseLength, false);
 }
 
+// Every page write logs in again, test the key once before a loop of them.
+// A wrong one would use up the limit of failed tries, and then the tag is locked for good
+static bool mfu_test_key(uint64_t tagtype, uint8_t *key, bool use_schann) {
+
+    iso14a_card_select_t card;
+    uint8_t pack[4] = {0};
+    bool ok = false;
+
+    if (tagtype & (MFU_TT_UL_C | MFU_TT_UL_AES)) {
+        ok = (ul_auth_select(&card, tagtype, true, key, pack, sizeof(pack), use_schann) == PM3_SUCCESS);
+    } else if (ul_select(&card)) {
+        // PACK and CRC, everything else is a failed login for the page writes too
+        ok = (ulev1_requestAuthentication(key, pack, sizeof(pack)) == sizeof(pack));
+    }
+    DropField();
+
+    if (ok == false) {
+        PrintAndLogEx(FAILED, "Login failed, stopping here");
+        PrintAndLogEx(HINT, "Hint: Check the key and the position of the tag");
+    }
+    return ok;
+}
+
 static int ulev1_getVersion(uint8_t *response, uint16_t responseLength, bool schann) {
     uint8_t cmd[] = {MIFARE_ULEV1_VERSION};
     return ul_send_cmd_raw(cmd, sizeof(cmd), response, responseLength, schann);
@@ -954,6 +999,9 @@ static int ul_print_default(uint8_t *data, uint8_t *real_uid) {
             case 0xC6:
                 PrintAndLogEx(SUCCESS, "   IC type: SLE 66R32P 5120 Bytes");
                 break; //512 pages /2 sectors
+            default:
+                PrintAndLogEx(SUCCESS, "   IC type: n/a ( %02X )", data[8]);
+                break;
         }
     }
     if (mful_uid_layout) {
@@ -1112,15 +1160,15 @@ int ul_print_type(uint64_t tagtype, uint8_t spaces) {
     memset(typestr, 0x00, sizeof(typestr));
 
     if (tagtype & MFU_TT_UL)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("MIFARE Ultralight (MF0ICU1)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("MIFARE Ultralight") " ( " _YELLOW_("MF0ICU1") " )", spaces, "");
     else if (tagtype & MFU_TT_UL_C)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("MIFARE Ultralight C (MF0ULC)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("MIFARE Ultralight C") " ( " _YELLOW_("MF0ULC") " )", spaces, "");
     else if (tagtype & MFU_TT_UL_NANO_40)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("MIFARE Ultralight Nano 40bytes (MF0UNH00)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("MIFARE Ultralight Nano 40bytes") " ( " _YELLOW_("MF0UNH00") " )", spaces, "");
     else if (tagtype & MFU_TT_UL_EV1_48)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("MIFARE Ultralight EV1 48bytes (MF0UL1101)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("MIFARE Ultralight EV1 48bytes") " ( " _YELLOW_("MF0UL1101") " )", spaces, "");
     else if (tagtype & MFU_TT_UL_EV1_128)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("MIFARE Ultralight EV1 128bytes (MF0UL2101)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("MIFARE Ultralight EV1 128bytes") " ( " _YELLOW_("MF0UL2101") " )", spaces, "");
     else if (tagtype & MFU_TT_UL_EV1)
         snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("MIFARE Ultralight EV1 UNKNOWN"), spaces, "");
     else if (tagtype & MFU_TT_UL_AES)
@@ -1128,55 +1176,55 @@ int ul_print_type(uint64_t tagtype, uint8_t spaces) {
     else if (tagtype & MFU_TT_NTAG)
         snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG UNKNOWN"), spaces, "");
     else if (tagtype & MFU_TT_NTAG_203)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 203 144bytes (NT2H0301F0DT)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 203 144bytes") " ( " _YELLOW_("NT2H0301F0DT") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_210u)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 210u (micro) 48bytes (NT2L1001G0DU)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 210u") " ( " _YELLOW_("micro") " ) " _YELLOW_("48bytes") " ( " _YELLOW_("NT2L1001G0DU") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_210)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 210 48bytes (NT2L1011G0DU)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 210 48bytes") " ( " _YELLOW_("NT2L1011G0DU") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_212)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 212 128bytes (NT2L1211G0DU)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 212 128bytes") " ( " _YELLOW_("NT2L1211G0DU") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_213)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 213 144bytes (NT2H1311G0DU)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 213 144bytes") " ( " _YELLOW_("NT2H1311G0DU") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_213_F)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 213F 144bytes (NT2H1311F0DTL)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 213F 144bytes") " ( " _YELLOW_("NT2H1311F0DTL") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_213_C)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 213C 144bytes (NT2H1311C1DTL)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 213C 144bytes") " ( " _YELLOW_("NT2H1311C1DTL") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_213_TT)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 213TT 144bytes (NT2H1311TTDU)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 213TT 144bytes") " ( " _YELLOW_("NT2H1311TTDU") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_215)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 215 504bytes (NT2H1511G0DU)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 215 504bytes") " ( " _YELLOW_("NT2H1511G0DU") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_216)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 216 888bytes (NT2H1611G0DU)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 216 888bytes") " ( " _YELLOW_("NT2H1611G0DU") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_216_F)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 216F 888bytes (NT2H1611F0DTL)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 216F 888bytes") " ( " _YELLOW_("NT2H1611F0DTL") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_223_DNA)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 223 DNA 144bytes (NT2H2331G0)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 223 DNA 144bytes") " ( " _YELLOW_("NT2H2331G0") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_223_DNA_SD)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 223 DNA StatusDetect 144bytes (NT2H2331S0)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 223 DNA StatusDetect 144bytes") " ( " _YELLOW_("NT2H2331S0") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_224_DNA)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 224 DNA 208bytes (NT2H2421G0)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 224 DNA 208bytes") " ( " _YELLOW_("NT2H2421G0") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_224_DNA_SD)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 224 DNA StatusDetect 208bytes (NT2H2421S0)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG 224 DNA StatusDetect 208bytes") " ( " _YELLOW_("NT2H2421S0") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_I2C_1K)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG I2C 888bytes (NT3H1101FHK)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG I2C 888bytes") " ( " _YELLOW_("NT3H1101FHK") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_I2C_2K)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG I2C 1904bytes (NT3H1201FHK)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG I2C 1904bytes") " ( " _YELLOW_("NT3H1201FHK") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_I2C_1K_PLUS)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG I2C plus 888bytes (NT3H2111FHK)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG I2C plus 888bytes") " ( " _YELLOW_("NT3H2111FHK") " )", spaces, "");
     else if (tagtype & MFU_TT_NTAG_I2C_2K_PLUS)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG I2C plus 1912bytes (NT3H2211FHK)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("NTAG I2C plus 1912bytes") " ( " _YELLOW_("NT3H2211FHK") " )", spaces, "");
     else if (tagtype & MFU_TT_MY_D)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("INFINEON my-d (SLE 66RxxS)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("INFINEON my-d") " ( " _YELLOW_("SLE 66RxxS") " )", spaces, "");
     else if (tagtype & MFU_TT_MY_D_NFC)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("INFINEON my-d NFC (SLE 66RxxP)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("INFINEON my-d NFC") " ( " _YELLOW_("SLE 66RxxP") " )", spaces, "");
     else if (tagtype & MFU_TT_MY_D_MOVE)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("INFINEON my-d move (SLE 66R01P)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("INFINEON my-d move") " ( " _YELLOW_("SLE 66R01P") " )", spaces, "");
     else if (tagtype & MFU_TT_MY_D_MOVE_NFC)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("INFINEON my-d move NFC (SLE 66R01P)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("INFINEON my-d move NFC") " ( " _YELLOW_("SLE 66R01P") " )", spaces, "");
     else if (tagtype & MFU_TT_MY_D_MOVE_LEAN)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("INFINEON my-d move lean (SLE 66R01L)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("INFINEON my-d move lean") " ( " _YELLOW_("SLE 66R01L") " )", spaces, "");
     else if (tagtype & MFU_TT_FUDAN_UL)
-        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("FUDAN Ultralight Compatible (or other compatible)"), spaces, "");
+        snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("FUDAN Ultralight Compatible") " ( " _YELLOW_("or other compatible") " )", spaces, "");
     else if (tagtype & MFU_TT_ST25TN512)
         snprintf(typestr, sizeof(typestr), "%*sTYPE: " _YELLOW_("ST ST25TN512 64bytes"), spaces, "");
     else if (tagtype & MFU_TT_ST25TN01K)
@@ -1304,11 +1352,11 @@ static void ulc_print_vuln_hint(ulc_cfg_vuln_t v) {
     switch (v) {
         case ULC_CFG_RELAY:
             PrintAndLogEx(HINT, "Hint: Key pages not locked. Relay a reader authentication, overwrite three key pages,");
-            PrintAndLogEx(HINT, "      then recover the fourth with " _YELLOW_("`hf mfu desbrute --reader`") " (eprint 2026/100)");
+            PrintAndLogEx(HINT, "      then recover the fourth with " _YELLOW_("`hf mfu desbrute --reader`") " ( eprint 2026/100 )");
             break;
         case ULC_CFG_OPEN:
             PrintAndLogEx(HINT, "Hint: Key pages writable without authentication. Overwrite three key pages,");
-            PrintAndLogEx(HINT, "      then recover the fourth with " _YELLOW_("`hf mfu desbrute --reader`") " (eprint 2026/100)");
+            PrintAndLogEx(HINT, "      then recover the fourth with " _YELLOW_("`hf mfu desbrute --reader`") " ( eprint 2026/100 )");
             break;
         case ULC_CFG_UNKNOWN:
         case ULC_CFG_LOCKED:
@@ -1433,6 +1481,71 @@ static int ulaes_print_configuration(uint8_t *data, uint8_t start_page) {
     return PM3_SUCCESS;
 }
 
+// UID, NFC counter and so on as text in the user memory, with an "x" between them
+static void ntag_print_ascii_mirror(uint64_t tagtype, const uint8_t *cfg, uint8_t cfg_page) {
+
+    if ((tagtype & MFU_NTAG_ASCII_MIRROR) == 0) {
+        return;
+    }
+
+    // bit 0 is the UID, bit 1 the NFC counter and bit 2 the tamper message. The last two are for NTAG 22x DNA
+    static const struct {
+        const char *desc;
+        uint8_t len;
+    } mirrors[] = {
+        {"no ASCII mirror", 0},
+        {"UID ASCII mirror", 14},
+        {"NFC counter ASCII mirror", 6},
+        {"UID and NFC counter ASCII mirror", 21},
+        {"tag tamper ASCII mirror", 8},
+        {"UID and tag tamper ASCII mirror", 23},
+        {"NFC counter and tag tamper ASCII mirror", 15},
+        {"UID, NFC counter, and tag tamper ASCII mirror", 30},
+        {"UID, NFC counter, and SUNCMAC ASCII mirror", 38},
+        {"UID, NFC counter, tag tamper, and SUNCMAC ASCII mirror", 49},
+    };
+
+    uint8_t mirror_conf = (cfg[0] >> 6);
+    uint8_t mirror_byte = (cfg[0] >> 4) & 0x03;
+    uint8_t mirror_page = cfg[2];
+
+    if (tagtype & MFU_TT_NTAG_213_TT) {
+        //NTAG213TT has different ASCII mirroring options and config bytes interpretation from other ulev1 class tags
+        mirror_conf = (cfg[0] >> 5);
+        mirror_byte = (cfg[0] >> 3) & 0x03;
+    } else if (tagtype & (MFU_TT_NTAG_210 | MFU_TT_NTAG_212)) {
+        // only the UID, the page switches it on
+        mirror_conf = (mirror_page > 3) ? 1 : 0;
+    } else if (tagtype & (MFU_NTAG_223 | MFU_NTAG_224)) {
+        // all or nothing, only the SD types have a tamper status
+        mirror_conf = (cfg[0] & 0x80) ? 8 : 0;
+        if (mirror_conf && (tagtype & (MFU_TT_NTAG_223_DNA_SD | MFU_TT_NTAG_224_DNA_SD))) {
+            mirror_conf = 9;
+        }
+    }
+
+    PrintAndLogEx(INFO, "                    - %s", mirrors[mirror_conf].desc);
+
+    if (mirror_conf) {
+        // the tag leaves out the NFC counter if it is disabled
+        uint8_t shown = mirror_conf;
+        if ((mirror_conf < 8) && ((cfg[4] & 0x10) == 0)) {
+            shown &= ~0x02;
+        }
+
+        // valid mirror start page and byte position within start page.
+        // The dynamic lock bytes are between user memory and configuration, NTAG210 has none
+        const int user_end = (tagtype & MFU_TT_NTAG_210) ? cfg_page : cfg_page - 1;
+        const char *status = _GREEN_("ok");
+        if (shown == 0) {
+            status = _YELLOW_("NFC counter disabled");
+        } else if ((mirror_page < 4) || ((mirror_page * 4) + mirror_byte + mirrors[shown].len > user_end * 4)) {
+            status = _YELLOW_("Invalid value");
+        }
+        PrintAndLogEx(INFO, "                    - mirror start page %02X | byte pos %02X - %s", mirror_page, mirror_byte, status);
+    }
+}
+
 static int ulev1_print_configuration(uint64_t tagtype, uint8_t *data, uint8_t startPage) {
 
     PrintAndLogEx(NORMAL, "");
@@ -1449,99 +1562,12 @@ static int ulev1_print_configuration(uint64_t tagtype, uint8_t *data, uint8_t st
 
     PrintAndLogEx(INFO, "  cfg0 [%u/0x%02X]: " _YELLOW_("%s"), startPage, startPage, sprint_hex_inrow(data, 4));
 
-    //NTAG213TT has different ASCII mirroring options and config bytes interpretation from other ulev1 class tags
-    if (tagtype & MFU_TT_NTAG_213_TT) {
-        uint8_t mirror_conf = ((data[0] & 0xE0) >> 5);
-        uint8_t mirror_byte = ((data[0] & 0x18) >> 3);
-        uint8_t mirror_page = data[2];
+    ntag_print_ascii_mirror(tagtype, data, startPage);
 
-        switch (mirror_conf) {
-            case 0:
-                PrintAndLogEx(INFO, "                    - no ASCII mirror");
-                break;
-            case 1:
-                PrintAndLogEx(INFO, "                    - UID ASCII mirror");
-                break;
-            case 2:
-                PrintAndLogEx(INFO, "                    - NFC counter ASCII mirror");
-                break;
-            case 3:
-                PrintAndLogEx(INFO, "                    - UID and NFC counter ASCII mirror");
-                break;
-            case 4:
-                PrintAndLogEx(INFO, "                    - tag tamper ASCII mirror");
-                break;
-            case 5:
-                PrintAndLogEx(INFO, "                    - UID and tag tamper ASCII mirror");
-                break;
-            case 6:
-                PrintAndLogEx(INFO, "                    - NFC counter and tag tamper ASCII mirror");
-                break;
-            case 7:
-                PrintAndLogEx(INFO, "                    - UID, NFC counter, and tag tamper ASCII mirror");
-                break;
-            default:
-                break;
-        }
-
-        if (mirror_conf) {
-            uint8_t mirror_user_mem_start_byte = (4 * (mirror_page - 4)) + mirror_byte;
-            uint8_t bytes_required_for_mirror_data = 0;
-
-            switch (mirror_conf) {
-                case 1:
-                    bytes_required_for_mirror_data = 14;
-                    break;
-                case 2:
-                    bytes_required_for_mirror_data = 6;
-                    break;
-                case 3:
-                    bytes_required_for_mirror_data = 8;
-                    break;
-                case 4:
-                    bytes_required_for_mirror_data = 21;
-                    break;
-                case 5:
-                    bytes_required_for_mirror_data = 23;
-                    break;
-                case 6:
-                    bytes_required_for_mirror_data = 15;
-                    break;
-                case 7:
-                    bytes_required_for_mirror_data = 30;
-                    break;
-                default:
-                    break;
-            }
-            PrintAndLogEx(INFO, "                mirror start page %02X | byte pos %02X - %s"
-                          , mirror_page, mirror_byte
-                          , (mirror_page >= 0x4 && ((mirror_user_mem_start_byte + bytes_required_for_mirror_data) <= 144)) ? _GREEN_("ok") : _YELLOW_("Invalid value")
-                         );
-        }
-
-    } else if (tagtype & (MFU_TT_NTAG_213_F | MFU_TT_NTAG_216_F)) {
-        uint8_t mirror_conf = ((data[0] & 0xC0) >> 6);
-        uint8_t mirror_byte = (data[0] & 0x30);
+    if (tagtype & (MFU_TT_NTAG_213_F | MFU_TT_NTAG_216_F)) {
         bool sleep_en = (data[0] & 0x08);
         strg_mod_en = (data[0] & 0x04);
         uint8_t fdp_conf = (data[0] & 0x03);
-
-        switch (mirror_conf) {
-            case 0:
-                PrintAndLogEx(INFO, "                    - no ASCII mirror");
-                break;
-            case 1:
-                PrintAndLogEx(INFO, "                    - UID ASCII mirror");
-                break;
-            case 2:
-                PrintAndLogEx(INFO, "                    - NFC counter ASCII mirror");
-                break;
-            case 3:
-                PrintAndLogEx(INFO, "                    - UID and NFC counter ASCII mirror");
-                break;
-            default:
-                break;
-        }
 
         PrintAndLogEx(INFO, "                    - SLEEP mode %s", (sleep_en) ? "enabled" : "disabled");
 
@@ -1550,7 +1576,7 @@ static int ulev1_print_configuration(uint64_t tagtype, uint8_t *data, uint8_t st
                 PrintAndLogEx(INFO, "                    - no field detect");
                 break;
             case 1:
-                PrintAndLogEx(INFO, "                    - enabled by first State-of-Frame (start of communication)");
+                PrintAndLogEx(INFO, "                    - enabled by first State-of-Frame ( start of communication )");
                 break;
             case 2:
                 PrintAndLogEx(INFO, "                    - enabled by selection of the tag");
@@ -1560,30 +1586,6 @@ static int ulev1_print_configuration(uint64_t tagtype, uint8_t *data, uint8_t st
                 break;
             default:
                 break;
-        }
-        // valid mirror start page and byte position within start page.
-        if (tagtype & MFU_TT_NTAG_213_F) {
-            switch (mirror_conf) {
-                case 1:
-                { PrintAndLogEx(INFO, "         mirror start block %02X | byte pos %02X - %s", data[2], mirror_byte, (data[2] >= 0x4 && data[2] <= 0x24) ? "OK" : "Invalid value"); break;}
-                case 2:
-                { PrintAndLogEx(INFO, "         mirror start block %02X | byte pos %02X - %s", data[2], mirror_byte, (data[2] >= 0x4 && data[2] <= 0x26) ? "OK" : "Invalid value"); break;}
-                case 3:
-                { PrintAndLogEx(INFO, "         mirror start block %02X | byte pos %02X - %s", data[2], mirror_byte, (data[2] >= 0x4 && data[2] <= 0x22) ? "OK" : "Invalid value"); break;}
-                default:
-                    break;
-            }
-        } else if (tagtype & MFU_TT_NTAG_216_F) {
-            switch (mirror_conf) {
-                case 1:
-                { PrintAndLogEx(INFO, "         mirror start block %02X | byte pos %02X - %s", data[2], mirror_byte, (data[2] >= 0x4 && data[2] <= 0xDE) ? "OK" : "Invalid value"); break;}
-                case 2:
-                { PrintAndLogEx(INFO, "         mirror start block %02X | byte pos %02X - %s", data[2], mirror_byte, (data[2] >= 0x4 && data[2] <= 0xE0) ? "OK" : "Invalid value"); break;}
-                case 3:
-                { PrintAndLogEx(INFO, "         mirror start block %02X | byte pos %02X - %s", data[2], mirror_byte, (data[2] >= 0x4 && data[2] <= 0xDC) ? "OK" : "Invalid value"); break;}
-                default:
-                    break;
-            }
         }
     }
     PrintAndLogEx(INFO, "                    - strong modulation mode %s", (strg_mod_en) ? "enabled" : "disabled");
@@ -1640,7 +1642,7 @@ static int ulev1_print_configuration(uint64_t tagtype, uint8_t *data, uint8_t st
 
     if (tagtype & MFU_TT_NTAG_213_TT) {
         if (data[1] & 0x06) {
-            PrintAndLogEx(INFO, "TT_MSG [45/0x2D]: %s (cannot be read)", sprint_hex_inrow(tt_message, tt_msg_resp_len));
+            PrintAndLogEx(INFO, "TT_MSG [45/0x2D]: %s ( cannot be read )", sprint_hex_inrow(tt_message, tt_msg_resp_len));
             PrintAndLogEx(INFO, "                    - tamper message is masked in memory");
         } else {
             PrintAndLogEx(INFO, "TT_MSG [45/0x2D]: %s", sprint_hex_inrow(tt_message, tt_msg_resp_len));
@@ -1688,6 +1690,181 @@ static int ulev1_print_configuration(uint64_t tagtype, uint8_t *data, uint8_t st
     return PM3_SUCCESS;
 }
 
+// First configuration page, it holds AUTH0. 0 if there is none or the layout is unknown
+static uint8_t mfu_get_config_page(uint64_t tagtype, const uint8_t *version) {
+
+    if (tagtype & MFU_NTAG_I2C_PLUS) {
+        return MFU_NTAG_I2C_PLUS_CFG_PAGE;
+    }
+
+    if (tagtype & MFU_NTAG_223) {
+        return MFU_NTAG_223_CFG_PAGE;
+    }
+
+    if (tagtype & MFU_NTAG_224) {
+        return MFU_NTAG_224_CFG_PAGE;
+    }
+
+    // NTAG 210u and the first NTAG I2C have no password, none is known for the Nano
+    if (tagtype & (MFU_TT_UL_NANO_40 | MFU_TT_NTAG_210u | MFU_TT_NTAG_I2C_1K | MFU_TT_NTAG_I2C_2K)) {
+        return 0;
+    }
+
+    // unlisted EV1 variant or clone, go by the storage size it reports
+    if (tagtype & MFU_TT_UL_EV1) {
+        if (version[6] == 0x0B) {
+            return MAX_ULEV1a_BLOCKS - 3;
+        }
+        return (version[6] == 0x0E) ? MAX_ULEV1b_BLOCKS - 3 : 0;
+    }
+
+    // the last four pages
+    for (size_t i = 1; i < ARRAYLEN(UL_TYPES_ARRAY); i++) {
+        if ((tagtype & UL_TYPES_ARRAY[i]) == UL_TYPES_ARRAY[i]) {
+            return UL_MEMORY_ARRAY[i] - 3;
+        }
+    }
+    return 0;
+}
+
+// NTAG I2C and NTAG 22x DNA have registers, keys or a counter limit after their configuration.
+// Page with their dynamic lock bytes, the user memory ends before it. 0 for all other tags
+static uint8_t mfu_get_lock_page(const uint8_t *version) {
+
+    // NTAG, from any vendor
+    if (version[2] != 0x04) {
+        return 0;
+    }
+
+    // all NTAG I2C
+    if (version[3] == 0x05) {
+        return MFU_NTAG_I2C_PLUS_CFG_PAGE - 1;
+    }
+
+    if (version[4] == 0x04) {
+        return MFU_NTAG_223_CFG_PAGE - 1;
+    }
+    return (version[4] == 0x05) ? MFU_NTAG_224_CFG_PAGE - 1 : 0;
+}
+
+// First page after the user memory, by the version bytes of a tag or a dump. 0 if it isn't known
+static uint8_t mfu_get_user_end(const uint8_t *version, uint16_t pages) {
+
+    uint8_t lock_page = mfu_get_lock_page(version);
+    if (lock_page) {
+        return lock_page;
+    }
+
+    // no version bytes, go by the number of pages. The key pages are missing in an UL-C dump without key
+    if (version[6] == 0x00) {
+        switch (pages) {
+            case MAX_UL_BLOCKS + 1:
+                return 0x10;
+            // unknown tag, it has page 0x2C but not 0x30
+            case 0:
+            case MAX_NTAG_203 + 1:
+            case MAX_NTAG_213 + 1:
+            case MAX_ULC_BLOCKS + 1:
+            case MFU_ULC_KEY0_PAGE:
+                return 0x28;
+            case MAX_ST25TN01K + 1:
+                return 0x2C;
+            default:
+                return 0;
+        }
+    }
+
+    // storage size. There are bigger EV1 types, but their layout isn't known
+    const bool is_ul = (version[2] == 0x03);
+    switch (version[6]) {
+        case 0x0B:
+            return 0x10;
+        case 0x0E:
+            return 0x24;
+        case 0x0F:
+            return 0x28;
+        case 0x11:
+            return (is_ul || version[5]) ? 0 : 0x82;
+        case 0x13:
+            return (is_ul || version[4] == 0) ? 0 : 0xE2;
+        default:
+            return 0;
+    }
+}
+
+// Testing known passwords is only safe without a limit, past it the memory stays locked for good.
+// A clone can report one chip and have the layout of another, so check every place a limit can be in
+static bool mfu_pwd_test_ok(uint64_t tagtype, const uint8_t *conf) {
+
+    // NTAG 224 DNA has an AES key, no password
+    if ((conf[4] & 0x07) || (tagtype & MFU_NTAG_224)) {
+        return false;
+    }
+
+    if (tagtype & (MFU_NTAG_I2C_PLUS | MFU_NTAG_223 | MFU_TT_UL_EV1)) {
+
+        // AUTH_LIM of NTAG 22x
+        if (conf[6] || (conf[7] & 0x03)) {
+            return false;
+        }
+
+        // PWD and PACK read as zeros, blank user memory is all zeros
+        static const uint8_t zeros[8] = {0};
+        if (memcmp(conf + 8, zeros, 6) != 0 || memcmp(conf, zeros, 8) == 0) {
+            PrintAndLogEx(DEBUG, "Not a plausible configuration, known passwords not tested");
+            return false;
+        }
+    }
+    return true;
+}
+
+// NTAG I2C plus and NTAG 22x DNA. AUTH0, PROT, PWD and PACK as on NTAG 21x, the other fields differ
+static void ntag_print_configuration(uint64_t tagtype, const uint8_t *data, uint8_t page) {
+
+    const bool is_i2c = (tagtype & MFU_NTAG_I2C_PLUS);
+    const bool is_aes = (tagtype & MFU_NTAG_224);
+    const char *auth = (is_aes) ? "authentication" : "password";
+
+    // AUTH0 outside first..last turns the protection off. NTAG I2C plus has its limit as a power of two
+    uint8_t auth0 = data[3];
+    uint8_t first = (is_aes) ? 3 : 0;
+    uint8_t last = MFU_NTAG_I2C_PLUS_PROT_LAST;
+    uint16_t authlim = (data[4] & 0x07) ? 1 << (data[4] & 0x07) : 0;
+    if (is_i2c == false) {
+        auth0 &= 0x7F;
+        last = (is_aes) ? MAX_NTAG_224_DNA : MAX_NTAG_223_DNA;
+        authlim = ((data[7] & 0x03) << 8) | data[6];
+    }
+
+    PrintAndLogEx(NORMAL, "");
+    PrintAndLogEx(INFO, "--- " _CYAN_("Tag Configuration"));
+    PrintAndLogEx(INFO, "  cfg0 [%u/0x%02X]: " _YELLOW_("%s"), page, page, sprint_hex_inrow(data, 4));
+    ntag_print_ascii_mirror(tagtype, data, page);
+    if (auth0 >= first && auth0 <= last) {
+        PrintAndLogEx(INFO, "                    - page %u and above need authentication", auth0);
+    } else {
+        PrintAndLogEx(INFO, "                    - pages don't need authentication");
+    }
+
+    PrintAndLogEx(INFO, "  cfg1 [%u/0x%02X]: " _YELLOW_("%s"), page + 1, page + 1, sprint_hex_inrow(data + 4, 4));
+    if (authlim == 0) {
+        PrintAndLogEx(INFO, "                    - " _GREEN_("Unlimited %s attempts"), auth);
+    } else {
+        PrintAndLogEx(INFO, "                    - Max number of %s attempts is " _YELLOW_("%u"), auth, authlim);
+    }
+
+    if (is_i2c == false) {
+        PrintAndLogEx(INFO, "                    - NFC counter %s", (data[4] & 0x10) ? "enabled" : "disabled");
+        PrintAndLogEx(INFO, "                    - user configuration %s", (data[4] & 0x40) ? "permanently locked" : "writeable");
+    }
+    PrintAndLogEx(INFO, "                    - %s access is protected with %s", (data[4] & 0x80) ? "read and write" : "write", auth);
+
+    if (is_aes == false) {
+        PrintAndLogEx(INFO, "  PWD  [%u/0x%02X]: %s ( cannot be read )", page + 2, page + 2, sprint_hex_inrow(data + 8, 4));
+        PrintAndLogEx(INFO, "  PACK [%u/0x%02X]: %s     ( cannot be read )", page + 3, page + 3, sprint_hex_inrow(data + 12, 2));
+    }
+}
+
 static int ulev1_print_counters(uint64_t tagtype, bool use_schann) {
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "--- " _CYAN_("Tag Counters"));
@@ -1726,6 +1903,13 @@ static int ulev1_print_version(uint8_t *data) {
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "--- " _CYAN_("Tag Version"));
     PrintAndLogEx(INFO, "       Raw bytes: " _YELLOW_("%s"), sprint_hex_inrow(data, 8));
+
+    // only what the tag claims, clones can send the same bytes
+    const ul_family_t *product = find_ul_family(data);
+    if (product) {
+        PrintAndLogEx(INFO, "     Reported as: %s ( %s )", product->name, product->model);
+    }
+
     PrintAndLogEx(INFO, "       Vendor ID: %02X, %s", data[1], getTagInfo(data[1]));
     PrintAndLogEx(INFO, "    Product type: %s", getProductTypeStr(data[2]));
     PrintAndLogEx(INFO, " Product subtype: %02X, %s", data[3], (data[3] == 1) ? "17 pF" : "50pF");
@@ -2011,7 +2195,7 @@ static mfu_otp_identify_t *mfu_match_otp_fingerprint(uint8_t *uid, uint8_t *data
 
         bool m2 = (memcmp(mtmp, data + mfu_otp_ident_table[i].mpos, min) == 0);
         if (m2) {
-            PrintAndLogEx(DEBUG, "(fingerprint) found %s", mfu_otp_ident_table[i].desc);
+            PrintAndLogEx(DEBUG, "( fingerprint ) found %s", mfu_otp_ident_table[i].desc);
             return &mfu_otp_ident_table[i];
         }
     } while (++i < ARRAYLEN(mfu_otp_ident_table));
@@ -2123,7 +2307,7 @@ static mfu_identify_t *mfu_match_fingerprint(const uint8_t *version, const uint8
 
         bool m1 = (memcmp(vtmp, version, vl) == 0);
         if (m1 == false) {
-            PrintAndLogEx(DEBUG, "(fingerprint) wrong version");
+            PrintAndLogEx(DEBUG, "( fingerprint ) wrong version");
             continue;
         }
 
@@ -2133,7 +2317,7 @@ static mfu_identify_t *mfu_match_fingerprint(const uint8_t *version, const uint8
 
         bool m2 = (memcmp(mtmp, data + mfu_ident_table[i].mpos, mfu_ident_table[i].mlen) == 0);
         if (m2) {
-            PrintAndLogEx(DEBUG, "(fingerprint) found %s", mfu_ident_table[i].desc);
+            PrintAndLogEx(DEBUG, "( fingerprint ) found %s", mfu_ident_table[i].desc);
             return &mfu_ident_table[i];
         }
     } while (mfu_ident_table[++i].desc);
@@ -2571,7 +2755,9 @@ static int mfu_write_block(const uint8_t *data, uint8_t datalen, uint8_t keytype
     return resp.status;
 }
 
-uint64_t GetHF14AMfU_Type(void) {
+// tag_version is left alone if the tag has no version bytes
+// retries, when GET_VERSION gets no answer. More for writes that depend on the type
+static uint64_t mfu_get_type(uint8_t *tag_version, uint8_t retries) {
 
     uint64_t tagtype = MFU_TT_UNKNOWN;
     iso14a_card_select_t card;
@@ -2637,6 +2823,18 @@ uint64_t GetHF14AMfU_Type(void) {
         uint8_t version[10] = {0x00};
         int len  = ulev1_getVersion(version, sizeof(version), false);
         DropField();
+
+        // A lost answer looks like a tag without version bytes, an EV1 128 would become a NTAG203
+        for (uint8_t i = 0; (i < retries) && (len < 0); i++) {
+            if (ul_select(&card)) {
+                len = ulev1_getVersion(version, sizeof(version), false);
+                DropField();
+            }
+        }
+
+        if (len == sizeof(version)) {
+            memcpy(tag_version, version, 8);
+        }
 
         switch (len) {
             case 0x0A: {
@@ -2801,6 +2999,12 @@ uint64_t GetHF14AMfU_Type(void) {
 
     return tagtype;
 }
+
+uint64_t GetHF14AMfU_Type(void) {
+    uint8_t version[8] = {0};
+    return mfu_get_type(version, 1);
+}
+
 //
 //  extended tag information
 //
@@ -2817,7 +3021,7 @@ static int CmdHF14AMfUInfo(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("k", "key", "<hex>", "Authentication key (UL-C 16 bytes, EV1/NTAG 4 bytes)"),
+        arg_str0("k", "key", "<hex>", "Authentication key ( UL-C 16 bytes, EV1/NTAG 4 bytes )"),
         arg_lit0("l", NULL, "Swap entered key's endianness"),
         arg_lit0(NULL, "force", "override `hw dbg` settings"),
         arg_lit0(NULL, "schann", "use secure channel. Must have key"),
@@ -2852,7 +3056,7 @@ static int CmdHF14AMfUInfo(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    uint8_t authlim = 0xff;
+    bool pwd_test = false;
     uint8_t data[16] = {0x00};
     bool fm11_default_key = false;
     iso14a_card_select_t card;
@@ -3110,12 +3314,7 @@ static int CmdHF14AMfUInfo(const char *Cmd) {
         // UL-AES config doesn't sit in the last four pages,  those are the AES keys.
         // Its config pages are read further down
         if ((tagtype & MFU_TT_UL_AES) != MFU_TT_UL_AES) {
-            for (uint8_t i = 1; i < ARRAYLEN(UL_TYPES_ARRAY); i++) {
-                if ((tagtype & UL_TYPES_ARRAY[i]) == UL_TYPES_ARRAY[i]) {
-                    startconfigblock = UL_MEMORY_ARRAY[i] - 3;
-                    break;
-                }
-            }
+            startconfigblock = mfu_get_config_page(tagtype, version);
         }
 
         if (startconfigblock) { // if we know where the config block is...
@@ -3126,13 +3325,17 @@ static int CmdHF14AMfUInfo(const char *Cmd) {
                 return PM3_ESOFT;
             } else if (status == 16) {
                 // save AUTHENTICATION LIMITS for later:
-                authlim = (ulev1_conf[4] & 0x07);
+                pwd_test = mfu_pwd_test_ok(tagtype, ulev1_conf);
                 // add pwd / pack if used from cli
                 if (has_auth_key) {
                     memcpy(ulev1_conf + 8, auth_key_ptr, 4);
                     memcpy(ulev1_conf + 12, pack, 2);
                 }
-                ulev1_print_configuration(tagtype, ulev1_conf, startconfigblock);
+                if (tagtype & (MFU_NTAG_I2C_PLUS | MFU_NTAG_223 | MFU_NTAG_224)) {
+                    ntag_print_configuration(tagtype, ulev1_conf, startconfigblock);
+                } else {
+                    ulev1_print_configuration(tagtype, ulev1_conf, startconfigblock);
+                }
             }
         }
 
@@ -3180,7 +3383,7 @@ static int CmdHF14AMfUInfo(const char *Cmd) {
         // 0 = limitless.
         // 1-7 = limit. No automatic tries then.
         // hasAuthKey,  if we was called with key, skip test.
-        if ((authlim == 0) && (has_auth_key == false)) {
+        if (pwd_test && (has_auth_key == false)) {
             PrintAndLogEx(NORMAL, "");
             PrintAndLogEx(SUCCESS, "--- " _CYAN_("Known EV1/NTAG passwords"));
 
@@ -3268,6 +3471,12 @@ static int CmdHF14AMfUInfo(const char *Cmd) {
                 PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf mfu pwdgen") "` for suggestions");
             }
         }
+    } else if (tagtype & MFU_TT_NTAG) {
+        // memory layout not known, only print the version
+        uint8_t version[10] = {0x00};
+        if (ulev1_getVersion(version, sizeof(version), use_schann) == 10) {
+            ulev1_print_version(version);
+        }
     }
 
 out:
@@ -3308,10 +3517,10 @@ static int CmdHF14AMfUWrBl(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("k", "key", "<hex>", "Authentication key (UL-C/UL-AES 16 bytes, EV1/NTAG 4 bytes)"),
+        arg_str0("k", "key", "<hex>", "Authentication key ( UL-C/UL-AES 16 bytes, EV1/NTAG 4 bytes )"),
         arg_lit0("l", NULL, "Swap entered key's endianness"),
         arg_int1("b", "block", "<dec>", "Block number to write"),
-        arg_str1("d", "data", "<hex>", "Block data (4 or 16 hex bytes, 16 hex bytes will do a compatibility write)"),
+        arg_str1("d", "data", "<hex>", "Block data ( 4 or 16 hex bytes, 16 hex bytes will do a compatibility write )"),
         arg_lit0(NULL, "force", "Force operation even if address is out of range"),
         arg_lit0(NULL, "schann", "use secure channel. Must have key"),
         arg_param_end
@@ -3399,9 +3608,9 @@ static int CmdHF14AMfUWrBl(const char *Cmd) {
     }
 
     if (blockno <= 3)
-        PrintAndLogEx(INFO, "Special block: %0d (0x%02X) [ %s]", blockno, blockno, sprint_hex(data, datalen));
+        PrintAndLogEx(INFO, "Special block: %0d ( 0x%02X ) [ %s]", blockno, blockno, sprint_hex(data, datalen));
     else
-        PrintAndLogEx(INFO, "Block: %0d (0x%02X) [ %s]", blockno, blockno, sprint_hex(data, datalen));
+        PrintAndLogEx(INFO, "Block: %0d ( 0x%02X ) [ %s]", blockno, blockno, sprint_hex(data, datalen));
 
     if (has_auth_key) {
         if (((tagtype & MFU_TT_UL_C) == MFU_TT_UL_C)) {
@@ -3458,9 +3667,17 @@ static int CmdHF14AMfUWrBl(const char *Cmd) {
                 PrintAndLogEx(HINT, "Hint: Check password / key!");
                 break;
             }
-            case PM3_ETIMEOUT:
-            default: {
+            case PM3_ECARDEXCHANGE: {
+                PrintAndLogEx(FAILED, "Write ( " _RED_("fail") " )");
+                PrintAndLogEx(HINT, "Hint: Block may be locked, or need a password / key");
+                break;
+            }
+            case PM3_ETIMEOUT: {
                 PrintAndLogEx(WARNING, "command execution time out");
+                break;
+            }
+            default: {
+                PrintAndLogEx(FAILED, "Write ( " _RED_("fail") " )");
                 break;
             }
         }
@@ -3484,7 +3701,7 @@ static int CmdHF14AMfURdBl(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("k", "key", "<hex>", "Authentication key (UL-C/UL-AES 16 bytes, EV1/NTAG 4 bytes)"),
+        arg_str0("k", "key", "<hex>", "Authentication key ( UL-C/UL-AES 16 bytes, EV1/NTAG 4 bytes )"),
         arg_lit0("l", NULL, "Swap entered key's endianness"),
         arg_int1("b", "block", "<dec>", "Block number to read"),
         arg_lit0(NULL, "force", "Force operation even if address is out of range"),
@@ -3836,7 +4053,7 @@ static int CmdHF14AMfUDump(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfu dump",
-                  "Dump MIFARE Ultralight/NTAG tag to files (bin/json)\n"
+                  "Dump MIFARE Ultralight/NTAG tag to files ( bin/json )\n"
                   "It autodetects card type."
                   "Supports:\n"
                   "Ultralight, Ultralight C, Ultralight AES, Ultralight EV1\n"
@@ -3853,7 +4070,7 @@ static int CmdHF14AMfUDump(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_str0("f", "file", "<fn>", "Specify a filename for dump file"),
-        arg_str0("k", "key", "<hex>", "Key for authentication (UL-C/UL-AES 16 bytes, EV1/NTAG 4 bytes)"),
+        arg_str0("k", "key", "<hex>", "Key for authentication ( UL-C/UL-AES 16 bytes, EV1/NTAG 4 bytes )"),
         arg_lit0("l", NULL, "Swap entered key's endianness"),
         arg_int0("p", "page", "<dec>", "Manually set start page number to start from"),
         arg_int0("q", "qty", "<dec>", "Manually set number of pages to dump"),
@@ -4189,23 +4406,25 @@ static int CmdHF14AMfUDump(const char *Cmd) {
     pm3_save_dump(filename, (uint8_t *)&dump_file_data, datalen, jsfMfuMemory);
 
     if (is_partial) {
-        PrintAndLogEx(WARNING, "Partial dump created. (%d of %d blocks)", pages, card_mem_size);
+        PrintAndLogEx(WARNING, "Partial dump created. ( %d of %d blocks )", pages, card_mem_size);
     }
 
     ulc_print_vuln_hint(ulc_vuln);
     return PM3_SUCCESS;
 }
 
-static void wait4response(uint32_t cmd, uint8_t b) {
+static bool wait4response(uint32_t cmd, uint8_t b) {
     PacketResponseNG resp;
     if (WaitForResponseTimeout(cmd, &resp, 1500) == false) {
         PrintAndLogEx(WARNING, "command execution time out");
-        return;
+        return false;
     }
 
     if (resp.status != PM3_SUCCESS) {
         PrintAndLogEx(WARNING, "failed to write block " _YELLOW_("%d"), b);
+        return false;
     }
+    return true;
 }
 
 //
@@ -4227,8 +4446,8 @@ int CmdHF14MfUTamper(const char *Cmd) {
         arg_param_begin,
         arg_lit0("e", "enable", "Enable the tamper feature"),
         arg_lit0("d", "disable", "Disable the tamper feature"),
-        arg_str0("m", "message", "<hex>", "Set the tamper message (4 bytes)"),
-        arg_lit0(NULL, "lockmessage", "Permanently lock the tamper message and mask it from memory (does not lock tamper feature itself)"),
+        arg_str0("m", "message", "<hex>", "Set the tamper message ( 4 bytes )"),
+        arg_lit0(NULL, "lockmessage", "Permanently lock the tamper message and mask it from memory ( does not lock tamper feature itself )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -4361,7 +4580,7 @@ int CmdHF14MfUTamper(const char *Cmd) {
 static int CmdHF14AMfURestore(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfu restore",
-                  "Restore MIFARE Ultralight/NTAG dump file (bin/eml/json) to tag.\n",
+                  "Restore MIFARE Ultralight/NTAG dump file ( bin/eml/json ) to tag.\n",
                   "hf mfu restore -f myfile -s                 -> special write\n"
                   "hf mfu restore -f myfile -k AABBCCDD -s     -> special write, use key\n"
                   "hf mfu restore -f myfile -k AABBCCDD -ser   -> special write, use key, write dump pwd, ...\n"
@@ -4373,7 +4592,7 @@ static int CmdHF14AMfURestore(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_str1("f", "file", "<fn>", "Specify a filename for dump file"),
-        arg_str0("k", "key", "<hex>", "key for authentication (UL-C/UL-AES 16 bytes, EV1/NTAG 4 bytes)"),
+        arg_str0("k", "key", "<hex>", "key for authentication ( UL-C/UL-AES 16 bytes, EV1/NTAG 4 bytes )"),
         arg_lit0("l", NULL, "swap entered key's endianness"),
         arg_lit0("s", NULL, "enable special write UID -MAGIC TAG ONLY-"),
         arg_lit0("e", NULL, "enable special write version/signature -MAGIC NTAG 21* ONLY-"),
@@ -4381,6 +4600,7 @@ static int CmdHF14AMfURestore(const char *Cmd) {
         arg_lit0("v", "verbose", "verbose output"),
         arg_lit0("z", "dense", "dense dump output style"),
         arg_lit0(NULL, "schann", "use secure channel. Must have key"),
+        arg_lit0(NULL, "force", "ignore that the tag is smaller or another type"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -4401,6 +4621,7 @@ static int CmdHF14AMfURestore(const char *Cmd) {
     bool verbose = arg_get_lit(ctx, 7);
     bool dense_output = (g_session.dense_output || arg_get_lit(ctx, 8));
     bool use_schann = arg_get_lit(ctx, 9);
+    bool force = arg_get_lit(ctx, 10);
     CLIParserFree(ctx);
 
     bool has_key = false;
@@ -4459,7 +4680,8 @@ static int CmdHF14AMfURestore(const char *Cmd) {
         return PM3_ESOFT;
     }
 
-    uint64_t tagtype = GetHF14AMfU_Type();
+    uint8_t version[8] = {0};
+    uint64_t tagtype = mfu_get_type(version, 3);
     if (tagtype == MFU_TT_UL_ERROR) {
         free(dump);
         return PM3_ESOFT;
@@ -4538,6 +4760,11 @@ static int CmdHF14AMfURestore(const char *Cmd) {
             packetw.keylen = 4;
         }
         memcpy(packetw.key, auth_key_ptr, ak_len);
+
+        if (mfu_test_key(tagtype, packetw.key, use_schann) == false) {
+            free(dump);
+            return PM3_ESOFT;
+        }
     }
 
     // write version, signature, pack
@@ -4567,6 +4794,12 @@ static int CmdHF14AMfURestore(const char *Cmd) {
             packetw.keytype = 2;
             packetw.keylen = 4;
             memcpy(packetw.key, packetw.data, 4);
+
+            // only magic tags have taken it
+            if (mfu_test_key(tagtype, packetw.key, use_schann) == false) {
+                free(dump);
+                return PM3_ESOFT;
+            }
         }
 
         // pack
@@ -4600,13 +4833,59 @@ static int CmdHF14AMfURestore(const char *Cmd) {
         }
     }
 
+    uint16_t tag_pages = 0;
+    for (size_t i = 1; i < ARRAYLEN(UL_TYPES_ARRAY); i++) {
+        if ((tagtype & UL_TYPES_ARRAY[i]) == UL_TYPES_ARRAY[i]) {
+            tag_pages = UL_MEMORY_ARRAY[i] + 1;
+            break;
+        }
+    }
+
+    // a plain dump has no version bytes, but it's the same type if it has as many pages as the tag.
+    // The table has no real number for unlisted types
+    if ((mem->version[6] == 0) && (pages == tag_pages) && ((tagtype & (MFU_TT_NTAG | MFU_TT_UL_EV1)) == 0)) {
+        memcpy(mem->version, version, sizeof(mem->version));
+    }
+
+    // end of the user memory in the dump and on the tag, they can differ
+    uint8_t lock_page = mfu_get_lock_page(mem->version);
+    uint8_t dump_end = mfu_get_user_end(mem->version, pages);
+    uint8_t tag_end = mfu_get_user_end(version, tag_pages);
+
+    const bool no_version = (mem->version[6] == 0);
+    const bool is_ulc_dump = no_version && (pages == MAX_ULC_BLOCKS + 1 || pages == MFU_ULC_KEY0_PAGE);
+    const bool is_st25tn_dump = no_version && (pages == MAX_ST25TN01K + 1);
+
+    // partial dump of a tag without version bytes
+    if (dump_end == 0 && no_version && version[6] == 0 && pages < tag_pages) {
+        dump_end = tag_end;
+    }
+
+    // same product, version and size. The vendor and the capacitance don't matter
+    bool same_type = (mem->version[2] == version[2]) && (memcmp(mem->version + 4, version + 4, 3) == 0);
+    if (is_ulc_dump) {
+        same_type = ((tagtype & MFU_TT_UL_C) == MFU_TT_UL_C);
+    } else if (no_version) {
+        same_type = (version[6] == 0) && (pages == tag_pages);
+    }
+
+    // a magic tag can be another type than it tells, and have more memory
+    if (tagtype & (MFU_TT_MAGIC | MFU_TT_MAGIC_2)) {
+        force = true;
+    }
+
+    // a write to page 0x30 can kill an ST25TN for good
+    if (tagtype & (MFU_TT_ST25TN512 | MFU_TT_ST25TN01K)) {
+        force = false;
+    }
+
     PrintAndLogEx(INFO, "Restoring data blocks.");
     PrintAndLogEx(INFO, "." NOLF);
     // write all other data
     // Skip block 0,1,2,3 (only magic tags can write to them)
     // Skip last 5 blocks usually is configuration
     uint8_t first_page = 4;
-    uint8_t last_page = pages - 5;
+    uint8_t last_page = (pages > 5) ? pages - 5 : 0;
 
     if (is_ulaes) {
         // UL-AES user memory stops before the lock, config and key pages
@@ -4620,6 +4899,13 @@ static int CmdHF14AMfURestore(const char *Cmd) {
         if (pages < last_page) {
             last_page = pages;
         }
+    } else if (dump_end) {
+        last_page = MIN(dump_end, pages);
+    }
+
+    uint8_t dump_last_page = last_page;
+    if (tag_end && (force == false)) {
+        last_page = MIN(tag_end, last_page);
     }
 
     for (uint8_t b = first_page; b < last_page; b++) {
@@ -4634,6 +4920,10 @@ static int CmdHF14AMfURestore(const char *Cmd) {
         fflush(stdout);
     }
     PrintAndLogEx(NORMAL, "");
+
+    if (last_page < dump_last_page) {
+        PrintAndLogEx(WARNING, "Dump is bigger than the tag, pages 0x%02X..0x%02X not restored", last_page, dump_last_page - 1);
+    }
 
     // write special data last
     if (write_special) {
@@ -4655,6 +4945,13 @@ static int CmdHF14AMfURestore(const char *Cmd) {
 
         // otp, uid, lock. Config pages are left alone, AUTH0 and dyn lock are one way
         uint8_t fm11nt082c_blocks[] = {3, 0, 1, 2};
+
+        // otp, uid, lock, dynlockbits, cfg0, cfg1. PWD and PACK read as zeros
+        uint8_t ntag_blocks[] = {3, 0, 1, 2, lock_page, lock_page + 1, lock_page + 2};
+
+        // otp, uid, lock, AUTH1, AUTH0, lock. The last ones can lock AUTH0 / AUTH1
+        // The counter is one way, and only a part of the key would be written
+        uint8_t ulc_blocks[] = {3, 0, 1, 2, 0x2B, 0x2A, 0x28};
         uint8_t *pblocks = blocks;
         uint8_t blockcnt = ARRAYLEN(blocks);
         if (is_ulaes) {
@@ -4663,16 +4960,72 @@ static int CmdHF14AMfURestore(const char *Cmd) {
         } else if (is_fm11nt082c) {
             pblocks = fm11nt082c_blocks;
             blockcnt = ARRAYLEN(fm11nt082c_blocks);
+        } else if (lock_page) {
+            pblocks = ntag_blocks;
+            blockcnt = ARRAYLEN(ntag_blocks);
+        } else if (is_ulc_dump) {
+            pblocks = ulc_blocks;
+            blockcnt = ARRAYLEN(ulc_blocks);
         }
 
+        // otp and lock are one way, and the CC of a NTAG has its size
+        if ((same_type == false) && (force == false)) {
+            PrintAndLogEx(WARNING, "Dump does not match the tag, special blocks not restored");
+            blockcnt = 0;
+        } else if (is_st25tn_dump) {
+            // only otp, uid and lock, not the kill password and page
+            blockcnt = 4;
+        }
+
+        // A magic tag sends the BCC from its memory, nobody can select it if that is wrong.
+        // NTAG I2C has another layout, without BCC
+        const uint8_t *d = mem->data;
+        bool bad_bcc = (d[3] != (0x88 ^ d[0] ^ d[1] ^ d[2])) || (d[8] != (d[4] ^ d[5] ^ d[6] ^ d[7]));
+        bad_bcc = bad_bcc && (tagtype & (MFU_TT_MAGIC | MFU_TT_MAGIC_2));
+        if (bad_bcc) {
+            PrintAndLogEx(WARNING, "No BCC in the dump, uid and lock bytes not restored");
+        }
+
+        // It is also wrong between block 1 write and block 2 write, ignore that
+        hf14a_config_t config;
+        res = hf14a_getconfig(&config);
+        if (res != PM3_SUCCESS) {
+            free(dump);
+            return res;
+        }
+        int8_t oldconfig_bcc = config.forcebcc;
+        config.forcebcc = 2;
+        hf14a_setconfig(&config, false);
+
+        bool failed[3] = {false};
         for (uint8_t i = 0; i < blockcnt; i++) {
             uint8_t b = pblocks[i];
+            // not in a partial dump
+            if (b >= pages || (bad_bcc && b < 3)) {
+                continue;
+            }
             memcpy(packetw.data, mem->data + (b * 4), 4);
             packetw.block_no = b;
             clearCommandBuffer();
             SendCommandNG(CMD_HF_MIFAREU_WRITEBL, (uint8_t *)&packetw, sizeof(packetw));
-            wait4response(CMD_HF_MIFAREU_WRITEBL, b);
+            bool ok = wait4response(CMD_HF_MIFAREU_WRITEBL, b);
+            if (b < ARRAYLEN(failed)) {
+                failed[b] = (ok == false);
+            }
             PrintAndLogEx(INFO, "special block written " _YELLOW_("%u") " - %s", b, sprint_hex(packetw.data, 4));
+        }
+
+        // restore BCC config
+        config.forcebcc = oldconfig_bcc;
+        hf14a_setconfig(&config, false);
+
+        // only one of UID part 2 and BCC1 was written
+        if ((failed[1] != failed[2]) && (tagtype & (MFU_TT_MAGIC | MFU_TT_MAGIC_2))) {
+            uint8_t b = (failed[1]) ? 1 : 2;
+            PrintAndLogEx(HINT, "Hint: If the tag can't be selected now, repair it with");
+            PrintAndLogEx(HINT, "      `" _YELLOW_("hf 14a config --bcc ignore") "`");
+            PrintAndLogEx(HINT, "      `" _YELLOW_("hf mfu wrbl -b %u -d %s") "`", b, sprint_hex_inrow(mem->data + (b * 4), 4));
+            PrintAndLogEx(HINT, "      `" _YELLOW_("hf 14a config --bcc std") "`");
         }
     }
 
@@ -4688,6 +5041,25 @@ static int CmdHF14AMfURestore(const char *Cmd) {
         PrintAndLogEx(INFO, "Config pages 0x%02X..0x%02X not restored", MFU_FM11NT082C_USER_LAST + 1, MAX_FM11NT082C);
     }
 
+    if (lock_page) {
+        // lock bytes, cfg0 and cfg1 are special blocks
+        uint8_t rest_page = lock_page + ((write_special) ? 3 : 0);
+        if (rest_page < pages) {
+            PrintAndLogEx(INFO, "Config pages 0x%02X..0x%02X not restored", rest_page, pages - 1);
+        }
+    }
+
+    if (is_st25tn_dump) {
+        PrintAndLogEx(INFO, "Config pages 0x2C..0x%02X not restored", pages - 1);
+    }
+
+    if (is_ulc_dump && write_special) {
+        PrintAndLogEx(INFO, "Counter page 0x29 and key pages 0x2C..0x2F not restored");
+    } else if (is_ulc_dump) {
+        PrintAndLogEx(INFO, "Config pages 0x28..0x2F not restored");
+        PrintAndLogEx(HINT, "Hint: Set the key with `" _YELLOW_("hf mfu setkey") "` before you restore the config with `" _YELLOW_("-s") "`");
+    }
+
     PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf mfu dump --ns") "` to verify");
     PrintAndLogEx(INFO, "Done!");
     return PM3_SUCCESS;
@@ -4699,7 +5071,7 @@ static int CmdHF14AMfUeLoad(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfu eload",
-                  "Load emulator memory with data from (bin/eml/json) dump file\n",
+                  "Load emulator memory with data from ( bin/eml/json ) dump file\n",
                   "hf mfu eload -f hf-mfu-04010203040506.bin\n"
                   "hf mfu eload -f hf-mfu-04010203040506.bin -q 57   -> load 57 blocks from myfile"
                  );
@@ -4950,7 +5322,7 @@ static int stat_ulc_nonces(uint16_t num_sampled_nonces, uint64_t *nonces) {
     }
     PrintAndLogEx(INFO, "Top %u most common nonces:", show_count);
     for (uint32_t i = 0; i < show_count; i++) {
-        PrintAndLogEx(INFO, "  %016" PRIx64 " (count: %u)", BSWAP_64(counts[i].nonce), counts[i].count);
+        PrintAndLogEx(INFO, "  %016" PRIx64 " ( count: %u )", BSWAP_64(counts[i].nonce), counts[i].count);
     }
     free(counts);
     return PM3_SUCCESS;
@@ -4969,16 +5341,16 @@ static int CmdHF14AMfUCAuth(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0(NULL, "key", "<hex>", "Authentication key (16 bytes in hex)"),
+        arg_str0(NULL, "key", "<hex>", "Authentication key ( 16 bytes in hex )"),
         arg_lit0("l", NULL, "Swap entered key's endianness"),
-        arg_lit0("k", NULL, "Keep field on at the end (only if a key is provided)"),
-        arg_int0("r", "retries", "<n>", "Number of retries with provided key (def: 0)"),
-        arg_lit0("n", "nocheck", "Skip checking tag answer correctness (only if a key is provided)"),
-        arg_lit0("0", "read0", "Use fast READ0 (skip anticol)"),
-        arg_lit0(NULL, "noauth", "Skip authentication (when collecting nonces)"),
+        arg_lit0("k", NULL, "Keep field on at the end ( only if a key is provided )"),
+        arg_int0("r", "retries", "<n>", "Number of retries with provided key ( def: 0 )"),
+        arg_lit0("n", "nocheck", "Skip checking tag answer correctness ( only if a key is provided )"),
+        arg_lit0("0", "read0", "Use fast READ0 ( skip anticol )"),
+        arg_lit0(NULL, "noauth", "Skip authentication ( when collecting nonces )"),
         arg_lit0(NULL, "reset", "Reset field between each attempt"),
         arg_lit0(NULL, "collect", "Collect nonces and show top 10"),
-        arg_strx0(NULL, "pair", "<ERndB:ERndARndBp>", "Nonce pair (option can be provided up to 10 times)"),
+        arg_strx0(NULL, "pair", "<ERndB:ERndARndBp>", "Nonce pair ( option can be provided up to 10 times )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -5015,7 +5387,7 @@ static int CmdHF14AMfUCAuth(const char *Cmd) {
         return PM3_EINVARG;
     }
     if (retries < 0 || retries > 10000) {
-        PrintAndLogEx(ERR, "Invalid retries (must be 0..10000)");
+        PrintAndLogEx(ERR, "Invalid retries ( must be 0..10000 )");
         return PM3_EINVARG;
     }
     if ((retries > 0) && (ak_len == 0) && !skip_auth && available_pairs == 0) {
@@ -5170,7 +5542,7 @@ static int mfu_auth_chk(uint8_t key_index, const char *filename, int fnlen, int 
                 PrintAndLogEx(NORMAL, "");
                 goto out;
             }
-            PrintAndLogEx(INPLACE, "Testing %5u/%5u ( " _YELLOW_("%02.1f %%") " )", i + nkeys, keycnt, (float)(i + nkeys) * 100 / keycnt);
+            PrintAndLogEx(INPLACE, "Testing %5u/%5u ( " _YELLOW_("%02.1f") "%% )", i + nkeys, keycnt, (float)(i + nkeys) * 100 / keycnt);
         } // end chunks of keys
     }
     PrintAndLogEx(NORMAL, "");
@@ -5193,11 +5565,11 @@ static int CmdHF14AMfUAuthChk(const char *Cmd) {
                   "Checks MIFARE Ultralight C / Ultralight AES tag keys against a dictionary file.\n"
                   "The tag type is read off the card and picks the key slot to attack.\n"
                   "  UL-C ..... single 3DES key, --idx does not apply\n"
-                  "  UL-AES ... key index 0 DataProtKey (default)\n"
+                  "  UL-AES ... key index 0 DataProtKey ( default )\n"
                   "             key index 1 UIDRetrKey\n"
                   "             key index 2 OriginalityKey\n"
                   "Without -f, " _YELLOW_(MFU_DEFAULT_KEY_DIC) " is used for both tag types.\n"
-                  "A segment check (-s) holds 4 byte keys, so it needs its own dictionary via -f.",
+                  "A segment check ( -s ) holds 4 byte keys, so it needs its own dictionary via -f.",
                   "hf mfu chk\n"
                   "hf mfu chk -f mfulc_default_keys.dic\n"
                   "hf mfu chk -f mfulaes_hw1.dic --idx 1\n"
@@ -5206,13 +5578,13 @@ static int CmdHF14AMfUAuthChk(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_str0("f", "file", "<fn>", "filename of dictionary"),
-        arg_int0("i", "idx", "<0..2>", "Key index, Ultralight AES only (def: 0)"),
-        arg_int0("s", "segment", "<0..3>", "Segment index (full key if not specified)"),
-        arg_int0("r", "retries", "<0..255>", "Number of retries (def: 0)"),
-        arg_str0("k", "key", "<hex>", "Starting key, 16 hex bytes (def: zero key), for segment check"),
-        arg_lit0("x", "xor", "XOR starting key with segment candidates (def: override)"),
+        arg_int0("i", "idx", "<0..2>", "Key index, Ultralight AES only ( def: 0 )"),
+        arg_int0("s", "segment", "<0..3>", "Segment index ( full key if not specified )"),
+        arg_int0("r", "retries", "<0..255>", "Number of retries ( def: 0 )"),
+        arg_str0("k", "key", "<hex>", "Starting key, 16 hex bytes ( def: zero key ), for segment check"),
+        arg_lit0("x", "xor", "XOR starting key with segment candidates ( def: override )"),
         arg_lit0("n", "nocheck", "Skip checking tag answer correctness"),
-        arg_lit0("0", "read0", "Use fast READ0 (skip anticol)"),
+        arg_lit0("0", "read0", "Use fast READ0 ( skip anticol )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -5232,15 +5604,15 @@ static int CmdHF14AMfUAuthChk(const char *Cmd) {
     CLIParserFree(ctx);
 
     if (key_idx < -1 || key_idx > 2) {
-        PrintAndLogEx(ERR, "Invalid key index (must be 0..2)");
+        PrintAndLogEx(ERR, "Invalid key index ( must be 0..2 )");
         return PM3_EINVARG;
     }
     if (segment < -1 || segment > 3) {
-        PrintAndLogEx(ERR, "Invalid segment (must be 0..3)");
+        PrintAndLogEx(ERR, "Invalid segment ( must be 0..3 )");
         return PM3_EINVARG;
     }
     if (retries < 0 || retries > 255) {
-        PrintAndLogEx(ERR, "Invalid retries (must be 0..255)");
+        PrintAndLogEx(ERR, "Invalid retries ( must be 0..255 )");
         return PM3_EINVARG;
     }
     if (ref_keylen && ref_keylen != MIFAREU3P_KEY_SIZE) {
@@ -5293,7 +5665,7 @@ static int CmdHF14AMfUAESAuth(const char *Cmd) {
     CLIParserInit(&ctx, "hf mfu aesauth",
                   "Tests AES key on Mifare Ultralight AES tags.\n"
                   "If no key is specified, null key will be tried.\n"
-                  "  Key index 0... DataProtKey (default)\n"
+                  "  Key index 0... DataProtKey ( default )\n"
                   "  Key index 1... UIDRetrKey\n"
                   "  Key index 2... OriginalityKey\n",
                   "hf mfu aesauth\n"
@@ -5303,14 +5675,14 @@ static int CmdHF14AMfUAESAuth(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0(NULL, "key", "<hex>",   "AES key (16 hex bytes)"),
-        arg_int0("i", "idx", "<0..2>", "Key index (def: 0)"),
+        arg_str0(NULL, "key", "<hex>",   "AES key ( 16 hex bytes )"),
+        arg_int0("i", "idx", "<0..2>", "Key index ( def: 0 )"),
         arg_lit0("l", NULL, "Swap entered key's endianness"),
-        arg_lit0("k", NULL, "Keep field on (only if a key is provided)"),
+        arg_lit0("k", NULL, "Keep field on ( only if a key is provided )"),
         arg_lit0(NULL, "schann", "use secure channel. Must have key"),
-        arg_int0("r", "retries", "<n>", "Number of retries (def: 0)"),
+        arg_int0("r", "retries", "<n>", "Number of retries ( def: 0 )"),
         arg_lit0("n", "nocheck", "Skip checking tag answer correctness"),
-        arg_lit0("0", "read0", "Use fast READ0 (skip anticol)"),
+        arg_lit0("0", "read0", "Use fast READ0 ( skip anticol )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -5348,7 +5720,7 @@ static int CmdHF14AMfUAESAuth(const char *Cmd) {
     }
 
     if (retries < 0 || retries > 10000) {
-        PrintAndLogEx(ERR, "Invalid retries (must be 0..10000)");
+        PrintAndLogEx(ERR, "Invalid retries ( must be 0..10000 )");
         return PM3_EINVARG;
     }
     uint32_t auths = 0;
@@ -5378,7 +5750,7 @@ static int CmdHF14AMfUAESGetUID(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfu aesgetuid",
                   "Retreives real UID on Mifare Ultralight AES tags when random ID is enabled.\n"
-                  "Uses key index 1 (UIDRetrKey).\n"
+                  "Uses key index 1 ( UIDRetrKey ).\n"
                   "If no key is specified, null key will be tried.\n",
                   "hf mfu aesgetuid\n"
                   "hf mfu aesgetuid --key <16 hex bytes>\n"
@@ -5387,12 +5759,12 @@ static int CmdHF14AMfUAESGetUID(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0(NULL, "key", "<hex>",   "AES key (16 hex bytes)"),
+        arg_str0(NULL, "key", "<hex>",   "AES key ( 16 hex bytes )"),
         arg_lit0("l", NULL, "Swap entered key's endianness"),
         arg_lit0(NULL, "schann", "use secure channel. Must have key"),
-        arg_int0("r", "retries", "<n>", "Number of retries (def: 0)"),
+        arg_int0("r", "retries", "<n>", "Number of retries ( def: 0 )"),
         arg_lit0("n", "nocheck", "Skip checking tag answer correctness"),
-        arg_lit0("0", "read0", "Use fast READ0 (skip anticol)"),
+        arg_lit0("0", "read0", "Use fast READ0 ( skip anticol )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -5430,7 +5802,7 @@ static int CmdHF14AMfUAESGetUID(const char *Cmd) {
     }
 
     if (retries < 0 || retries > 10000) {
-        PrintAndLogEx(ERR, "Invalid retries (must be 0..10000)");
+        PrintAndLogEx(ERR, "Invalid retries ( must be 0..10000 )");
         return PM3_EINVARG;
     }
     uint32_t auths = 0;
@@ -5879,7 +6251,7 @@ static int CmdHF14AMfUCDesBrute(const char *Cmd) {
         arg_str0(NULL, "cryptogram", "<hex>", "Reader mode ERndA|ERndB', 16 hex bytes"),
         arg_str1("k", "key", "<hex>", "Base 3DES key, 16 hex bytes"),
         arg_int1("s", "segment", "<1..4>", "4-byte key segment to brute force"),
-        arg_int0("t", "threads", "<n>", "Worker threads (default: all logical CPUs)"),
+        arg_int0("t", "threads", "<n>", "Worker threads ( default: all logical CPUs )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -5928,7 +6300,7 @@ static int CmdHF14AMfUCDesBrute(const char *Cmd) {
     }
     int max_threads = num_CPUs();
     if (threads > max_threads) {
-        PrintAndLogEx(INFO, "Capping threads at available CPU count (%d)", max_threads);
+        PrintAndLogEx(INFO, "Capping threads at available CPU count ( %d )", max_threads);
         threads = max_threads;
     }
 
@@ -5939,7 +6311,7 @@ static int CmdHF14AMfUCDesBrute(const char *Cmd) {
             PrintAndLogEx(WARNING, "LFSR detection failed");
             return PM3_ESOFT;
         }
-        PrintAndLogEx(INFO, "LFSR detection: %s", lfsr_type == MFULC_DESBRUTE_LFSR_ULCG ? "ULCG" : "MFC (USCUID-UL/FJ8010)");
+        PrintAndLogEx(INFO, "LFSR detection: %s", lfsr_type == MFULC_DESBRUTE_LFSR_ULCG ? "ULCG" : "MFC ( USCUID-UL/FJ8010 )");
     }
 
     pthread_t *tids = calloc(threads, sizeof(pthread_t));
@@ -5960,14 +6332,14 @@ static int CmdHF14AMfUCDesBrute(const char *Cmd) {
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "--- " _CYAN_("MFU DESBRUTE"));
     PrintAndLogEx(INFO, "Mode....... " _YELLOW_("%s"), counterfeit_mode ? "counterfeit nonce" : "reader nonce");
-    PrintAndLogEx(INFO, "Segment.... " _YELLOW_("%d") " (key bytes " _YELLOW_("%d..%d") ")", segment, (segment - 1) * 4, ((segment - 1) * 4) + 3);
+    PrintAndLogEx(INFO, "Segment.... " _YELLOW_("%d") " ( key bytes " _YELLOW_("%d..%d") " )", segment, (segment - 1) * 4, ((segment - 1) * 4) + 3);
     PrintAndLogEx(INFO, "Keyspace... " _YELLOW_("2^28") " = " _YELLOW_("%" PRIu32) " candidates", total);
     PrintAndLogEx(INFO, "Threads.... " _YELLOW_("%d") " / " _YELLOW_("%d") " logical CPUs", threads, max_threads);
     PrintAndLogEx(INFO, "Base key... " _GREEN_("%s"), sprint_hex_inrow(base_key, sizeof(base_key)));
     if (counterfeit_mode) {
         PrintAndLogEx(INFO, "Null ERndB. " _GREEN_("%s"), sprint_hex_inrow(init_ciphertext, sizeof(init_ciphertext)));
         PrintAndLogEx(INFO, "Target..... " _GREEN_("%s"), sprint_hex_inrow(ciphertext, sizeof(ciphertext)));
-        PrintAndLogEx(INFO, "LFSR....... " _YELLOW_("%s"), lfsr_type == MFULC_DESBRUTE_LFSR_ULCG ? "ULCG" : "MFC (USCUID-UL/FJ8010)");
+        PrintAndLogEx(INFO, "LFSR....... " _YELLOW_("%s"), lfsr_type == MFULC_DESBRUTE_LFSR_ULCG ? "ULCG" : "MFC ( USCUID-UL/FJ8010 )");
     } else {
         PrintAndLogEx(INFO, "ERndB...... " _GREEN_("%s"), sprint_hex_inrow(init_ciphertext, sizeof(init_ciphertext)));
         PrintAndLogEx(INFO, "ERndA|B'... " _GREEN_("%s"), sprint_hex_inrow(tmp_blocks, sizeof(tmp_blocks)));
@@ -6052,7 +6424,7 @@ static int CmdHF14AMfUCDesBrute(const char *Cmd) {
         mfulc_desbrute_format_duration(elapsed_now_ms / 1000, elapsed, sizeof(elapsed));
         mfulc_desbrute_progress_bar(pct, bar, sizeof(bar));
 
-        PrintAndLogEx(INPLACE, "%s%s" AEND " " _YELLOW_("%6.2f%%") "  checked " _CYAN_("%" PRIu64) "/" _CYAN_("%" PRIu32) "  " _GREEN_("%.0f keys/s") "  elapsed " _YELLOW_("%s") "  ETA " _YELLOW_("%s"),
+        PrintAndLogEx(INPLACE, "%s%s" AEND " " _YELLOW_("%6.2f") "%%  checked " _CYAN_("%" PRIu64) "/" _CYAN_("%" PRIu32) "  " _GREEN_("%.0f keys/s") "  elapsed " _YELLOW_("%s") "  ETA " _YELLOW_("%s"),
                       mfulc_desbrute_progress_color(pct), bar, pct, checked, total, speed, elapsed, eta);
 
         if (all_done || shared.found || shared.aborted) {
@@ -6196,7 +6568,7 @@ static int CmdHF14AMfUSetKey(const char *Cmd) {
                   "Set the 3DES key on MIFARE Ultralight C tag and the AES keys on Ultralight AES. \n"
                   "Note: AUTH0 must allow unauthenticated writes to the key blocks\n"
                   "UL-AES:\n"
-                  "  New Key index 0... DataProtKey (default)\n"
+                  "  New Key index 0... DataProtKey ( default )\n"
                   "  New Key index 1... UIDRetrKey\n",
                   "hf mfu setkey --key 49454D4B41455242214E4143554F5946\n"
                   "hf mfu setkey --key <16 hex bytes> --idx <0..1>"
@@ -6204,10 +6576,10 @@ static int CmdHF14AMfUSetKey(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("k", "key", "<hex>", "New key (16 hex bytes)"),
-        arg_int0("i", "idx", "<0..1>", "New key index (def: 0), only for UL-AES"),
+        arg_str0("k", "key", "<hex>", "New key ( 16 hex bytes )"),
+        arg_int0("i", "idx", "<0..1>", "New key index ( def: 0 ), only for UL-AES"),
         arg_lit0("l", NULL, "Swap entered keys' endianness"),
-        arg_str0(NULL, "usekey", "<hex>", "Current UL-C 3DES or UL-AES DataProt key (16 hex bytes)"),
+        arg_str0(NULL, "usekey", "<hex>", "Current UL-C 3DES or UL-AES DataProt key ( 16 hex bytes )"),
         arg_lit0(NULL, "schann", "use secure channel. Must have usekey"),
         arg_param_end
     };
@@ -6329,7 +6701,7 @@ static int CmdHF14AMfUCSetUid(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("u", "uid", "<hex>", "New UID (7 hex bytes)"),
+        arg_str0("u", "uid", "<hex>", "New UID ( 7 hex bytes )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -6380,6 +6752,12 @@ static int CmdHF14AMfUCSetUid(const char *Cmd) {
         return PM3_ETIMEOUT;
     }
     memcpy(&config, resp.data.asBytes, sizeof(hf14a_config_t));
+    // the UID changes between the writes, the target would be lost halfway
+    if (config.target_uidlen > 0) {
+        PrintAndLogEx(FAILED, "Can't change the UID with a target UID set");
+        PrintAndLogEx(HINT, "Hint: Leave one card on the antenna and run `" _YELLOW_("hf 14a config --uid off") "`");
+        return PM3_ESOFT;
+    }
     int8_t oldconfig_bcc = config.forcebcc;
     if (oldconfig_bcc != 2) {
         config.forcebcc = 2;
@@ -6591,8 +6969,8 @@ static int CmdHF14AMfUPwdGen(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("u", "uid", "<hex>", "UID (7 hex bytes), offline"),
-        arg_str0(NULL, "mfg", "<hex>", "Philips toothbrush MFG string, pages 21-23 bytes 2..11 (10 hex bytes)"),
+        arg_str0("u", "uid", "<hex>", "UID ( 7 hex bytes ), offline"),
+        arg_str0(NULL, "mfg", "<hex>", "Philips toothbrush MFG string, pages 21-23 bytes 2..11 ( 10 hex bytes )"),
         arg_lit0(NULL, "test", "self test"),
         arg_param_end
     };
@@ -6711,13 +7089,13 @@ static int CmdHF14AMfuOtpTearoff(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_u64_0("b", "blk", "<dec>", "target block (def 8)"),
-        arg_u64_0("i", "inc", "<dec>", "increase time steps (def 500 us)"),
-        arg_u64_0("e", "end", "<dec>", "end time (def 3000 us)"),
-        arg_u64_0("s", "start", "<dec>", "start time (def 0 us)"),
-        arg_str0("d", "data", "<hex>", "initialise data before run (4 bytes)"),
-        arg_str0("t", "test", "<hex>", "test write data (4 bytes, 00000000 by default)"),
-        arg_str0("m", "match", "<hex>", "exit criteria, if block matches this value (4 bytes)"),
+        arg_u64_0("b", "blk", "<dec>", "target block ( def 8 )"),
+        arg_u64_0("i", "inc", "<dec>", "increase time steps ( def 500 us )"),
+        arg_u64_0("e", "end", "<dec>", "end time ( def 3000 us )"),
+        arg_u64_0("s", "start", "<dec>", "start time ( def 0 us )"),
+        arg_str0("d", "data", "<hex>", "initialise data before run ( 4 bytes )"),
+        arg_str0("t", "test", "<hex>", "test write data ( 4 bytes, 00000000 by default )"),
+        arg_str0("m", "match", "<hex>", "exit criteria, if block matches this value ( 4 bytes )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -6755,7 +7133,7 @@ static int CmdHF14AMfuOtpTearoff(const char *Cmd) {
         return PM3_EINVARG;
     }
     if (start > (end - steps)) {
-        PrintAndLogEx(WARNING, "Start time larger than (end time + steps)");
+        PrintAndLogEx(WARNING, "Start time larger than ( end time + steps )");
         return PM3_EINVARG;
     }
 
@@ -6888,13 +7266,13 @@ static int CmdHF14AMfuOtpTearoff(const char *Cmd) {
 
         if (memcmp(pre, post, sizeof(pre)) == 0) {
 
-            PrintAndLogEx(INFO, "Current :           %02d (0x%02X) %s"
+            PrintAndLogEx(INFO, "Current :           %02d ( 0x%02X ) %s"
                           , blockno
                           , blockno
                           , poststr
                          );
         } else {
-            PrintAndLogEx(INFO, _CYAN_("Tear off occurred") " : %02d (0x%02X) %s => " _RED_("%s")
+            PrintAndLogEx(INFO, _CYAN_("Tear off occurred") " : %02d ( 0x%02X ) %s => " _RED_("%s")
                           , blockno
                           , blockno
                           , prestr
@@ -7215,7 +7593,7 @@ static int mfu_cnt_preflight(uint8_t counter, int *counter_val, uint8_t *tearing
         mfu_cnt_check_tearing(counter, &tear);
         char tstr[4];
         mfu_cnt_tearfmt(tear, tstr, sizeof(tstr));
-        PrintAndLogEx(FAILED, "Could not repair tear flag (got 0x%s)", tstr);
+        PrintAndLogEx(FAILED, "Could not repair tear flag ( got 0x%s )", tstr);
         return PM3_ESOFT;
     }
 
@@ -7230,11 +7608,11 @@ static int mfu_cnt_preflight(uint8_t counter, int *counter_val, uint8_t *tearing
         return PM3_ESOFT;
     }
     if (val == MFU_CNT_MAX) {
-        PrintAndLogEx(FAILED, "Counter is at maximum (0x%06X), cannot reset", MFU_CNT_MAX);
+        PrintAndLogEx(FAILED, "Counter is at maximum ( 0x%06X ), cannot reset", MFU_CNT_MAX);
         return PM3_ESOFT;
     }
     if (val == 0) {
-        PrintAndLogEx(FAILED, "Counter is already at minimum (0)");
+        PrintAndLogEx(FAILED, "Counter is already at minimum ( 0 )");
         return PM3_ESOFT;
     }
 
@@ -7372,7 +7750,7 @@ static int mfu_cnt_attack_loop(uint8_t counter, int *delay_bd_out, int *delay_00
 
             if (counter_val <= MFU_CNT_PREPARE_TARGET) {
                 PrintAndLogEx(NORMAL, "");
-                PrintAndLogEx(INFO, "Switching to PREPARE phase (counter <= 0x%06X)", MFU_CNT_PREPARE_TARGET);
+                PrintAndLogEx(INFO, "Switching to PREPARE phase ( counter <= 0x%06X )", MFU_CNT_PREPARE_TARGET);
                 mfu_cnt_incr(counter, mfu_cnt_incr_zero);
                 msleep(MFU_CNT_RETRY_SLEEP_MS);
                 mfu_cnt_incr(counter, mfu_cnt_incr_zero);
@@ -7418,7 +7796,7 @@ static int mfu_cnt_attack_loop(uint8_t counter, int *delay_bd_out, int *delay_00
 
             if (final_val < initial && final_val != MFU_CNT_STUCK_VALUE) {
                 PrintAndLogEx(NORMAL, "");
-                PrintAndLogEx(SUCCESS, "Decrement! %s -> %s (delta %d)", ihex, fhex, initial - final_val);
+                PrintAndLogEx(SUCCESS, "Decrement! %s -> %s ( delta %d )", ihex, fhex, initial - final_val);
                 // consolidate the drop by normalizing tear flag
                 mfu_cnt_normalize_tear(counter);
                 delay_locked = true;
@@ -7538,7 +7916,7 @@ static int mfu_cnt_attack_loop(uint8_t counter, int *delay_bd_out, int *delay_00
                 reset_reference = final_val;
             } else if (final_val < initial) {
                 PrintAndLogEx(NORMAL, "");
-                PrintAndLogEx(SUCCESS, "Reset decrement! %s -> %s (delta %d)", ihex, fhex, initial - final_val);
+                PrintAndLogEx(SUCCESS, "Reset decrement! %s -> %s ( delta %d )", ihex, fhex, initial - final_val);
                 delay_locked = true;
                 reset_reference = final_val;
             }
@@ -7564,10 +7942,10 @@ static int CmdHF14AMfuEv1CounterTearoff(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_int0("c", "cnt", "<0-2>", "Target this EV1 counter (0,1,2)"),
+        arg_int0("c", "cnt", "<0-2>", "Target this EV1 counter ( 0,1,2 )"),
         arg_lit0("f", "force", "Skip pre-flight checks"),
-        arg_int0(NULL, "DelayBD", "<dec>", "Manual BD delay (us, disables auto-calibration)"),
-        arg_int0(NULL, "Delay00", "<dec>", "Manual 00 delay (us)"),
+        arg_int0(NULL, "DelayBD", "<dec>", "Manual BD delay ( us, disables auto-calibration )"),
+        arg_int0(NULL, "Delay00", "<dec>", "Manual 00 delay ( us )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -7669,7 +8047,7 @@ int CmdHF14MfuNDEFRead(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfu ndefread",
-                  "Prints NFC Data Exchange Format (NDEF)",
+                  "Prints NFC Data Exchange Format ( NDEF )",
                   "hf mfu ndefread -> shows NDEF data\n"
                   "hf mfu ndefread -k ffffffff -> shows NDEF data with key\n"
                   "hf mfu ndefread -f myfilename -> save raw NDEF to file"
@@ -7772,7 +8150,7 @@ int CmdHF14MfuNDEFRead(const char *Cmd) {
 
             int avail = (UL_MEMORY_ARRAY[idx] + 1 - MFU_NDEF_FIRST_BLOCK) * MFU_BLOCK_SIZE;
             if (avail > 0 && ndef_size > avail) {
-                PrintAndLogEx(INFO, "NDEF data area (%u bytes) is larger than the tag (%d bytes), using tag size"
+                PrintAndLogEx(INFO, "NDEF data area ( %u bytes ) is larger than the tag ( %d bytes ), using tag size"
                               , ndef_size
                               , avail
                              );
@@ -7785,7 +8163,7 @@ int CmdHF14MfuNDEFRead(const char *Cmd) {
     // MLEN can announce up to 2040 bytes but the READ command addresses blocks
     // with a single byte, so block 255 is the last one we can ask for.
     if (ndef_size > MFU_NDEF_MAX_BYTES) {
-        PrintAndLogEx(INFO, "NDEF data area (%u bytes) exceeds the addressable range, using %d bytes"
+        PrintAndLogEx(INFO, "NDEF data area ( %u bytes ) exceeds the addressable range, using %d bytes"
                       , ndef_size
                       , MFU_NDEF_MAX_BYTES
                      );
@@ -7887,7 +8265,7 @@ int CmdHF14MfuNDEFWrite(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfu ndefwrite",
-                  "Write NFC Data Exchange Format (NDEF) records to a MIFARE Ultralight / NTAG tag.\n"
+                  "Write NFC Data Exchange Format ( NDEF ) records to a MIFARE Ultralight / NTAG tag.\n"
                   "The tag must already be NDEF formatted, ie carry a Capability Container in block 3.\n"
                   "\n"
                   "Combine several of --uri, --text and --aar to build a multi record message,\n"
@@ -7909,11 +8287,11 @@ int CmdHF14MfuNDEFWrite(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("k", "key", "<hex>", "Authentication key (UL-C/UL-AES 16 bytes, EV1/NTAG 4 bytes)"),
+        arg_str0("k", "key", "<hex>", "Authentication key ( UL-C/UL-AES 16 bytes, EV1/NTAG 4 bytes )"),
         arg_lit0("l", NULL, "Swap entered key endianness"),
         arg_str0(NULL, "uri",  "<str>", "URI record. URL, tel:, mailto:, ..."),
         arg_str0(NULL, "text", "<str>", "Text record"),
-        arg_str0(NULL, "lang", "<str>", "language code for the text record (default: en)"),
+        arg_str0(NULL, "lang", "<str>", "language code for the text record ( default: en )"),
         arg_str0(NULL, "aar",  "<str>", "Android Application Record, ie an app package name"),
         arg_str0("d", "data", "<hex>", "Raw NDEF bytes to write"),
         arg_str0("f", "file", "<fn>", "Raw NDEF file to write"),
@@ -8139,7 +8517,7 @@ int CmdHF14MfuNDEFWrite(const char *Cmd) {
 
             int avail = (UL_MEMORY_ARRAY[idx] + 1 - MFU_NDEF_FIRST_BLOCK) * MFU_BLOCK_SIZE;
             if (avail > 0 && ndef_size > avail) {
-                PrintAndLogEx(INFO, "NDEF data area (%u bytes) is larger than the tag (%d bytes), using tag size"
+                PrintAndLogEx(INFO, "NDEF data area ( %u bytes ) is larger than the tag ( %d bytes ), using tag size"
                               , ndef_size
                               , avail
                              );
@@ -8297,7 +8675,7 @@ int CmdHF14MfuNDEFFormat(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("k", "key", "<hex>", "Authentication key (UL-C/UL-AES 16 bytes, EV1/NTAG 4 bytes)"),
+        arg_str0("k", "key", "<hex>", "Authentication key ( UL-C/UL-AES 16 bytes, EV1/NTAG 4 bytes )"),
         arg_lit0("l", NULL, "Swap entered key endianness"),
         arg_str0("d", "data", "<hex>", "Capability Container to write, 4 bytes. Overrides the detected type"),
         arg_lit0(NULL, "erase", "Also zero the rest of the NDEF data area"),
@@ -8349,7 +8727,8 @@ int CmdHF14MfuNDEFFormat(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    uint64_t tagtype = GetHF14AMfU_Type();
+    uint8_t version[8] = {0};
+    uint64_t tagtype = mfu_get_type(version, 3);
     if (tagtype == MFU_TT_UL_ERROR) {
         PrintAndLogEx(WARNING, "No Ultralight / NTAG based tag found");
         return PM3_ESOFT;
@@ -8683,7 +9062,7 @@ static int CmdHF14AMfuEView(const char *Cmd) {
 static int CmdHF14AMfuESave(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfu esave",
-                  "Saves emulator memory to a MIFARE Ultralight/NTAG dump file (bin/json)\n"
+                  "Saves emulator memory to a MIFARE Ultralight/NTAG dump file ( bin/json )\n"
                   "By default number of pages saved depends on defined tag type.\n"
                   "You can override this with option --end.",
                   "hf mfu esave\n"
@@ -8824,7 +9203,7 @@ static int CmdHF14AMfuView(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfu view",
-                  "Print a MIFARE Ultralight/NTAG dump file (bin/eml/json)",
+                  "Print a MIFARE Ultralight/NTAG dump file ( bin/eml/json )",
                   "hf mfu view -f hf-mfu-01020304-dump.bin\n"
                   "hf mfu view --selftest"
                  );
@@ -8879,7 +9258,7 @@ static int CmdHF14AMfuView(const char *Cmd) {
 
     if (verbose) {
         PrintAndLogEx(INFO, "File: " _YELLOW_("%s"), filename);
-        PrintAndLogEx(INFO, "File size %zu bytes, file blocks %d (0x%x)", bytes_read, block_cnt, block_cnt);
+        PrintAndLogEx(INFO, "File size %zu bytes, file blocks %d ( 0x%x )", bytes_read, block_cnt, block_cnt);
     }
 
     mfu_dump_t *p = (mfu_dump_t *)dump;
@@ -9047,7 +9426,7 @@ static int CmdHF14AMfuWipe(const char *Cmd) {
                  );
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("k", "key", "<hex>", "Key for authentication (UL-C 16 bytes, EV1/NTAG 4 bytes)"),
+        arg_str0("k", "key", "<hex>", "Key for authentication ( UL-C 16 bytes, EV1/NTAG 4 bytes )"),
         arg_lit0("l", NULL, "Swap entered key's endianness"),
         arg_lit0(NULL, "schann", "use secure channel. Must have key"),
         arg_param_end
@@ -9080,7 +9459,8 @@ static int CmdHF14AMfuWipe(const char *Cmd) {
 
     uint8_t card_mem_size = 0;
 
-    uint64_t tagtype = GetHF14AMfU_Type();
+    uint8_t version[8] = {0};
+    uint64_t tagtype = mfu_get_type(version, 3);
     if (tagtype == MFU_TT_UL_ERROR) {
         return PM3_ESOFT;
     }
@@ -9105,6 +9485,22 @@ static int CmdHF14AMfuWipe(const char *Cmd) {
             card_mem_size = UL_MEMORY_ARRAY[idx] + 1;
             break;
         }
+    }
+
+    // stop after the lock bytes, or after cfg 1, cfg 2, PWD and PACK if the tag has a password
+    uint8_t stop_page = mfu_get_lock_page(version);
+    if (stop_page) {
+        stop_page += (tagtype & (MFU_NTAG_I2C_PLUS | MFU_NTAG_223)) ? 5 : 1;
+    } else if (tagtype & (MFU_TT_NTAG | MFU_TT_ST25TN512 | MFU_TT_ST25TN01K)) {
+        // unlisted NTAG or clone, zeros in its AUTH0 would protect it. Page 0x30 can kill an ST25TN
+        stop_page = mfu_get_user_end(version, card_mem_size);
+    } else if ((tagtype & MFU_TT_UL_EV1) && (version[6] == 0x0E)) {
+        // unlisted EV1 variant or clone with 128 bytes
+        card_mem_size = MAX_ULEV1b_BLOCKS + 1;
+    }
+
+    if (stop_page) {
+        card_mem_size = stop_page;
     }
 
     ul_print_type(tagtype, 0);
@@ -9133,6 +9529,10 @@ static int CmdHF14AMfuWipe(const char *Cmd) {
         } else {
             keytype = 2; // UL_EV1/NTAG auth
         }
+    }
+
+    if (keytype && (mfu_test_key(tagtype, auth_key_ptr, use_schann) == false)) {
+        return PM3_ESOFT;
     }
 
     PrintAndLogEx(INFO, "Start wiping...");
@@ -9200,8 +9600,7 @@ static int CmdHF14AMfuWipe(const char *Cmd) {
         if ((tagtype & (MFU_TT_UL_EV1_48 | MFU_TT_UL_EV1_128 | MFU_TT_UL_EV1 | MFU_TT_UL_NANO_40 |
                         MFU_TT_NTAG_210u | MFU_TT_NTAG_213 | MFU_TT_NTAG_213_F | MFU_TT_NTAG_213_C |
                         MFU_TT_NTAG_213_TT | MFU_TT_NTAG_215 | MFU_TT_NTAG_216 | MFU_TT_NTAG_216_F |
-                        MFU_TT_NTAG_223_DNA | MFU_TT_NTAG_223_DNA_SD |
-                        MFU_TT_NTAG_I2C_1K | MFU_TT_NTAG_I2C_2K | MFU_TT_NTAG_I2C_1K_PLUS | MFU_TT_NTAG_I2C_2K_PLUS
+                        MFU_TT_NTAG_210 | MFU_TT_NTAG_212 | MFU_NTAG_223 | MFU_NTAG_I2C_PLUS
                        ))) {
 
 
@@ -9210,6 +9609,9 @@ static int CmdHF14AMfuWipe(const char *Cmd) {
                 // strong modulation mode disabled
                 // pages don't need authentication
                 uint8_t cfg1[MFU_BLOCK_SIZE] = {0x00, 0x00, 0x00, 0xFF};
+                if (tagtype & MFU_NTAG_223) {
+                    cfg1[3] = MAX_NTAG_223_DNA + 1;
+                }
                 memcpy(data, cfg1, sizeof(cfg1));
             }
 
@@ -9222,6 +9624,11 @@ static int CmdHF14AMfuWipe(const char *Cmd) {
                 // write access is protected with password
                 // 05, Virtual Card Type Identifier is default
                 uint8_t cfg2[MFU_BLOCK_SIZE] = {0x00, 0x05, 0x00, 0x00};
+                if (tagtype & (MFU_TT_NTAG_210 | MFU_TT_NTAG_212 | MFU_NTAG_I2C_PLUS | MFU_NTAG_223)) {
+                    // no VCTID. PROT is set on a new NTAG 223 DNA
+                    cfg2[0] = (tagtype & MFU_NTAG_223) ? 0x80 : 0x00;
+                    cfg2[1] = 0x00;
+                }
                 memcpy(data, cfg2, sizeof(cfg2));
             }
 
@@ -9256,10 +9663,15 @@ static int CmdHF14AMfuWipe(const char *Cmd) {
                 PrintAndLogEx(NORMAL, "( " _RED_("fail") " )");
                 break;
             }
-            case PM3_ETIMEOUT:
-            default: {
+            case PM3_ETIMEOUT: {
                 PrintAndLogEx(NORMAL, "");
                 PrintAndLogEx(WARNING, "command execution time out");
+                goto out;
+            }
+            default: {
+                PrintAndLogEx(NORMAL, "( " _RED_("fail") " )");
+                PrintAndLogEx(WARNING, "Write failed, wipe stopped at block %u", i);
+                PrintAndLogEx(HINT, "Hint: Block may be locked, or need a password / key");
                 goto out;
             }
         }
@@ -9340,6 +9752,10 @@ ulaes:
     }
 
 
+    if (stop_page) {
+        PrintAndLogEx(INFO, "Pages from 0x%02X on not wiped", stop_page);
+    }
+
     PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf mfu dump --ns") "` to verify");
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "Done!");
@@ -9358,8 +9774,8 @@ static int CmdHF14AMfUIncr(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_int1("c", "cnt", "<dec>", "Counter index from 0"),
-        arg_int1("v", "val", "<dec>", "Value to increment by (0-16777215)"),
-        arg_str0("k", "key", "<hex>", "Authentication key (UL-AES 16 bytes, EV1/NTAG 4 bytes)"),
+        arg_int1("v", "val", "<dec>", "Value to increment by ( 0-16777215 )"),
+        arg_str0("k", "key", "<hex>", "Authentication key ( UL-AES 16 bytes, EV1/NTAG 4 bytes )"),
         arg_lit0("l", NULL, "Swap entered key's endianness"),
         arg_lit0(NULL, "schann", "use secure channel. Must have key"),
         arg_param_end
@@ -9367,7 +9783,7 @@ static int CmdHF14AMfUIncr(const char *Cmd) {
     CLIExecWithReturn(ctx, Cmd, argtable, true);
 
     uint8_t counter = arg_get_int_def(ctx, 1, 3);
-    uint32_t value = arg_get_u32_def(ctx, 2, 16777216);
+    uint32_t value = arg_get_int_def(ctx, 2, 16777216);
 
     int ak_len = 0;
     uint8_t authenticationkey[16] = {0x00};
@@ -9503,7 +9919,7 @@ static int CmdHF14AMfUeSetBlk(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_int1("b", "blk", "<dec>", "page number to start at"),
-        arg_str0("d", "data", "<hex>", "bytes to write, whole pages (multiple of 4 bytes)"),
+        arg_str0("d", "data", "<hex>", "bytes to write, whole pages ( multiple of 4 bytes )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -9525,7 +9941,7 @@ static int CmdHF14AMfUeSetBlk(const char *Cmd) {
     }
 
     if (datalen == 0 || (datalen % MFU_BLOCK_SIZE) != 0) {
-        PrintAndLogEx(WARNING, "data must be whole pages (multiples of %d bytes). Got %i", MFU_BLOCK_SIZE, datalen);
+        PrintAndLogEx(WARNING, "data must be whole pages ( multiples of %d bytes ). Got %i", MFU_BLOCK_SIZE, datalen);
         return PM3_EINVARG;
     }
 
@@ -9533,14 +9949,14 @@ static int CmdHF14AMfUeSetBlk(const char *Cmd) {
 
     // live MFU emulator data region is MFU_MAX_BYTES (pages 0..254); page 255 is not round-trippable
     if ((blk + count) * MFU_BLOCK_SIZE > MFU_MAX_BYTES) {
-        PrintAndLogEx(WARNING, "page range exceeds emulator memory (max page %u)", (MFU_MAX_BYTES / MFU_BLOCK_SIZE) - 1);
+        PrintAndLogEx(WARNING, "page range exceeds emulator memory ( max page %u )", (MFU_MAX_BYTES / MFU_BLOCK_SIZE) - 1);
         return PM3_EINVARG;
     }
 
     // one esetblk is a single CMD_HF_MIFARE_EML_MEMSET; its payload (data + a 4-byte
     // header) must fit the command buffer. Larger sets should use `hf mfu eload`.
     if (datalen > (int)(g_conn.max_cmd_data_size - 4)) {
-        PrintAndLogEx(WARNING, "too many pages for one command: max %d pages (%d bytes). Use " _YELLOW_("`hf mfu eload`") " for larger sets",
+        PrintAndLogEx(WARNING, "too many pages for one command: max %d pages ( %d bytes ). Use " _YELLOW_("`hf mfu eload`") " for larger sets",
                       (int)((g_conn.max_cmd_data_size - 4) / MFU_BLOCK_SIZE), (int)(g_conn.max_cmd_data_size - 4));
         return PM3_EINVARG;
     }
@@ -9561,16 +9977,16 @@ static int CmdHF14AMfUFmAuth(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfu fmauth",
                   "Tests a PRINTcipher-48 key on a Fudan FM11NT082C tag, both directions.\n"
-                  "Tag auth (ACT_AUTH) - tag proves it holds the key\n"
-                  "Reader auth (AUTH)  - reader proves it holds the key\n"
-                  "Key is sk1 (6 bytes) || sk2 (4 bytes), factory key is all zero",
+                  "Tag auth ( ACT_AUTH ) - tag proves it holds the key\n"
+                  "Reader auth ( AUTH ) - reader proves it holds the key\n"
+                  "Key is sk1 ( 6 bytes ) || sk2 ( 4 bytes ), factory key is all zero",
                   "hf mfu fmauth\n"
                   "hf mfu fmauth -k 00000000000000000000"
                  );
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("k", "key", "<hex>", "Authentication key (10 bytes, def: all zero)"),
+        arg_str0("k", "key", "<hex>", "Authentication key ( 10 bytes, def: all zero )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);

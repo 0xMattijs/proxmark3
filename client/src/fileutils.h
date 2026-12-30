@@ -139,6 +139,8 @@ typedef struct {
 
     desfire_dump_app_t picc;    // AID 000000,  written as Applications.000000
 
+    bool applist_refused;       // the card refused its application list
+
     // real applications only,  the PICC is not counted here
     uint8_t appcount;
     desfire_dump_app_t app[DESFIRE_MAX_APP_COUNT];
@@ -176,6 +178,7 @@ typedef enum {
     jsfIclass,
     jsf14b,
     jsf14b_v2,
+    jsf14b_ct,
     jsf15,
     jsf15_v2,
     jsf15_v3,
@@ -252,6 +255,11 @@ bool path_is_directory(const char *path);
 bool path_is_regular_file(const char *path);
 
 /**
+ * @brief Create a directory. Its parent must exist.
+ */
+bool path_create_directory(const char *path);
+
+/**
  * @brief Check whether a path is absolute.
  */
 bool path_is_absolute(const char *path);
@@ -312,6 +320,8 @@ void truncate_filename(char *fn,  uint16_t maxlen);
  */
 int saveFile(const char *preferredName, const char *suffix, const void *data, size_t datalen);
 int saveFileEx(const char *preferredName, const char *suffix, const void *data, size_t datalen, savePaths_t e_save_path);
+// as saveFile, but writes the exact name and overwrites it
+int saveFileOverwrite(const char *preferredName, const char *suffix, const void *data, size_t datalen, bool verbose);
 
 /**
  * @brief Utility function to save data to a text file. This method takes a preferred name, but if that
@@ -325,6 +335,8 @@ int saveFileEx(const char *preferredName, const char *suffix, const void *data, 
  * @return 0 for ok, 1 for failz
  */
 int saveFileTXT(const char *preferredName, const char *suffix, const void *data, size_t datalen, savePaths_t e_save_path);
+// appends text to the exact name, no save path
+int appendFileTXT(const char *preferredName, const char *text);
 
 // One 8-bit sample on one named signal of a VCD waveform.
 typedef struct {
@@ -444,6 +456,13 @@ bool getFileSHA512Path(const char *filename, char *sha512filename, size_t len);
 */
 int loadFile_TXTsafe(const char *preferredName, const char *suffix, void **pdata, size_t *datalen, bool verbose);
 
+// graph samples from a .pm3 text file, one value per line, or a binary file of byte + 127 values.
+// searches the traces folder
+int loadFilePM3(const char *preferredName, bool is_bin, int *data, size_t maxdatalen, size_t *datalen);
+
+// for APIs that take a FILE *, the caller closes it
+FILE *openFileRead(const char *path);
+
 /**
  * @brief  Utility function to load data from a textfile (EML). This method takes a preferred name.
  * E.g. dumpdata-15.txt
@@ -552,16 +571,33 @@ int loadFileDICTIONARY_safe(const char *preferredName, void **pdata, uint8_t key
 int loadFileDICTIONARY_safe_ex(const char *preferredName, const char *suffix, void **pdata, uint8_t keylen, uint32_t *keycnt, bool verbose);
 
 /**
- * @brief  Utility function to load data from a XML textfile. This method takes a preferred name.
+ * @brief  Utility function to load tag memory from a NXP TagInfo XML export. This method takes a preferred name.
  * E.g. dumpdata-15.xml
  *
  * @param preferredName
- * @param data The data array to store the loaded bytes from file
- * @param maxdatalen maximum size of data array in bytes
+ * @param suffix the file suffix. Including the "."
+ * @param pdata A pointer to a pointer (for referencing the loaded dump data)
  * @param datalen the number of bytes loaded from file
- * @return 0 for ok, 1 for failz
+ * @return PM3_SUCCESS for ok, PM3_E* for failz
 */
 int loadFileXML_safe(const char *preferredName, const char *suffix, void **pdata, size_t *datalen);
+
+// one scan of a NXP TagInfo XML export or text report
+typedef struct {
+    char date[24];
+    char ic[80];
+    char uid[48];
+    uint8_t *data;       // memory by block address, NULL when the scan has none
+    size_t datalen;
+    size_t blocksize;
+    size_t unreadable;   // XX / -- bytes, stored as 00
+    size_t missing;      // blocks not in the scan, stored as 00
+} taginfo_scan_t;
+
+// every scan of a TagInfo file, free with taginfo_free_scans
+int taginfo_load_scans(const char *fn, taginfo_scan_t **scans, size_t *count);
+void taginfo_free_scans(taginfo_scan_t *scans, size_t count);
+void taginfo_print_gaps(const taginfo_scan_t *sc);
 
 int loadFileBinaryKey(const char *preferredName, const char *suffix, void **keya, void **keyb, size_t *alen, size_t *blen, bool verbose);
 

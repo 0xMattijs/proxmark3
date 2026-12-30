@@ -354,9 +354,8 @@ int GetNrzClock(const char *str, bool verbose) {
         return -1;
     }
 
-    size_t clkStartIdx = 0;
-    clock1 = DetectNRZClock(bits, size, 0, &clkStartIdx);
-    setClockGrid(clock1, clkStartIdx);
+    clock1 = DetectNRZClock(bits, size, 0);
+    setClockGrid(clock1, 0);
     // Only print this message if we're not looping something
     if (verbose) {
         PrintAndLogEx(SUCCESS, "Auto-detected clock rate: %d", clock1);
@@ -528,11 +527,11 @@ buffer_savestate_t save_buffer8(uint8_t *src, size_t length) {
     // 1/4 of the size needed
     size_t buffSize = (length / 4);
 
-    PrintAndLogEx(DEBUG, "(save_buffer8) buffSize = %zu, length = %zu", buffSize, length);
+    PrintAndLogEx(DEBUG, "( save_buffer8 ) buffSize = %zu, length = %zu", buffSize, length);
 
     if (length % 4) {
         buffSize++;
-        PrintAndLogEx(DEBUG, "(save_buffer8) new buffSize = %zu", buffSize);
+        PrintAndLogEx(DEBUG, "( save_buffer8 ) new buffSize = %zu", buffSize);
     }
 
     // calloc the memory needed

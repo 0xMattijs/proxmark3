@@ -27,11 +27,7 @@ endif
 include ../Makefile.defs
 
 ifeq ($(PLATFORM),PM3ICOPYX)
-  INCLUDES += -DICOPYX -DXC3
-endif
-
-ifeq ($(PLATFORM),PM3ULTIMATE)
-  INCLUDES += -DXC2S50
+  INCLUDES += -DICOPYX
 endif
 
 ifeq ($(PLATFORM),PM5)
@@ -81,6 +77,10 @@ HARDNESTEDLIBPATH = ./deps/hardnested
 HARDNESTEDLIBINC = -I$(HARDNESTEDLIBPATH)
 HARDNESTEDLIB = $(HARDNESTEDLIBPATH)/libhardnested.a
 HARDNESTEDLIBLD =
+# Opt-in GPU/OpenCL backend for hardnested: make ... HARDNESTED_OPENCL=1
+ifdef HARDNESTED_OPENCL
+    HARDNESTEDLIBLD = -lOpenCL
+endif
 
 ## ID48
 ## must be manually kept in sync with updates to deps/id48/CMakeLists.txt
@@ -201,18 +201,18 @@ PM3INCLUDES += $(ID48LIBINC)
 # wait to see if Readline is available
 
 ## Lua
+# system libraries' -I become -isystem, so bundled headers win (e.g. tinycbor over libcbor's cbor.h)
 ifneq ($(SKIPLUASYSTEM),1)
-    ifdef MACPORTS_PREFIX
-        LUAINCLUDES := $(shell $(PKG_CONFIG_ENV) pkg-config --cflags lua-5.4 2>/dev/null)
-        LUALDLIBS := $(shell $(PKG_CONFIG_ENV) pkg-config --libs lua-5.4 2>/dev/null)
-    else
-        LUAINCLUDES := $(shell $(PKG_CONFIG_ENV) pkg-config --cflags lua5.4 2>/dev/null)
-        LUALDLIBS := $(shell $(PKG_CONFIG_ENV) pkg-config --libs lua5.4 2>/dev/null)
+    # lua-5.4: MacPorts' lua54 before 2023 only shipped that name
+    LUAPKG := $(shell for p in lua5.4 lua-5.4; do $(PKG_CONFIG_ENV) pkg-config --exists $$p 2>/dev/null && { echo $$p; break; }; done)
+    ifneq ($(LUAPKG),)
+        LUAINCLUDES := $(shell $(PKG_CONFIG_ENV) pkg-config --cflags $(LUAPKG) 2>/dev/null)
+        LUALDLIBS := $(shell $(PKG_CONFIG_ENV) pkg-config --libs $(LUAPKG) 2>/dev/null)
     endif
     ifneq ($(LUALDLIBS),)
         LUALIB =
         LUALIBLD = $(LUALDLIBS)
-        LUALIBINC = $(LUAINCLUDES)
+        LUALIBINC = $(patsubst -I%,-isystem %,$(LUAINCLUDES))
         LUA_FOUND = 1
     endif
 endif
@@ -228,7 +228,7 @@ ifneq ($(SKIPJANSSONSYSTEM),1)
     ifneq ($(JANSSONLDLIBS),)
         JANSSONLIB =
         JANSSONLIBLD = $(JANSSONLDLIBS)
-        JANSSONLIBINC = $(JANSSONINCLUDES)
+        JANSSONLIBINC = $(patsubst -I%,-isystem %,$(JANSSONINCLUDES))
         JANSSON_FOUND = 1
     endif
 endif
@@ -295,6 +295,7 @@ ifndef IS_DARWIN
 endif
 
 ## BZIP2
+# bzip2, lz4, readline: without USE_MACPORTS, their -I/-L come from zlib's / jansson's pkg-config flags
 LDLIBS += -lbz2
 
 ## LZ4
@@ -305,7 +306,7 @@ ZLIBINCLUDES := $(shell $(PKG_CONFIG_ENV) pkg-config --cflags zlib 2>/dev/null)
 ZLIBLDLIBS := $(shell $(PKG_CONFIG_ENV) pkg-config --libs zlib 2>/dev/null)
 ifneq ($(ZLIBLDLIBS),)
     LDLIBS += $(ZLIBLDLIBS)
-    PM3INCLUDES += $(ZLIBINCLUDES)
+    PM3INCLUDES += $(patsubst -I%,-isystem %,$(ZLIBINCLUDES))
     ZLIB_FOUND = 1
 endif
 
@@ -318,7 +319,7 @@ ifneq ($(SKIPBT),1)
         BTLDLIBS := $(shell $(PKG_CONFIG_ENV) pkg-config --libs bluez 2>/dev/null)
         ifneq ($(BTLDLIBS),)
             BTLIBLD = $(BTLDLIBS)
-            BTLIBINC = $(BTINCLUDES)
+            BTLIBINC = $(patsubst -I%,-isystem %,$(BTINCLUDES))
             BT_FOUND = 1
         endif
     endif
@@ -439,7 +440,7 @@ ifneq ($(SKIPGD),1)
     GDLDLIBS := $(shell $(PKG_CONFIG_ENV) pkg-config --libs gdlib 2>/dev/null)
     ifneq ($(GDLDLIBS),)
         LDLIBS += $(GDLDLIBS)
-        PM3INCLUDES += $(GDINCLUDES)
+        PM3INCLUDES += $(patsubst -I%,-isystem %,$(GDINCLUDES))
         GD_FOUND = 1
     endif
 endif
@@ -778,7 +779,9 @@ SRCS =  mifare/aiddesfire.c \
         cmdhf15.c \
         cmdhfaliro.c \
         cmdhfcalypso.c \
+        cmdhfcepas.c \
         cmdhfcryptorf.c \
+        cmdhfeasycard.c \
         cmdhfepa.c \
         cmdhfemrtd.c \
         cmdhffelica.c \
@@ -786,6 +789,7 @@ SRCS =  mifare/aiddesfire.c \
         cmdhffmcos.c \
         cmdhffudan.c \
         cmdhfgallagher.c \
+        cmdhfgeldkarte.c \
         cmdhfgoodisplay.c \
         cmdhfgp.c \
         cmdhfgst.c \
@@ -806,6 +810,7 @@ SRCS =  mifare/aiddesfire.c \
         cmdhfmfsen.c \
         cmdhfmfu.c \
         cmdhfntag424.c \
+        cmdhfprotectimus.c \
         cmdhfsaflok.c \
         cmdhfseos.c \
         cmdhfst.c \
@@ -820,6 +825,7 @@ SRCS =  mifare/aiddesfire.c \
         cmdhw.c \
         cmdfpga.c \
         cmdlf.c \
+        cmdlfavid.c \
         cmdlfawid.c \
         cmdlfcotag.c \
         cmdlfdestron.c \
@@ -919,6 +925,7 @@ SRCS =  mifare/aiddesfire.c \
         hitagpro_core.c \
         jansson_path.c \
         jsonutils.c \
+        iso3166.c \
         iso4217.c \
         iso7816/apduinfo.c \
         iso7816/iso7816core.c \
@@ -958,31 +965,99 @@ SRCS =  mifare/aiddesfire.c \
         parsers/parserkf.c \
         parsers/parsenortic.c \
         parsers/parsetransit.c \
+        parsers/parseaic.c \
+        parsers/parseaime.c \
+        parsers/parseallinone.c \
+        parsers/parseandalucia.c \
+        parsers/parsebambu.c \
+        parsers/parsebanapass.c \
+        parsers/parsebangkokmrt.c \
+        parsers/parsebilheteunico.c \
         parsers/parsebip.c \
+        parsers/parsebmwkey.c \
+        parsers/parsebonobus.c \
         parsers/parsecalypso.c \
         parsers/parsecharlie.c \
+        parsers/parsechina.c \
+        parsers/parsecifial.c \
+        parsers/parsecsc.c \
         parsers/parseclipper.c \
+        parsers/parsedisneyinfinity.c \
+        parsers/parsedocard.c \
+        parsers/parseeasycard.c \
+        parsers/parseedy.c \
+        parsers/parseerg.c \
+        parsers/parseezlink.c \
+        parsers/parsefcf.c \
+        parsers/parsegautrain.c \
+        parsers/parsegeldkarte.c \
+        parsers/parsehi.c \
+        parsers/parseholo.c \
+        parsers/parsehotel.c \
+        parsers/parsehworld.c \
+        parsers/parsehsl.c \
+        parsers/parseicash.c \
+        parsers/parseintercard.c \
         parsers/parseintercode.c \
+        parsers/parseintercodemfdes.c \
         parsers/parseintertic.c \
         parsers/parseitso.c \
+        parsers/parsejpbus.c \
         parsers/parsekazan.c \
+        parsers/parsekmt.c \
+        parsers/parseksx6924.c \
+        parsers/parsekyiv.c \
+        parsers/parseleap.c \
+        parsers/parselisboaviva.c \
+        parsers/parsemagnacarta.c \
         parsers/parsemetromoney.c \
+        parsers/parsemetroq.c \
+        parsers/parsemicroel.c \
+        parsers/parsemizip.c \
+        parsers/parsemobib.c \
+        parsers/parsemrtul.c \
         parsers/parsemyki.c \
+        parsers/parsenanaco.c \
+        parsers/parsenatbieb.c \
         parsers/parsenextfare.c \
+        parsers/parsenextfareul.c \
         parsers/parsenol.c \
+        parsers/parsentasu.c \
         parsers/parseoctopus.c \
+        parsers/parseokica.c \
         parsers/parseopal.c \
         parsers/parseopus.c \
+        parsers/parseorca.c \
+        parsers/parseotago.c \
+        parsers/parseovc.c \
+        parsers/parseoyster.c \
+        parsers/parsepisa.c \
         parsers/parseplantain.c \
+        parsers/parseppk.c \
+        parsers/parserapica.c \
         parsers/parseravkav.c \
         parsers/parserenfe.c \
+        parsers/parsericaricami.c \
+        parsers/parseselecta.c \
+        parsers/parseskylanders.c \
         parsers/parsesmartrider.c \
+        parsers/parsesocialmoscow.c \
+        parsers/parsesonicare.c \
         parsers/parsesuica.c \
+        parsers/parsetampere.c \
         parsers/parsetmobilitat.c \
+        parsers/parsetrea.c \
+        parsers/parsetouchngo.c \
         parsers/parsetroika.c \
         parsers/parsetrt.c \
+        parsers/parsevenezia.c \
         parsers/parseumarsh.c \
+        parsers/parseunivcoop.c \
         parsers/parseventra.c \
+        parsers/parsewaon.c \
+        parsers/parsewarsaw.c \
+        parsers/parsewashcity.c \
+        parsers/parseyargor.c \
         parsers/parsezolotayakorona.c \
         parsers/hrtparser/hrtparser.c \
         pm3.c \
@@ -1113,11 +1188,8 @@ src/ui/ui_overlays.h: src/ui/overlays.ui
 	$(info [-] UIC $@)
 	$(Q)$(UIC) $^ > $@
 # fix the header generated by some Qt6 versions (seen on 6.4.2 & 6.6.3)
-ifdef IS_DARWIN
-	$(Q)sed -E -i '' 's/&QLabel::setNum);/qOverload<int>(\&QLabel::setNum));/g' $@
-else
-	$(Q)sed -i 's/&QLabel::setNum);/qOverload<int>(\&QLabel::setNum));/g' $@
-endif
+# -i.bak: the only in-place form both BSD and GNU sed accept
+	$(Q)sed -i.bak 's/&QLabel::setNum);/qOverload<int>(\&QLabel::setNum));/g' $@ && $(RM) $@.bak
 
 src/ui/ui_image.h: src/ui/image.ui
 	$(info [-] UIC $@)
@@ -1165,19 +1237,11 @@ endif
 ifneq (,$(INSTALLSHARE))
 	    $(Q)$(INSTALLSUDO) $(MKDIR) $(DESTDIR)$(PREFIX)$(PATHSEP)$(INSTALLSHARERELPATH)
 	    # hack ahead: inject installation path into pm3_resources.py
-    ifdef IS_DARWIN
-	    $(Q)sed -E -i '' 's|^TOOLS_PATH \?= \?None|TOOLS_PATH="$(PREFIX)$(PATHSEP)$(INSTALLTOOLSRELPATH)"|' pyscripts/pm3_resources.py
-	    $(Q)sed -E -i '' 's|^DICTS_PATH \?= \?None|DICTS_PATH="$(PREFIX)$(PATHSEP)$(INSTALLSHARERELPATH)/dictionaries"|' pyscripts/pm3_resources.py
+	    $(Q)sed -i.bak 's|^TOOLS_PATH *= *None|TOOLS_PATH="$(PREFIX)$(PATHSEP)$(INSTALLTOOLSRELPATH)"|' pyscripts/pm3_resources.py && $(RM) pyscripts/pm3_resources.py.bak
+	    $(Q)sed -i.bak 's|^DICTS_PATH *= *None|DICTS_PATH="$(PREFIX)$(PATHSEP)$(INSTALLSHARERELPATH)/dictionaries"|' pyscripts/pm3_resources.py && $(RM) pyscripts/pm3_resources.py.bak
 	    $(Q)$(INSTALLSUDO) $(CP) $(INSTALLSHARE) $(DESTDIR)$(PREFIX)$(PATHSEP)$(INSTALLSHARERELPATH)
-	    $(Q)sed -E -i '' 's|^TOOLS_PATH \?=.*|TOOLS_PATH = None|' pyscripts/pm3_resources.py
-	    $(Q)sed -E -i '' 's|^DICTS_PATH \?=.*|DICTS_PATH = None|' pyscripts/pm3_resources.py
-    else
-	    $(Q)sed -i 's|^TOOLS_PATH \?= \?None|TOOLS_PATH="$(PREFIX)$(PATHSEP)$(INSTALLTOOLSRELPATH)"|' pyscripts/pm3_resources.py
-	    $(Q)sed -i 's|^DICTS_PATH \?= \?None|DICTS_PATH="$(PREFIX)$(PATHSEP)$(INSTALLSHARERELPATH)/dictionaries"|' pyscripts/pm3_resources.py
-	    $(Q)$(INSTALLSUDO) $(CP) $(INSTALLSHARE) $(DESTDIR)$(PREFIX)$(PATHSEP)$(INSTALLSHARERELPATH)
-	    $(Q)sed -i 's|^TOOLS_PATH \?=.*|TOOLS_PATH = None|' pyscripts/pm3_resources.py
-	    $(Q)sed -i 's|^DICTS_PATH \?=.*|DICTS_PATH = None|' pyscripts/pm3_resources.py
-    endif
+	    $(Q)sed -i.bak 's|^TOOLS_PATH *=.*|TOOLS_PATH = None|' pyscripts/pm3_resources.py && $(RM) pyscripts/pm3_resources.py.bak
+	    $(Q)sed -i.bak 's|^DICTS_PATH *=.*|DICTS_PATH = None|' pyscripts/pm3_resources.py && $(RM) pyscripts/pm3_resources.py.bak
 endif
 	@true
 

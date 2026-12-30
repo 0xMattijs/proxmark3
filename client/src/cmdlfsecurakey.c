@@ -160,7 +160,7 @@ static int CmdSecurakeyDemod(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("r", "raw", "<hex>", "raw hex data. 8 bytes (short) or 12 bytes (standard)"),
+        arg_str0("r", "raw", "<hex>", "raw hex data. 8 bytes ( short ) or 12 bytes ( standard )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -199,7 +199,7 @@ static int CmdSecurakeyDemod(const char *Cmd) {
         return securakey_decode_96(bits, true);
     }
 
-    PrintAndLogEx(FAILED, "Raw data must be 8 bytes (short) or 12 bytes (standard), got " _YELLOW_("%d"), raw_len);
+    PrintAndLogEx(FAILED, "Raw data must be 8 bytes ( short ) or 12 bytes ( standard ), got " _YELLOW_("%d"), raw_len);
     return PM3_EINVARG;
 }
 
@@ -224,7 +224,8 @@ static int CmdSecurakeyReader(const char *Cmd) {
     }
 
     do {
-        lf_read(false, 8000);
+        // room for two preambles
+        lf_read(false, 9000);
         demodSecurakey(!cm);
     } while (cm && (kbd_enter_pressed() == false));
 
@@ -244,8 +245,8 @@ static int CmdSecurakeyClone(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("r", "raw", "<hex>", "raw hex data. 8 bytes (short) or 12 bytes (standard)"),
-        arg_int0(NULL, "cn", "<dec>", "24-bit card number (Securakey Short)"),
+        arg_str0("r", "raw", "<hex>", "raw hex data. 8 bytes ( short ) or 12 bytes ( standard )"),
+        arg_int0(NULL, "cn", "<dec>", "24-bit card number ( Securakey Short )"),
         arg_lit0(NULL, "q5", "optional - specify writing to Q5/T5555 tag"),
         arg_lit0(NULL, "em", "optional - specify writing to EM4305/4469 tag"),
         arg_param_end
@@ -287,7 +288,7 @@ static int CmdSecurakeyClone(const char *Cmd) {
         securakey_short_encode((uint32_t)cn_arg, raw);
         raw_len = 8;
     } else if (raw_len != 8 && raw_len != 12) {
-        PrintAndLogEx(ERR, "Data must be 8 or 12 bytes (16 or 24 HEX characters), got %d", raw_len);
+        PrintAndLogEx(ERR, "Data must be 8 or 12 bytes ( 16 or 24 HEX characters ), got %d", raw_len);
         return PM3_EINVARG;
     }
 
@@ -303,7 +304,7 @@ static int CmdSecurakeyClone(const char *Cmd) {
     char cardtype[16] = {"T55x7"};
     // Q5
     if (q5) {
-        blocks[0] = T5555_FIXED | T5555_MODULATION_MANCHESTER | T5555_SET_BITRATE(40) | T5555_ST_TERMINATOR | (uint32_t)(data_blocks << T5555_MAXBLOCK_SHIFT);
+        blocks[0] = T5555_FIXED | T5555_MODULATION_MANCHESTER | T5555_SET_BITRATE(40) | (uint32_t)(data_blocks << T5555_MAXBLOCK_SHIFT);
         snprintf(cardtype, sizeof(cardtype), "Q5/T5555");
     }
 
@@ -323,7 +324,7 @@ static int CmdSecurakeyClone(const char *Cmd) {
     if (em) {
         res = em4x05_clone_tag(blocks, data_blocks + 1, 0, false);
     } else {
-        res = clone_t55xx_tag(blocks, data_blocks + 1);
+        res = clone_t55xx_tag(blocks, data_blocks + 1, q5);
     }
     PrintAndLogEx(SUCCESS, "Done!");
     PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`lf securakey reader`") " to verify");
@@ -342,8 +343,8 @@ static int CmdSecurakeySim(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("r", "raw", "<hex>", "raw hex data. 8 bytes (short) or 12 bytes (standard)"),
-        arg_int0(NULL, "cn", "<dec>", "24-bit card number (Securakey Short)"),
+        arg_str0("r", "raw", "<hex>", "raw hex data. 8 bytes ( short ) or 12 bytes ( standard )"),
+        arg_int0(NULL, "cn", "<dec>", "24-bit card number ( Securakey Short )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -376,7 +377,7 @@ static int CmdSecurakeySim(const char *Cmd) {
         securakey_short_encode((uint32_t)cn_arg, raw);
         raw_len = 8;
     } else if (raw_len != 8 && raw_len != 12) {
-        PrintAndLogEx(ERR, "Data must be 8 or 12 bytes (16 or 24 HEX characters), got %d", raw_len);
+        PrintAndLogEx(ERR, "Data must be 8 or 12 bytes ( 16 or 24 HEX characters ), got %d", raw_len);
         return PM3_EINVARG;
     }
 

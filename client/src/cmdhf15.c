@@ -44,11 +44,39 @@
 #include "util_posix.h"         // msleep
 #include "iso15.h"              // typedef structs / enum
 #include "crypto/originality.h"
+#include "nfc/ndef.h"           // NDEFDecodeAndPrint
 
 #define FrameSOF                Iso15693FrameSOF
 #define Logic0                  Iso15693Logic0
 #define Logic1                  Iso15693Logic1
 #define FrameEOF                Iso15693FrameEOF
+
+// ST M24LR, one READ MULTIPLE request must stay inside a sector
+#define ISO15_EXT_SECTOR_BLOCKS 32
+
+#define ISO15_MAX_BLOCK_SIZE    32
+
+// NFC Forum Type 5 Tag, the capability container (CC) starts in block 0
+// magic, version and access, size / 8, features. If size is 0: RFU, RFU and 2 bytes size / 8
+#define T5T_MAGIC_1             0xE1
+#define T5T_MAGIC_2             0xE2    // 2 byte block numbers
+#define T5T_CC_LEN              4
+#define T5T_CC_LEN_EXT          8
+#define T5T_MAX_SIZE            (0xFFFF * 8)
+
+typedef struct {
+    size_t cclen;       // CC, 4 or 8 bytes
+    size_t size;        // NDEF memory in the CC
+    size_t pos;         // TLV to go on with
+    size_t need;        // bytes of the tag memory
+} t5t_t;
+
+// ways to read one block, in the order they are tried
+typedef enum {
+    RDBL_SINGLE,
+    RDBL_MULTI,         // EM4034
+    RDBL_PROTOCOL_EXT,  // ST M24LR, 2 byte block number
+} iso15_rdbl_t;
 
 #ifndef ISO15_ERROR_HANDLING_RESPONSE
 #define ISO15_ERROR_HANDLING_RESPONSE { \
@@ -128,18 +156,19 @@ static const productName_t uidmapping[] = {
     //I-Code SLIX-S        [IC id = 02 + bit36 set to 1]
     //I-Code SLI-L         [IC id = 03 + bit36 set to 0]
     //I-Code SLIX-L        [IC id = 03 + bit36 set to 1]
-    { 0xE004000000000000LL, 16, "NXP Semiconductors Germany (Philips)" },
-    { 0xE004010000000000LL, 24, "NXP (Philips); IC SL2 ICS20/ICS21 (SLI) ICS2002/ICS2102 (SLIX) ICS2602 (SLIX2)" },
-    { 0xE004011800000000LL, 0xFFFFFF1800000000LL, "NXP (Philips); IC NTP53x2/NTP5210/NTA5332 " AEND "( " _CYAN_("NTAG 5") " )" },
-    { 0xE004010000000000LL, 0xFFFFFF1800000000LL, "NXP (Philips); IC SL2 ICS20/ICS21 " AEND "( " _CYAN_("SLI") " )" },
-    { 0xE004011000000000LL, 0xFFFFFF1800000000LL, "NXP (Philips); IC SL2 ICS2002/ICS2102 " AEND "( " _CYAN_("SLIX") " )" },
-    { 0xE004010800000000LL, 0xFFFFFF1800000000LL, "NXP (Philips); IC SL2 ICS2602 " AEND "( " _CYAN_("SLIX2") " )" },
-    { 0xE004011800000000LL, 0xFFFFFF1800000000LL, "NXP (Philips); ICODE DNA"},
-    { 0xE004012000000000LL, 0xFFFFFF7800000000LL, "NXP (Philips); ICODE 3"},
-    { 0xE004020000000000LL, 0xFFFFFF1000000000LL, "NXP (Philips); IC SL2 ICS53/ICS54 " AEND "( " _CYAN_("SLI-S") " )" },
-    { 0xE004021000000000LL, 0xFFFFFF1000000000LL, "NXP (Philips); ICS5302/ICS5402 " AEND "( " _CYAN_("SLIX-S") " )" },
-    { 0xE004030000000000LL, 0xFFFFFF1000000000LL, "NXP (Philips); IC SL2 ICS50/ICS51 " AEND "( " _CYAN_("SLI-L") " )" },
-    { 0xE004031000000000LL, 0xFFFFFF1000000000LL, "NXP (Philips); ICS5002/ICS5102 " AEND "( " _CYAN_("SLIX-L") " )" },
+    { 0xE004000000000000LL, 16, "NXP Semiconductors Germany ( Philips )" },
+    { 0xE004010000000000LL, 24, "NXP ( Philips ); IC SL2 ICS20/ICS21 ( SLI ) ICS2002/ICS2102 ( SLIX ) ICS2602 ( SLIX2 )" },
+    { 0xE004011800000000LL, 0xFFFFFF1800000000LL, "NXP ( Philips ); IC NTP53x2/NTP5210/NTA5332 " AEND "( " _CYAN_("NTAG 5") " )" },
+    { 0xE004010000000000LL, 0xFFFFFF1800000000LL, "NXP ( Philips ); IC SL2 ICS20/ICS21 " AEND "( " _CYAN_("SLI") " )" },
+    { 0xE004011000000000LL, 0xFFFFFF1800000000LL, "NXP ( Philips ); IC SL2 ICS2002/ICS2102 " AEND "( " _CYAN_("SLIX") " )" },
+    { 0xE004010800000000LL, 0xFFFFFF1800000000LL, "NXP ( Philips ); IC SL2 ICS2602 " AEND "( " _CYAN_("SLIX2") " )" },
+    { 0xE004011800000000LL, 0xFFFFFF1800000000LL, "NXP ( Philips ); ICODE DNA"},
+    { 0xE004012000000000LL, 0xFFFFFF7800000000LL, "NXP ( Philips ); ICODE 3"},
+    { 0xE0040D0000000000LL, 24, "NXP ( Philips ); ICODE SLIX-N" }, // not from a public spec, unconfirmed
+    { 0xE004020000000000LL, 0xFFFFFF1000000000LL, "NXP ( Philips ); IC SL2 ICS53/ICS54 " AEND "( " _CYAN_("SLI-S") " )" },
+    { 0xE004021000000000LL, 0xFFFFFF1000000000LL, "NXP ( Philips ); ICS5302/ICS5402 " AEND "( " _CYAN_("SLIX-S") " )" },
+    { 0xE004030000000000LL, 0xFFFFFF1000000000LL, "NXP ( Philips ); IC SL2 ICS50/ICS51 " AEND "( " _CYAN_("SLI-L") " )" },
+    { 0xE004031000000000LL, 0xFFFFFF1000000000LL, "NXP ( Philips ); ICS5002/ICS5102 " AEND "( " _CYAN_("SLIX-L") " )" },
 
     // E0 05 XX .. .. ..
     //   05 = Manufacturer code (Infineon)
@@ -168,7 +197,7 @@ static const productName_t uidmapping[] = {
     { 0xE007000000000000LL, 16, "Texas Instrument France" },
     { 0xE007000000000000LL, 20, "Texas Instrument; Tag-it HF-I Plus Inlay; 64x32bit" },
     { 0xE007100000000000LL, 20, "Texas Instrument; Tag-it HF-I Plus Chip; 64x32bit" },
-    { 0xE007800000000000LL, 23, "Texas Instrument; Tag-it HF-I Plus (RF-HDT-DVBB tag or Third Party Products)" },
+    { 0xE007800000000000LL, 23, "Texas Instrument; Tag-it HF-I Plus ( RF-HDT-DVBB tag or Third Party Products )" },
     { 0xE007C00000000000LL, 23, "Texas Instrument; Tag-it HF-I Standard; 8x32bit" },
     { 0xE007C40000000000LL, 23, "Texas Instrument; Tag-it HF-I Pro; 8x23bit; password" },
 
@@ -189,23 +218,23 @@ static const productName_t uidmapping[] = {
     { 0xE014000000000000LL, 16, "SHARP Corporation Japan" },
     { 0xE015000000000000LL, 16, "ATMEL France" },
 
-    { 0xE016000000000000LL, 16, "EM Microelectronic-Marin SA Switzerland (Skidata)"},
-    { 0xE016040000000000LL, 24, "EM-Marin SA (Skidata Keycard-eco); EM4034 [IC id = 01] (Read/Write - no AFI)"},
-    { 0xE0160C0000000000LL, 24, "EM-Marin SA (Skidata); EM4035 [IC id = 03] (Read/Write - replaced by 4233)"},
-    { 0xE016100000000000LL, 24, "EM-Marin SA (Skidata); EM4135 [IC id = 04] (Read/Write - replaced by 4233) 36x64bit start page 13"},
-    { 0xE016140000000000LL, 24, "EM-Marin SA (Skidata); EM4036 [IC id = 05] 28pF"},
-    { 0xE016180000000000LL, 24, "EM-Marin SA (Skidata); EM4006 [IC id = 06] (Read Only)"},
-    { 0xE0161C0000000000LL, 24, "EM-Marin SA (Skidata); EM4133 [IC id = 07] 23,5pF (Read/Write)"},
-    { 0xE016200000000000LL, 24, "EM-Marin SA (Skidata); EM4033 [IC id = 08] 23,5pF (Read Only - no AFI / no DSFID / no security blocks)"},
-    { 0xE016240000000000LL, 24, "EM-Marin SA (Skidata); EM4233 [IC id = 09] 23,5pF CustomerID-102"},
-    { 0xE016280000000000LL, 24, "EM-Marin SA (Skidata); EM4233 SLIC [IC id = 10] 23,5pF (1Kb flash memory - not provide High Security mode and QuietStorage feature)" },
-    { 0xE0163C0000000000LL, 24, "EM-Marin SA (Skidata); EM4237 [IC id = 15] 23,5pF"},
-    { 0xE016780000000000LL, 24, "EM-Marin SA (Skidata); EM4425 Echo V (dual tech)"},
-    { 0xE0167C0000000000LL, 24, "EM-Marin SA (Skidata); EM4233 [IC id = 31] 95pF"},
-    { 0xE016940000000000LL, 24, "EM-Marin SA (Skidata); EM4036 [IC id = 37] 95pF  51x64bit "},
-    { 0xE0169c0000000000LL, 24, "EM-Marin SA (Skidata); EM4133 [IC id = 39] 95pF (Read/Write)" },
-    { 0xE016A80000000000LL, 24, "EM-Marin SA (Skidata); EM4233 SLIC [IC id = 42] 97pF" },
-    { 0xE016BC0000000000LL, 24, "EM-Marin SA (Skidata); EM4237 [IC id = 47] 97pF" },
+    { 0xE016000000000000LL, 16, "EM Microelectronic-Marin SA Switzerland ( Skidata )"},
+    { 0xE016040000000000LL, 24, "EM-Marin SA ( Skidata Keycard-eco ); EM4034 [IC id = 01] ( Read/Write - no AFI )"},
+    { 0xE0160C0000000000LL, 24, "EM-Marin SA ( Skidata ); EM4035 [IC id = 03] ( Read/Write - replaced by 4233 )"},
+    { 0xE016100000000000LL, 24, "EM-Marin SA ( Skidata ); EM4135 [IC id = 04] ( Read/Write - replaced by 4233 ) 36x64bit start page 13"},
+    { 0xE016140000000000LL, 24, "EM-Marin SA ( Skidata ); EM4036 [IC id = 05] 28pF"},
+    { 0xE016180000000000LL, 24, "EM-Marin SA ( Skidata ); EM4006 [IC id = 06] ( Read Only )"},
+    { 0xE0161C0000000000LL, 24, "EM-Marin SA ( Skidata ); EM4133 [IC id = 07] 23,5pF ( Read/Write )"},
+    { 0xE016200000000000LL, 24, "EM-Marin SA ( Skidata ); EM4033 [IC id = 08] 23,5pF ( Read Only - no AFI / no DSFID / no security blocks )"},
+    { 0xE016240000000000LL, 24, "EM-Marin SA ( Skidata ); EM4233 [IC id = 09] 23,5pF CustomerID-102"},
+    { 0xE016280000000000LL, 24, "EM-Marin SA ( Skidata ); EM4233 SLIC [IC id = 10] 23,5pF ( 1Kb flash memory - not provide High Security mode and QuietStorage feature )" },
+    { 0xE0163C0000000000LL, 24, "EM-Marin SA ( Skidata ); EM4237 [IC id = 15] 23,5pF"},
+    { 0xE016780000000000LL, 24, "EM-Marin SA ( Skidata ); EM4425 Echo V ( dual tech )"},
+    { 0xE0167C0000000000LL, 24, "EM-Marin SA ( Skidata ); EM4233 [IC id = 31] 95pF"},
+    { 0xE016940000000000LL, 24, "EM-Marin SA ( Skidata ); EM4036 [IC id = 37] 95pF  51x64bit "},
+    { 0xE0169c0000000000LL, 24, "EM-Marin SA ( Skidata ); EM4133 [IC id = 39] 95pF ( Read/Write )" },
+    { 0xE016A80000000000LL, 24, "EM-Marin SA ( Skidata ); EM4233 SLIC [IC id = 42] 97pF" },
+    { 0xE016BC0000000000LL, 24, "EM-Marin SA ( Skidata ); EM4237 [IC id = 47] 97pF" },
 
     { 0xE017000000000000LL, 16, "KSW Microtec GmbH Germany" },
     { 0xE018000000000000LL, 16, "ZMD AG Germany" },
@@ -247,12 +276,12 @@ static const productName_t uidmapping[] = {
     { 0xE03C000000000000LL, 16, "Verayo Inc. USA" },
     { 0xE03D000000000000LL, 16, "HID Global USA" },
     { 0xE03E000000000000LL, 16, "Productivity Engineering Gmbh Germany" },
-    { 0xE03F000000000000LL, 16, "Austriamicrosystems AG (reserved) Austria" },
+    { 0xE03F000000000000LL, 16, "Austriamicrosystems AG ( reserved ) Austria" },
     { 0xE040000000000000LL, 16, "Gemalto SA France" },
     { 0xE041000000000000LL, 16, "Renesas Electronics Corporation Japan" },
     { 0xE042000000000000LL, 16, "3Alogics Inc Korea" },
     { 0xE043000000000000LL, 16, "Top TroniQ Asia Limited Hong Kong" },
-    { 0xE044000000000000LL, 16, "Gentag Inc (USA) USA" },
+    { 0xE044000000000000LL, 16, "Gentag Inc ( USA ) USA" },
     { 0, 0, "no tag-info available" } // must be the last entry
 };
 
@@ -354,6 +383,30 @@ static void printTagInfo_15(const uint8_t *uid) {
 
 }
 
+// AFI. Card families from ISO/IEC 15693-3, the others from the register of ISO/IEC 15961-2
+static const char *iso15_afi_str(uint8_t afi) {
+
+    static const char *families[] = {
+        "Closed system", "Transport", "Financial", "Identification", "Telecommunication",
+        "Medical", "Multimedia", "Gaming", "Data storage"
+    };
+
+    switch (afi) {
+        case 0x00:
+            return "Not configured";
+        case 0x07:
+            return "Closed system, e.g. library item in stock";
+        case 0x30:
+            return "Identification, Secura Key e*Tag";
+        case 0xBB:
+            return "Blood and tissue products, ISBT 128";
+        case 0xC2:
+            return "Library item on loan";
+        default:
+            return ((afi >> 4) < ARRAYLEN(families)) ? families[afi >> 4] : "n/a";
+    }
+}
+
 // return a clear-text message to an errorcode
 static const char *TagErrorStr(uint8_t error) {
     switch (error) {
@@ -375,6 +428,8 @@ static const char *TagErrorStr(uint8_t error) {
             return "The specified block was not successfully programmed.";
         case 0x14:
             return "The specified block was not successfully locked.";
+        case 0x15:
+            return "The specified block is read-protected.";
         default:
             return "Reserved for Future Use or Custom command error.";
     }
@@ -416,10 +471,10 @@ static int iso15_info_error_handling(uint8_t *d, uint16_t n) {
 // the info flags announce: flags, info flags, UID, those fields, CRC
 static uint16_t iso15_sysinfo_min_len(uint8_t info_flags) {
     return 2 + ISO15693_UID_LENGTH + 2
-           + ((info_flags & 0x01) ? 1 : 0)
-           + ((info_flags & 0x02) ? 1 : 0)
-           + ((info_flags & 0x04) ? 2 : 0)
-           + ((info_flags & 0x08) ? 1 : 0);
+           + ((info_flags & ISO15693_SYSINFO_DSFID) ? 1 : 0)
+           + ((info_flags & ISO15693_SYSINFO_AFI) ? 1 : 0)
+           + ((info_flags & ISO15693_SYSINFO_MEMSIZE) ? 2 : 0)
+           + ((info_flags & ISO15693_SYSINFO_ICREF) ? 1 : 0);
 }
 
 // true when the layout fits iso15_tag_t, see ISO15693_TAG_MAX_* in iso15.h.
@@ -675,11 +730,11 @@ static int perform_iso15_inventory(
 // adds 6
 static uint8_t arg_add_default(void *at[]) {
     at[0] = arg_param_begin;
-    at[1] = arg_str0("u", "uid", "<hex>", "full UID (8 hex bytes)");
+    at[1] = arg_str0("u", "uid", "<hex>", "full UID ( 8 hex bytes )");
     at[2] = arg_lit0(NULL, "ua", "unaddressed mode");
     at[3] = arg_lit0("*", NULL, "scan for tag");
     at[4] = arg_lit0("2", NULL, "use slower '1 out of 256' mode");
-    at[5] = arg_lit0("o", "opt", "set OPTION Flag (needed for TI)");
+    at[5] = arg_lit0("o", "opt", "set OPTION Flag ( needed for TI )");
     return 6;
 }
 static uint16_t arg_get_raw_flag(uint8_t uidlen, bool unaddressed, bool scan, bool add_option) {
@@ -850,6 +905,12 @@ static int CmdHF15Samples(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+// EAS ALARM answer, the same in the data sheets of ICODE SLI, SLIX, SLIX-S, SLIX-L, SLIX2 and NTAG 5
+static const uint8_t nxp_eas_sequence[] = {
+    0x2F, 0xB3, 0x62, 0x70, 0xD5, 0xA7, 0x90, 0x7F, 0xE8, 0xB1, 0x80, 0x38, 0xD2, 0x81, 0x49, 0x76,
+    0x82, 0xDA, 0x9A, 0x86, 0x6F, 0xAF, 0x8B, 0xB0, 0xF1, 0x9C, 0xD1, 0x12, 0xA5, 0x72, 0x37, 0xEF
+};
+
 static int NxpTestEAS(const uint8_t *uid, bool fast) {
 
     if (uid == NULL) {
@@ -896,7 +957,7 @@ static int NxpTestEAS(const uint8_t *uid, bool fast) {
     if (resp.length < 2) {
         PrintAndLogEx(INFO, "");
         PrintAndLogEx(INFO, _CYAN_(" EAS"));
-        PrintAndLogEx(INFO, "    EAS (Electronic Article Surveillance) is not active");
+        PrintAndLogEx(INFO, "    EAS ( Electronic Article Surveillance ) is not active");
         return PM3_SUCCESS;
     }
 
@@ -916,8 +977,10 @@ static int NxpTestEAS(const uint8_t *uid, bool fast) {
         return PM3_EWRONGANSWER;
     }
 
-    PrintAndLogEx(INFO, "  EAS (Electronic Article Surveillance) is active.");
-    PrintAndLogEx(INFO, "  EAS sequence...");
+    bool is_nxp = (memcmp(d + 1, nxp_eas_sequence, sizeof(nxp_eas_sequence)) == 0);
+
+    PrintAndLogEx(INFO, "  EAS ( Electronic Article Surveillance ) is active.");
+    PrintAndLogEx(INFO, "  EAS sequence... ( %s )", (is_nxp) ? _GREEN_("ok") : _YELLOW_("not the known NXP sequence"));
     PrintAndLogEx(INFO, "  %s", sprint_hex(d + 1, 16));
     PrintAndLogEx(INFO, "  %s", sprint_hex(d + 1 + 16, 16));
     return PM3_SUCCESS;
@@ -982,8 +1045,87 @@ static int NxpCheckSig(uint8_t *uid, bool fast) {
     return PM3_SUCCESS;
 }
 
+// Feature flags byte 3: host interface and number of keys
+static const char *ntag5_variant_str(uint8_t b) {
+    switch (b) {
+        case 0x20:
+            return "NTAG 5 switch ( NTP5210 )";
+        case 0x60:
+            return "NTAG 5 link ( NTP5312 )";
+        case 0x64:
+            return "NTAG 5 link ( NTP5332 ) / boost ( NTA5332 )";
+        default:
+            return NULL;
+    }
+}
+
+// Customer ID, with an INVENTORY READ in extended mode and the full UID as mask.
+// Documented for NTAG 5, option CID_RESPONSE is RFU in the SLIX2 datasheet
+static int nxp_get_customer_id(const uint8_t *uid, bool fast, uint8_t *cid) {
+
+    uint8_t approxlen = 5 + ISO15693_UID_LENGTH + 2;
+    iso15_raw_cmd_t *packet = (iso15_raw_cmd_t *)calloc(1, sizeof(iso15_raw_cmd_t) + approxlen);
+    if (packet == NULL) {
+        PrintAndLogEx(WARNING, "Failed to allocate memory");
+        return PM3_EMALLOC;
+    }
+
+    packet->raw[packet->rawlen++] = (ISO15_REQ_SUBCARRIER_SINGLE | ISO15_REQ_DATARATE_HIGH | ISO15_REQ_INVENTORY | ISO15_REQINV_SLOT1);
+    packet->raw[packet->rawlen++] = ISO15693_INVENTORY_READ;
+    packet->raw[packet->rawlen++] = 0x04; // IC manufacturer code
+    packet->raw[packet->rawlen++] = ISO15693_INVREAD_EXTENDED | (ISO15693_UID_LENGTH * 8);
+    packet->raw[packet->rawlen++] = ISO15693_INVREAD_SKIP_DATA | ISO15693_INVREAD_CID_RESPONSE;
+
+    memcpy(packet->raw + packet->rawlen, uid, ISO15693_UID_LENGTH);
+    packet->rawlen += ISO15693_UID_LENGTH;
+
+    // no block number and block count with SKIP_DATA
+    AddCrc15(packet->raw, packet->rawlen);
+    packet->rawlen += 2;
+
+    packet->flags = (ISO15_CONNECT | ISO15_READ_RESPONSE);
+    if (fast) {
+        packet->flags |= ISO15_HIGH_SPEED;
+    }
+
+    clearCommandBuffer();
+    SendCommandNG(CMD_HF_ISO15693_COMMAND, (uint8_t *)packet, ISO15_RAW_LEN(packet->rawlen));
+    free(packet);
+
+    PacketResponseNG resp;
+    if (WaitForResponseTimeout(CMD_HF_ISO15693_COMMAND, &resp, 2000) == false) {
+        PrintAndLogEx(DEBUG, "iso15693 timeout");
+        return PM3_ETIMEOUT;
+    }
+
+    const uint8_t *d = resp.data.asBytes;
+    if (resp.status != PM3_SUCCESS || resp.length == 0) {
+        PrintAndLogEx(DEBUG, "customer id, no answer");
+        return PM3_ESOFT;
+    }
+
+    if (resp.length < 3 || CheckCrc15(d, resp.length) == false) {
+        PrintAndLogEx(DEBUG, "customer id, bad answer");
+        return PM3_ECRC;
+    }
+
+    if (d[0] & ISO15_RES_ERROR) {
+        PrintAndLogEx(DEBUG, "customer id, tag error %s", sprint_hex(d, resp.length));
+        return PM3_EWRONGANSWER;
+    }
+
+    // flags, customer ID, CRC
+    if (resp.length != 5) {
+        PrintAndLogEx(DEBUG, "customer id, not in the answer %s", sprint_hex(d, resp.length));
+        return PM3_EWRONGANSWER;
+    }
+
+    memcpy(cid, d + 1, 2);
+    return PM3_SUCCESS;
+}
+
 // Get NXP system information from SLIX2 tag/VICC
-static int NxpSysInfo(uint8_t *uid, bool fast) {
+static int NxpSysInfo(uint8_t *uid, bool fast, bool is_ntag5) {
 
     if (uid == NULL) {
         return PM3_EINVARG;
@@ -1039,6 +1181,24 @@ static int NxpSysInfo(uint8_t *uid, bool fast) {
     PrintAndLogEx(INFO, "");
     PrintAndLogEx(INFO, "--- " _CYAN_("NXP Sysinfo"));
     PrintAndLogEx(INFO, "    Raw............ %s", sprint_hex(d, 8));
+
+    // also ICODE DNA, it has no name here
+    const char *variant = (is_ntag5 && resp.length >= 10) ? ntag5_variant_str(d[7]) : NULL;
+    if (variant) {
+        PrintAndLogEx(INFO, "    Type........... " _YELLOW_("%s"), variant);
+    }
+
+    // only tags that report customer ID and extended INVENTORY READ
+    const uint8_t cid_feat = (ISO15693_NXP_FEAT_CID | ISO15693_NXP_FEAT_INVREAD_EXT);
+    if ((d[4] & cid_feat) == cid_feat) {
+        uint8_t cid[2] = {0};
+        if (nxp_get_customer_id(uid, fast, cid) == PM3_SUCCESS) {
+            PrintAndLogEx(INFO, "    Customer ID.... " _YELLOW_("%s"), sprint_hex_inrow(cid, sizeof(cid)));
+        } else {
+            PrintAndLogEx(INFO, "    Customer ID.... n/a");
+        }
+    }
+
     PrintAndLogEx(INFO, "");
     PrintAndLogEx(INFO, _CYAN_(" Password protection configuration"));
 
@@ -1092,6 +1252,7 @@ static int NxpSysInfo(uint8_t *uid, bool fast) {
     PrintAndLogEx(INFO, "    AFI password protection%s supported", ((d[4] & 0x10) ? "" : " not"));
     PrintAndLogEx(INFO, "    Extended mode%s supported by INVENTORY READ command", ((d[4] & 0x20) ? "" : " not"));
     PrintAndLogEx(INFO, "    EAS selection%s supported by extended mode in INVENTORY READ command", ((d[4] & 0x40) ? "" : " not"));
+    PrintAndLogEx(INFO, "    Customer ID%s supported", ((d[4] & ISO15693_NXP_FEAT_CID) ? "" : " not"));
     PrintAndLogEx(INFO, "    READ SIGNATURE command%s supported", support_signature ? "" : " not");
     PrintAndLogEx(INFO, "    Password protection for READ SIGNATURE command%s supported", ((d[5] & 0x02) ? "" : " not"));
     PrintAndLogEx(INFO, "    STAY QUIET PERSISTENT command%s supported", ((d[5] & 0x04) ? "" : " not"));
@@ -1216,6 +1377,51 @@ static int StCheckSig(uint8_t *uid, bool fast) {
     return originality_check_print(signature, signature_len, index);
 }
 
+// GET SYSTEM INFORMATION with the protocol extension flag, for ST M24LR and other
+// tags with 2 byte block numbers. uid in wire order, NULL for unaddressed.
+// true when resp holds a good answer with the 3 byte memory field
+static bool iso15_get_ext_sysinfo(uint8_t flags, const uint8_t *uid, bool fast, PacketResponseNG *resp) {
+
+    uint8_t approxlen = 2 + ISO15693_UID_LENGTH + 2;
+    iso15_raw_cmd_t *packet = (iso15_raw_cmd_t *)calloc(1, sizeof(iso15_raw_cmd_t) + approxlen);
+    if (packet == NULL) {
+        PrintAndLogEx(WARNING, "Failed to allocate memory");
+        return false;
+    }
+
+    packet->raw[packet->rawlen++] = flags | ISO15_REQ_PROTOCOL_EXT;
+    packet->raw[packet->rawlen++] = ISO15693_GET_SYSTEM_INFO;
+    if (uid) {
+        memcpy(packet->raw + packet->rawlen, uid, ISO15693_UID_LENGTH);
+        packet->rawlen += ISO15693_UID_LENGTH;
+    }
+    AddCrc15(packet->raw, packet->rawlen);
+    packet->rawlen += 2;
+
+    packet->flags = (ISO15_CONNECT | ISO15_READ_RESPONSE);
+    if (fast) {
+        packet->flags |= ISO15_HIGH_SPEED;
+    }
+
+    clearCommandBuffer();
+    SendCommandNG(CMD_HF_ISO15693_COMMAND, (uint8_t *)packet, ISO15_RAW_LEN(packet->rawlen));
+    free(packet);
+
+    if (WaitForResponseTimeout(CMD_HF_ISO15693_COMMAND, resp, 2000) == false) {
+        PrintAndLogEx(DEBUG, "iso15693 timeout");
+        return false;
+    }
+
+    const uint8_t *d = resp->data.asBytes;
+    if (resp->status != PM3_SUCCESS || resp->length < 4 || CheckCrc15(d, resp->length) == false) {
+        return false;
+    }
+    if ((d[0] & ISO15_RES_ERROR) || ((d[1] & ISO15693_SYSINFO_MEMSIZE) == 0)) {
+        return false;
+    }
+    return (resp->length >= iso15_sysinfo_min_len(d[1]) + 1);
+}
+
 /**
  * Commandline handling: HF15 CMD SYSINFO
  * get system information from tag/VICC
@@ -1318,8 +1524,26 @@ static int CmdHF15Info(const char *Cmd) {
         return PM3_ETIMEOUT;
     }
 
+    // ST tags with 2 byte block numbers answer with an error, or leave out the memory size
+    bool ext = false;
+    if (resp.status != PM3_ETEAROFF) {
+        const uint8_t *r = resp.data.asBytes;
+        bool good = (resp.length >= 4) && CheckCrc15(r, resp.length) && ((r[0] & ISO15_RES_ERROR) == 0);
+        bool has_uid = good && (resp.length >= iso15_sysinfo_min_len(r[1]));
+        const uint8_t *tag_uid = (uidlen == ISO15693_UID_LENGTH) ? uid : ((has_uid) ? r + 2 : NULL);
+
+        if (tag_uid && (tag_uid[6] == 0x02) && ((good == false) || ((r[1] & ISO15693_SYSINFO_MEMSIZE) == 0))) {
+            PacketResponseNG ext_resp;
+            uint8_t ext_flags = arg_get_raw_flag(uidlen, unaddressed, scan, add_option);
+            if (iso15_get_ext_sysinfo(ext_flags, (unaddressed) ? NULL : uid, fast, &ext_resp)) {
+                memcpy(&resp, &ext_resp, sizeof(resp));
+                ext = true;
+            }
+        }
+    }
+
     if (resp.length < 2) {
-        PrintAndLogEx(WARNING, "iso15693 card doesn't answer to systeminfo command (%d)", resp.length);
+        PrintAndLogEx(WARNING, "iso15693 card doesn't answer to systeminfo command ( %d )", resp.length);
         return PM3_EWRONGANSWER;
     }
 
@@ -1333,7 +1557,7 @@ static int CmdHF15Info(const char *Cmd) {
         if (scan) {
             PrintAndLogEx(SUCCESS, "DSFID..... 0x%02X", dsfid);
         }
-        PrintAndLogEx(WARNING, "Tag does not support GET_SYSTEM_INFO (0x2B)");
+        PrintAndLogEx(WARNING, "Tag does not support GET_SYSTEM_INFO ( 0x2B )");
         PrintAndLogEx(NORMAL, "");
         return PM3_SUCCESS;
     }
@@ -1358,35 +1582,39 @@ static int CmdHF15Info(const char *Cmd) {
     PrintAndLogEx(SUCCESS, "SYSINFO... %s", sprint_hex(d, resp.length - 2));
 
     // optional fields follow the UID in flag order, only when their flag is set
-    uint8_t afi_pos = 10 + (d[1] & 0x01);
-    uint8_t mem_pos = afi_pos + ((d[1] & 0x02) ? 1 : 0);
-    uint8_t icref_pos = mem_pos + ((d[1] & 0x04) ? 2 : 0);
+    uint8_t afi_pos = 10 + ((d[1] & ISO15693_SYSINFO_DSFID) ? 1 : 0);
+    uint8_t mem_pos = afi_pos + ((d[1] & ISO15693_SYSINFO_AFI) ? 1 : 0);
+    uint8_t mem_len = (ext) ? 3 : 2;
+    uint8_t icref_pos = mem_pos + ((d[1] & ISO15693_SYSINFO_MEMSIZE) ? mem_len : 0);
 
     // DSFID
-    if (d[1] & 0x01)
+    if (d[1] & ISO15693_SYSINFO_DSFID)
         PrintAndLogEx(SUCCESS, "DSFID..... 0x%02X", d[10]);
     else
         PrintAndLogEx(SUCCESS, "DSFID not supported");
 
     // AFI
-    if (d[1] & 0x02)
-        PrintAndLogEx(SUCCESS, "AFI....... 0x%02X%s", d[afi_pos], (d[afi_pos] == 0x30) ? " ( Secura Key e*Tag )" : "");
+    if (d[1] & ISO15693_SYSINFO_AFI)
+        PrintAndLogEx(SUCCESS, "AFI....... 0x%02X ( %s )", d[afi_pos], iso15_afi_str(d[afi_pos]));
     else
         PrintAndLogEx(SUCCESS, "AFI not supported");
 
     // IC reference
-    if (d[1] & 0x08)
+    if (d[1] & ISO15693_SYSINFO_ICREF)
         PrintAndLogEx(SUCCESS, "IC ref.... 0x%02X", d[icref_pos]);
     else
         PrintAndLogEx(SUCCESS, "IC ref not supported");
 
     // memory
-    if (d[1] & 0x04) {
-        PrintAndLogEx(SUCCESS, "Tag memory layout (vendor dependent)");
-        uint16_t blocks = d[mem_pos] + 1;
-        uint8_t size = (d[mem_pos + 1] & 0x1F);
+    if (d[1] & ISO15693_SYSINFO_MEMSIZE) {
+        PrintAndLogEx(SUCCESS, "Tag memory layout ( vendor dependent )");
+        uint32_t blocks = ((ext) ? MemLeToUint2byte(d + mem_pos) : d[mem_pos]) + 1;
+        uint8_t size = (d[mem_pos + mem_len - 1] & 0x1F);
         PrintAndLogEx(SUCCESS, "    " _YELLOW_("%u") " ( or " _YELLOW_("%u") " ) bytes/blocks x " _YELLOW_("%u") " blocks", size + 1, size, blocks);
         PrintAndLogEx(SUCCESS, "    " _YELLOW_("%u") " total bytes", ((size + 1) * blocks));
+        if (ext) {
+            PrintAndLogEx(HINT, "Hint: Tag uses 2 byte block numbers, try `" _YELLOW_("hf 15 rdbl --ext") "`");
+        }
     } else {
         PrintAndLogEx(SUCCESS, "    n/a");
     }
@@ -1417,15 +1645,15 @@ static int CmdHF15Info(const char *Cmd) {
 
         if (d[7] == 0x01 && nxp_version == 0x08) {
             PrintAndLogEx(DEBUG, "SLIX2 Detected, getting NXP System Info");
-            return NxpSysInfo(uid, fast);
+            return NxpSysInfo(uid, fast, false);
         } else if (d[7] == 0x01 && nxp_version == 0x18) { // If it is an NTAG 5 / ICODE DNA
             PrintAndLogEx(DEBUG, "NTAG 5 / ICODE DNA Detected, getting NXP System Info");
-            res = NxpSysInfo(uid, fast);
+            res = NxpSysInfo(uid, fast, true);
             PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf 15 implant") "`");
             return res;
         } else if (d[7] == 0x01 && ((d[6] & 0x78) == 0x20)) { // If it is an NTAG ICODE 3
             PrintAndLogEx(DEBUG, "ICODE 3 Detected, getting NXP System Info");
-            return NxpSysInfo(uid, fast);
+            return NxpSysInfo(uid, fast, false);
         } else if ((d[7] == 0x01 || d[7] == 0x02 || d[7] == 0x03)) { // If SLI, SLIX, SLIX-l, or SLIX-S check EAS status
             PrintAndLogEx(DEBUG, "SLI, SLIX, SLIX-L, or SLIX-S Detected checking EAS status");
             return NxpTestEAS(uid, fast);
@@ -1568,7 +1796,7 @@ static void iso15_render_presence_table(const iso15_seen_tag_t *seen, int n,
                          );
         } else {
             uint32_t secs = (uint32_t)((now - seen[i].last_seen_ms) / 1000);
-            PrintAndLogEx(INFO, "%3d   %-25s    %02X       %sgone%s (%us ago)"
+            PrintAndLogEx(INFO, "%3d   %-25s    %02X       %sgone%s ( %us ago )"
                           , i + 1
                           , iso15693_sprintUID(NULL, (uint8_t *)seen[i].uid)
                           , seen[i].dsfid
@@ -1650,7 +1878,7 @@ static int reader_inventory_all(bool fast, bool loop, uint8_t *afi_buf, int afi_
             // Always keep field on during tree walking; we drop it once after the loop
             int res = perform_iso15_inventory(raw_cmd, raw_len, true, fast, true, results, &num_found);
             if (res != PM3_SUCCESS) {
-                PrintAndLogEx(DEBUG, "Inventory round failed (mask_len=%d)", item->mask_len);
+                PrintAndLogEx(DEBUG, "Inventory round failed ( mask_len=%d )", item->mask_len);
                 continue;
             }
 
@@ -1768,7 +1996,7 @@ static int CmdHF15Reader(const char *Cmd) {
                   "hf 15 reader -@                -> continuous mode\n"
                   "hf 15 reader --afi 01          -> filter by AFI\n"
                   "hf 15 reader -2                -> slower '1 out of 256' mode\n"
-                  "hf 15 reader --all             -> find all tags (16-slot anti-collision)\n"
+                  "hf 15 reader --all             -> find all tags ( 16-slot anti-collision )\n"
                   "hf 15 reader --all -@          -> continuously scan for all tags\n"
                   "hf 15 reader --all --afi 01    -> find all tags with AFI filter\n"
                   "hf 15 reader --all -2          -> find all tags, slow mode\n");
@@ -1777,7 +2005,7 @@ static int CmdHF15Reader(const char *Cmd) {
         arg_param_begin,
         arg_lit0("@", NULL, "continuous reader mode"),
         arg_lit0(NULL, "all", "find all tags using 16-slot anti-collision"),
-        arg_str0(NULL, "afi", "<hex>", "Application Family Identifier (1 byte)"),
+        arg_str0(NULL, "afi", "<hex>", "Application Family Identifier ( 1 byte )"),
         arg_lit0("2", NULL, "use slower '1 out of 256' mode"),
         arg_param_end
     };
@@ -1943,7 +2171,7 @@ static int CmdHF15ELoad(const char *Cmd) {
 static int CmdHF15ESave(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf 15 esave",
-                  "Save emulator memory into two files (bin/json) ",
+                  "Save emulator memory into two files ( bin/json ) ",
                   "hf 15 esave -f hf-15-01020304"
                  );
     void *argtable[] = {
@@ -2051,9 +2279,9 @@ static void print_tag_15693(iso15_tag_t *tag, bool dense_output, bool verbose) {
         PrintAndLogEx(SUCCESS, "UID....... " _GREEN_("%s"), iso15693_sprintUID(NULL, tag->uid));
         printTagInfo_15(tag->uid);
         PrintAndLogEx(SUCCESS, "DSFID..... 0x%02X", tag->dsfid);
-        PrintAndLogEx(SUCCESS, "AFI....... 0x%02X%s", tag->afi, (tag->afi == 0x30) ? " ( Secura Key e*Tag )" : "");
+        PrintAndLogEx(SUCCESS, "AFI....... 0x%02X ( %s )", tag->afi, iso15_afi_str(tag->afi));
         PrintAndLogEx(SUCCESS, "IC ref.... 0x%02X", tag->ic);
-        PrintAndLogEx(SUCCESS, "Tag memory layout (vendor dependent)");
+        PrintAndLogEx(SUCCESS, "Tag memory layout ( vendor dependent )");
         PrintAndLogEx(SUCCESS, "    " _YELLOW_("%u") " bytes / blocks x " _YELLOW_("%u") " blocks", tag->bytesPerPage, tag->pagesCount);
         PrintAndLogEx(SUCCESS, "    " _YELLOW_("%u") " total bytes", (tag->bytesPerPage * tag->pagesCount));
     }
@@ -2123,8 +2351,8 @@ static int CmdHF15Sim(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_str0("u", "uid", "<hex>", "UID, 8 hex bytes"),
-        arg_int0("b", "blocksize", "<dec>", "block size (def 4)"),
-        arg_int0("t", "timeout", "<dec>", "timeout in ms (def -1, ie. until button press)"),
+        arg_int0("b", "blocksize", "<dec>", "block size ( def 4 )"),
+        arg_int0("t", "timeout", "<dec>", "timeout in ms ( def -1, ie. until button press )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -2280,7 +2508,7 @@ static int CmdHF15WriteAfi(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_str0("u", "uid", "<hex>", "full UID, 8 hex bytes"),
-        arg_int1(NULL, "afi", "<dec>", "AFI number (0-255)"),
+        arg_int1(NULL, "afi", "<dec>", "AFI number ( 0-255 )"),
         arg_str0("p", "pwd", "<hex>", "optional AFI/EAS password"),
         arg_param_end
     };
@@ -2349,6 +2577,10 @@ static int CmdHF15WriteAfi(const char *Cmd) {
             PrintAndLogEx(SUCCESS, "Wrote AFI 0x%02X ( " _GREEN_("ok") " )", payload.afi);
             break;
         }
+        default: {
+            PrintAndLogEx(FAILED, "Writing AFI failed ( %d )", resp.status);
+            break;
+        }
     }
     return resp.status;
 }
@@ -2364,7 +2596,7 @@ static int CmdHF15WriteDsfid(const char *Cmd) {
 
     void *argtable[6 + 3] = {0};
     uint8_t arglen = arg_add_default(argtable);
-    argtable[arglen++] = arg_int1(NULL, "dsfid", "<dec>", "DSFID number (0-255)");
+    argtable[arglen++] = arg_int1(NULL, "dsfid", "<dec>", "DSFID number ( 0-255 )");
     argtable[arglen++] = arg_lit0("v", "verbose", "verbose output");
     argtable[arglen++] = arg_param_end;
 
@@ -2471,14 +2703,16 @@ static int CmdHF15WriteDsfid(const char *Cmd) {
 
 // GET_MULTIPLE_BLOCK_SECURITY_STATUS, for tags that leave the lock status out of READ
 // uid in wire order, NULL for unaddressed. Silent, callers report a failure
-static int hf_15_read_secstatus(uint8_t pm3flags, uint8_t flags, const uint8_t *uid, uint8_t blockno, uint16_t blockcnt, uint8_t *locks) {
+static int hf_15_read_secstatus(uint8_t pm3flags, uint8_t flags, const uint8_t *uid, uint16_t blockno, uint16_t blockcnt, uint8_t *locks) {
 
-    if ((blockcnt < 1) || ((blockno + blockcnt) > 256)) {
+    // first block and count are 2 bytes each with the protocol extension flag
+    bool ext = ((flags & ISO15_REQ_PROTOCOL_EXT) == ISO15_REQ_PROTOCOL_EXT);
+    if ((blockcnt < 1) || ((blockno + blockcnt) > ((ext) ? 0x10000 : 0x100))) {
         return PM3_EINVARG;
     }
 
     // flags, cmd, uid, first block, count, crc
-    uint16_t approxlen = 2 + ISO15693_UID_LENGTH + 2 + 2;
+    uint16_t approxlen = 2 + ISO15693_UID_LENGTH + 4 + 2;
     iso15_raw_cmd_t *packet = (iso15_raw_cmd_t *)calloc(1, sizeof(iso15_raw_cmd_t) + approxlen);
     if (packet == NULL) {
         PrintAndLogEx(WARNING, "Failed to allocate memory");
@@ -2493,9 +2727,15 @@ static int hf_15_read_secstatus(uint8_t pm3flags, uint8_t flags, const uint8_t *
         packet->rawlen += ISO15693_UID_LENGTH;
     }
 
-    packet->raw[packet->rawlen++] = blockno;
+    packet->raw[packet->rawlen++] = (uint8_t)blockno;
+    if (ext) {
+        packet->raw[packet->rawlen++] = (uint8_t)(blockno >> 8);
+    }
     // 0 means 1 block
     packet->raw[packet->rawlen++] = (uint8_t)(blockcnt - 1);
+    if (ext) {
+        packet->raw[packet->rawlen++] = (uint8_t)((blockcnt - 1) >> 8);
+    }
 
     AddCrc15(packet->raw, packet->rawlen);
     packet->rawlen += 2;
@@ -2529,6 +2769,16 @@ static int hf_15_read_secstatus(uint8_t pm3flags, uint8_t flags, const uint8_t *
     return PM3_SUCCESS;
 }
 
+static bool t5t_is_cc(const uint8_t *cc) {
+    // only major version 1 is known
+    return ((cc[0] == T5T_MAGIC_1) || (cc[0] == T5T_MAGIC_2)) && ((cc[1] >> 6) == 1);
+}
+
+// memory is bigger than 4 bytes of CC can tell, ST AN3408
+static bool t5t_is_overflow(const uint8_t *cc) {
+    return (cc[2] == 0xFF) && ((cc[3] & 0x04) == 0x04);
+}
+
 // Reads all memory pages
 // need to write to file
 static int CmdHF15Dump(const char *Cmd) {
@@ -2545,7 +2795,7 @@ static int CmdHF15Dump(const char *Cmd) {
     void *argtable[6 + 6] = {0};
     uint8_t arglen = arg_add_default(argtable);
     argtable[arglen++] = arg_str0("f", "file", "<fn>", "Specify a filename for dump file");
-    argtable[arglen++] = arg_int0(NULL, "bs", "<dec>", "block size (def 4)");
+    argtable[arglen++] = arg_int0(NULL, "bs", "<dec>", "block size ( def 4 )");
     argtable[arglen++] = arg_lit0(NULL, "ns", "no save to file");
     argtable[arglen++] = arg_lit0("v", "verbose", "verbose output");
     argtable[arglen++] = arg_lit0("z", "dense", "dense dump output style");
@@ -2659,7 +2909,7 @@ static int CmdHF15Dump(const char *Cmd) {
     }
 
     if (resp.length < 2) {
-        PrintAndLogEx(WARNING, "iso15693 card doesn't answer to systeminfo command (%d)", resp.length);
+        PrintAndLogEx(WARNING, "iso15693 card doesn't answer to systeminfo command ( %d )", resp.length);
         free(packet);
         free(tag);
         DropField();
@@ -2693,17 +2943,17 @@ static int CmdHF15Dump(const char *Cmd) {
         memcpy(tag->uid, d + 2, 8);
 
         // optional fields follow the UID in flag order, only when their flag is set
-        if (d[1] & 0x01) {
+        if (d[1] & ISO15693_SYSINFO_DSFID) {
             tag->dsfid = d[dCpt++];
         } else {
             tag->dsfid = dsfid;
         }
 
-        if (d[1] & 0x02) {
+        if (d[1] & ISO15693_SYSINFO_AFI) {
             tag->afi = d[dCpt++];
         }
 
-        if (d[1] & 0x04) {
+        if (d[1] & ISO15693_SYSINFO_MEMSIZE) {
             tag->pagesCount = d[dCpt] + 1;
             // block size in b5-b1, b8-b6 RFU
             tag->bytesPerPage = (d[dCpt + 1] & 0x1F) + 1;
@@ -2715,7 +2965,7 @@ static int CmdHF15Dump(const char *Cmd) {
             tag->pagesCount = MIN(128, ISO15693_TAG_MAX_SIZE / blocksize);
         }
 
-        if (d[1] & 0x08) {
+        if (d[1] & ISO15693_SYSINFO_ICREF) {
             tag->ic = d[dCpt];
         }
 
@@ -2890,6 +3140,10 @@ static int CmdHF15Dump(const char *Cmd) {
 
     print_tag_15693(tag, dense_output, verbose);
 
+    if (blocknum && t5t_is_cc(tag->data)) {
+        PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf 15 ndefread") "`");
+    }
+
     if (no_lock) {
         PrintAndLogEx(INFO, "Tag sent no lock status and has no security status command, lock status not read");
     }
@@ -2921,6 +3175,346 @@ static int CmdHF15Dump(const char *Cmd) {
 
     free(tag);
     return PM3_SUCCESS;
+}
+
+static void t5t_print_cc(const uint8_t *cc, const t5t_t *t5t) {
+
+    static const char *raccess[] = {"granted without any security", "RFU", "proprietary", "RFU"};
+    static const char *waccess[] = {"granted without any security", "RFU", "proprietary", "never"};
+
+    PrintAndLogEx(NORMAL, "");
+    PrintAndLogEx(SUCCESS, "Capability Container: " _YELLOW_("%s"), sprint_hex_inrow(cc, t5t->cclen));
+    PrintAndLogEx(SUCCESS, "  %02X: NDEF Magic Number, %u byte block numbers", cc[0], (cc[0] == T5T_MAGIC_2) ? 2 : 1);
+    PrintAndLogEx(SUCCESS, "  %02X: version %u.%u", cc[1], cc[1] >> 6, (cc[1] >> 4) & 0x03);
+    PrintAndLogEx(SUCCESS, "      Read access %s", raccess[(cc[1] >> 2) & 0x03]);
+    PrintAndLogEx(SUCCESS, "      Write access %s", waccess[cc[1] & 0x03]);
+    if (t5t->cclen == T5T_CC_LEN_EXT) {
+        PrintAndLogEx(SUCCESS, "  %02X%02X: NDEF Memory Size: %zu bytes", cc[6], cc[7], t5t->size);
+    } else {
+        PrintAndLogEx(SUCCESS, "  %02X: NDEF Memory Size: %zu bytes%s", cc[2], t5t->size, t5t_is_overflow(cc) ? " or more" : "");
+    }
+    PrintAndLogEx(SUCCESS, "  %02X: READ MULTIPLE BLOCKS %s", cc[3], (cc[3] & 0x01) ? "supported" : "not supported");
+}
+
+// Looks for the first NDEF message in the TLVs behind the CC, call it again with more memory.
+// PM3_SUCCESS   the message ends at t5t->need
+// PM3_EPARTIAL  at least t5t->need bytes of the memory are needed
+// PM3_ESOFT     no CC
+// PM3_ENODATA   no message
+static int t5t_find_ndef(const uint8_t *mem, size_t memlen, t5t_t *t5t) {
+
+    t5t->need = T5T_CC_LEN;
+    if (memlen < t5t->need) {
+        return PM3_EPARTIAL;
+    }
+
+    if (t5t_is_cc(mem) == false) {
+        return PM3_ESOFT;
+    }
+
+    size_t cclen = T5T_CC_LEN;
+    size_t size = mem[2] * 8;
+    if (size == 0) {
+        cclen = T5T_CC_LEN_EXT;
+        t5t->need = cclen;
+        if (memlen < t5t->need) {
+            return PM3_EPARTIAL;
+        }
+        size = MemBeToUint2byte(mem + 6) * 8;
+    }
+    size_t end = cclen + (t5t_is_overflow(mem) ? T5T_MAX_SIZE : size);
+
+    if (t5t->cclen == 0) {
+        t5t->cclen = cclen;
+        t5t->size = size;
+        t5t->pos = cclen;
+    }
+
+    while (t5t->pos < end) {
+
+        const uint8_t *tlv = mem + t5t->pos;
+
+        t5t->need = t5t->pos + 1;
+        if (memlen < t5t->need) {
+            return PM3_EPARTIAL;
+        }
+
+        // a NULL TLV has no length
+        if (tlv[0] == 0x00) {
+            t5t->pos++;
+            continue;
+        }
+
+        // NDEF message, or lock control, memory control and proprietary in front of it.
+        // Else terminator or no TLV
+        if (tlv[0] != 0x03 && tlv[0] != 0x01 && tlv[0] != 0x02 && tlv[0] != 0xFD) {
+            break;
+        }
+
+        size_t hdr = 2;
+        t5t->need = t5t->pos + hdr;
+        if (memlen < t5t->need) {
+            return PM3_EPARTIAL;
+        }
+
+        size_t len = tlv[1];
+        if (len == 0xFF) {
+            hdr = 4;
+            t5t->need = t5t->pos + hdr;
+            if (memlen < t5t->need) {
+                return PM3_EPARTIAL;
+            }
+            len = MemBeToUint2byte(tlv + 2);
+        }
+
+        t5t->need = t5t->pos + hdr + len;
+        if (tlv[0] == 0x03) {
+            return (memlen < t5t->need) ? PM3_EPARTIAL : PM3_SUCCESS;
+        }
+        t5t->pos = t5t->need;
+    }
+    return PM3_ENODATA;
+}
+
+// One block without lock status, returns its length or an error.
+// uid in wire order, NULL for unaddressed. Block 0 finds out which way the tag knows
+static int hf_15_read_blk(uint8_t pm3flags, uint8_t flags, iso15_rdbl_t *way, const uint8_t *uid, uint32_t blockno, uint8_t *data) {
+
+    if (blockno > 0xFFFF) {
+        return PM3_EOUTOFBOUND;
+    }
+
+    // flags, cmd, uid, block, count, crc
+    uint16_t approxlen = 2 + ISO15693_UID_LENGTH + 2 + 2;
+    iso15_raw_cmd_t *packet = (iso15_raw_cmd_t *)calloc(1, sizeof(iso15_raw_cmd_t) + approxlen);
+    if (packet == NULL) {
+        PrintAndLogEx(WARNING, "Failed to allocate memory");
+        return PM3_EMALLOC;
+    }
+
+    int res = PM3_ECARDEXCHANGE;
+
+    for (int retry = 0; retry < 3; retry++) {
+
+        packet->flags = pm3flags;
+        packet->rawlen = 0;
+
+        bool ext = (blockno > 0xFF);
+        if (*way == RDBL_PROTOCOL_EXT) {
+            ext = true;
+            packet->raw[packet->rawlen++] = flags | ISO15_REQ_PROTOCOL_EXT;
+            packet->raw[packet->rawlen++] = ISO15693_READBLOCK;
+        } else if (ext) {
+            packet->raw[packet->rawlen++] = flags;
+            packet->raw[packet->rawlen++] = ISO15693_EXT_READBLOCK;
+        } else {
+            packet->raw[packet->rawlen++] = flags;
+            packet->raw[packet->rawlen++] = (*way == RDBL_MULTI) ? ISO15693_READ_MULTI_BLOCK : ISO15693_READBLOCK;
+        }
+
+        if (uid) {
+            memcpy(packet->raw + packet->rawlen, uid, ISO15693_UID_LENGTH);
+            packet->rawlen += ISO15693_UID_LENGTH;
+        }
+
+        packet->raw[packet->rawlen++] = (uint8_t)blockno;
+        if (ext) {
+            packet->raw[packet->rawlen++] = (uint8_t)(blockno >> 8);
+        } else if (*way == RDBL_MULTI) {
+            packet->raw[packet->rawlen++] = 0; // 0 = 1 block
+        }
+
+        AddCrc15(packet->raw, packet->rawlen);
+        packet->rawlen += 2;
+
+        clearCommandBuffer();
+        SendCommandNG(CMD_HF_ISO15693_COMMAND, (uint8_t *)packet, ISO15_RAW_LEN(packet->rawlen));
+
+        // field is on now
+        pm3flags &= ~ISO15_CONNECT;
+
+        PacketResponseNG resp;
+        if (WaitForResponseTimeout(CMD_HF_ISO15693_COMMAND, &resp, 2000) == false) {
+            PrintAndLogEx(DEBUG, "iso15693 timeout");
+            res = PM3_ETIMEOUT;
+            break;
+        }
+
+        // no answer or a bad one, try again
+        uint8_t *d = resp.data.asBytes;
+        if ((resp.length < 4) || (CheckCrc15(d, resp.length) == false)) {
+            continue;
+        }
+
+        // refused, the tag may know another way
+        if (((d[0] & ISO15_RES_ERROR) == ISO15_RES_ERROR) && (d[1] != ISO15_ERROR_BLOCK_PROTECTED) && (blockno == 0) && (*way != RDBL_PROTOCOL_EXT)) {
+            (*way)++;
+            retry = -1;
+            continue;
+        }
+
+        res = iso15_error_handling_card_response(d, resp.length);
+        if (res == PM3_SUCCESS) {
+            // flags, data, crc
+            res = resp.length - 3;
+            if (res > ISO15_MAX_BLOCK_SIZE) {
+                res = PM3_EWRONGANSWER;
+            } else {
+                memcpy(data, d + 1, res);
+            }
+        }
+        break;
+    }
+
+    free(packet);
+    return res;
+}
+
+int CmdHF15NdefRead(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf 15 ndefread",
+                  "Print NFC Data Exchange Format ( NDEF ) from an NFC Forum Type 5 tag",
+                  "hf 15 ndefread\n"
+                  "hf 15 ndefread -v                    -> show the capability container too\n"
+                  "hf 15 ndefread -u E011223344556677\n"
+                  "hf 15 ndefread -f myfilename         -> save raw NDEF to file"
+                 );
+
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str0("u", "uid", "<hex>", "full UID ( 8 hex bytes )"),
+        arg_lit0(NULL, "ua", "unaddressed mode"),
+        arg_lit0("*", NULL, "scan for tag"),
+        arg_lit0("2", NULL, "use slower '1 out of 256' mode"),
+        arg_str0("f", "file", "<fn>", "Save raw NDEF to file"),
+        arg_lit0("v", "verbose", "Verbose output"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+
+    uint8_t uid[ISO15693_UID_LENGTH] = {0};
+    int uidlen = 0;
+    CLIGetHexWithReturn(ctx, 1, uid, &uidlen);
+    bool unaddressed = arg_get_lit(ctx, 2);
+    bool scan = arg_get_lit(ctx, 3);
+    bool fast = (arg_get_lit(ctx, 4) == false);
+
+    int fnlen = 0;
+    char filename[FILE_PATH_SIZE] = {0};
+    CLIParamStrToBuf(arg_get_str(ctx, 5), (uint8_t *)filename, FILE_PATH_SIZE, &fnlen);
+    bool verbose = arg_get_lit(ctx, 6);
+    CLIParserFree(ctx);
+
+    // sanity checks
+    if ((scan + unaddressed + (uidlen > 0)) > 1) {
+        PrintAndLogEx(WARNING, "Select only one option /scan/unaddress/uid");
+        return PM3_EINVARG;
+    }
+
+    if (uidlen != 0 && uidlen != ISO15693_UID_LENGTH) {
+        PrintAndLogEx(WARNING, "UID must include 8 hex bytes, got ( " _RED_("%i") " )", uidlen);
+        return PM3_EINVARG;
+    }
+
+    if (uidlen) {
+        reverse_array(uid, ISO15693_UID_LENGTH);
+    } else if (unaddressed == false) {
+        // default fallback to scan for tag, leaves the field on
+        scan = true;
+        if (getUID_ex(fast, false, false, true, uid, NULL) != PM3_SUCCESS) {
+            DropField();
+            PrintAndLogEx(WARNING, "no tag found");
+            return PM3_ESOFT;
+        }
+    }
+
+    // the last TLV can start at the end, one more block and always NUL terminated
+    uint8_t *mem = calloc(T5T_CC_LEN_EXT + T5T_MAX_SIZE + 4 + 0xFFFF + ISO15_MAX_BLOCK_SIZE + 1, sizeof(uint8_t));
+    if (mem == NULL) {
+        DropField();
+        PrintAndLogEx(WARNING, "Failed to allocate memory");
+        return PM3_EMALLOC;
+    }
+
+    uint8_t flags = arg_get_raw_flag(uidlen, unaddressed, scan, false);
+    uint8_t pm3flags = (ISO15_READ_RESPONSE | ISO15_NO_DISCONNECT);
+    if (scan == false) {
+        pm3flags |= ISO15_CONNECT;
+    }
+    if (fast) {
+        pm3flags |= ISO15_HIGH_SPEED;
+    }
+
+    iso15_rdbl_t way = RDBL_SINGLE;
+    t5t_t t5t = {0};
+    size_t memlen = 0;
+    int blocksize = 0;
+
+    // read only as many blocks as the NDEF message needs
+    int res = t5t_find_ndef(mem, memlen, &t5t);
+    while (res == PM3_EPARTIAL) {
+
+        if (kbd_enter_pressed()) {
+            PrintAndLogEx(INFO, "Aborted by user");
+            res = PM3_EOPABORTED;
+            break;
+        }
+
+        uint32_t blockno = (blocksize) ? memlen / blocksize : 0;
+        int n = hf_15_read_blk(pm3flags, flags, &way, (unaddressed) ? NULL : uid, blockno, mem + memlen);
+
+        // some tags count the CC in the size, no TLV up to the end of the memory
+        if ((n == PM3_EOUTOFBOUND) && t5t.cclen && (memlen >= t5t.size) && (t5t.need == t5t.pos + 1)) {
+            res = PM3_ENODATA;
+            break;
+        }
+
+        if ((n < 1) || (blocksize && (n != blocksize))) {
+            PrintAndLogEx(ERR, "Error: can't read block %u", blockno);
+            res = (n < 0) ? n : PM3_EWRONGANSWER;
+            break;
+        }
+
+        blocksize = n;
+        memlen += n;
+        pm3flags &= ~ISO15_CONNECT;
+        res = t5t_find_ndef(mem, memlen, &t5t);
+    }
+    DropField();
+
+    if (verbose && t5t.cclen) {
+        t5t_print_cc(mem, &t5t);
+    }
+
+    switch (res) {
+        case PM3_SUCCESS: {
+            if ((t5t.need > t5t.cclen + t5t.size) && (t5t_is_overflow(mem) == false)) {
+                PrintAndLogEx(WARNING, "NDEF message is bigger than the NDEF memory size");
+            }
+
+            // terminator TLV
+            size_t n = t5t.need;
+            if (n < memlen && mem[n] == 0xFE) {
+                n++;
+            }
+            res = NDEFDecodeAndPrint(mem + t5t.cclen, n - t5t.cclen, verbose);
+            pm3_save_dump(filename, mem + t5t.cclen, n - t5t.cclen, jsfNDEF);
+            break;
+        }
+        case PM3_ESOFT: {
+            PrintAndLogEx(ERR, "Error: tag didn't contain a NDEF Container");
+            break;
+        }
+        case PM3_ENODATA: {
+            PrintAndLogEx(INFO, "No NDEF message");
+            break;
+        }
+        default:
+            break;
+    }
+
+    free(mem);
+    return res;
 }
 
 static int CmdHF15List(const char *Cmd) {
@@ -3039,11 +3633,11 @@ static int CmdHF15Raw(const char *Cmd) {
 
                         if (inv->slots[s].len >= 3 && CheckCrc15(slot_data, inv->slots[s].len)) {
                             // CRC valid - show raw hex (format varies by command)
-                            PrintAndLogEx(SUCCESS, "Slot %2d: (%u) %s", s, inv->slots[s].len,
+                            PrintAndLogEx(SUCCESS, "Slot %2d: ( %u ) %s", s, inv->slots[s].len,
                                           sprint_hex(slot_data, inv->slots[s].len));
                             found++;
                         } else {
-                            PrintAndLogEx(INFO, "Slot %2d: " _YELLOW_("collision / CRC fail") " (%u) %s", s,
+                            PrintAndLogEx(INFO, "Slot %2d: " _YELLOW_("collision / CRC fail") " ( %u ) %s", s,
                                           inv->slots[s].len,
                                           sprint_hex(slot_data, inv->slots[s].len));
                         }
@@ -3060,7 +3654,7 @@ static int CmdHF15Raw(const char *Cmd) {
             } else if (resp.length < 2) {
                 PrintAndLogEx(WARNING, "command failed");
             } else {
-                PrintAndLogEx(SUCCESS, "(%u) %s", resp.length, sprint_hex(resp.data.asBytes, resp.length));
+                PrintAndLogEx(SUCCESS, "( %u ) %s", resp.length, sprint_hex(resp.data.asBytes, resp.length));
             }
 
         } else {
@@ -3089,15 +3683,17 @@ static int CmdHF15Readmulti(const char *Cmd) {
     CLIParserInit(&ctx, "hf 15 rdmulti",
                   "Read multiple pages on a ISO-15693 tag ",
                   "hf 15 rdmulti -* -b 1 --cnt 6                   -> read 6 blocks\n"
-                  "hf 15 rdmulti -u E011223344556677 -b 12 --cnt 3 -> read three blocks"
+                  "hf 15 rdmulti -u E011223344556677 -b 12 --cnt 3 -> read three blocks\n"
+                  "hf 15 rdmulti -* -b 256 --cnt 4 --ext           -> 2 byte block number, ST M24LR"
                  );
 
-    void *argtable[6 + 5] = {0};
+    void *argtable[6 + 6] = {0};
     uint8_t arglen = arg_add_default(argtable);
-    argtable[arglen++] = arg_int1("b", NULL, "<dec>", "first page number (0-255)");
-    argtable[arglen++] = arg_int1(NULL, "cnt", "<dec>", "number of pages (1-6)");
-    argtable[arglen++] = arg_int0(NULL, "bs", "<dec>", "block size (def 4)");
+    argtable[arglen++] = arg_int1("b", NULL, "<dec>", "first page number ( 0-255, 0-65535 with --ext )");
+    argtable[arglen++] = arg_int1(NULL, "cnt", "<dec>", "number of pages ( 1-6 )");
+    argtable[arglen++] = arg_int0(NULL, "bs", "<dec>", "block size ( def 4 )");
     argtable[arglen++] = arg_lit0("v", "verbose", "verbose output");
+    argtable[arglen++] = arg_lit0(NULL, "ext", "protocol extension, 2 byte block number");
     argtable[arglen++] = arg_param_end;
 
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -3116,11 +3712,14 @@ static int CmdHF15Readmulti(const char *Cmd) {
     int blockcnt = arg_get_int_def(ctx, 7, 0);
     int blocksize = arg_get_int_def(ctx, 8, 4);
     bool verbose = arg_get_lit(ctx, 9);
+    bool ext = arg_get_lit(ctx, 10);
     CLIParserFree(ctx);
 
+    int maxblock = (ext) ? 0xFFFF : 0xFF;
+
     // sanity checks
-    if ((blockno < 0) || (blockno > 255)) {
-        PrintAndLogEx(WARNING, "Page number must be 0-255, got ( " _RED_("%d") " )", blockno);
+    if ((blockno < 0) || (blockno > maxblock)) {
+        PrintAndLogEx(WARNING, "Page number must be 0-%d, got ( " _RED_("%d") " )", maxblock, blockno);
         return PM3_EINVARG;
     }
 
@@ -3129,8 +3728,14 @@ static int CmdHF15Readmulti(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    if ((blockno + blockcnt) > 256) {
-        PrintAndLogEx(WARNING, "Last page must be 255 or less, got ( " _RED_("%d") " )", blockno + blockcnt - 1);
+    if ((blockno + blockcnt - 1) > maxblock) {
+        PrintAndLogEx(WARNING, "Last page must be %d or less, got ( " _RED_("%d") " )", maxblock, blockno + blockcnt - 1);
+        return PM3_EINVARG;
+    }
+
+    // the tag answers with an error when a request crosses a sector
+    if (ext && ((blockno / ISO15_EXT_SECTOR_BLOCKS) != ((blockno + blockcnt - 1) / ISO15_EXT_SECTOR_BLOCKS))) {
+        PrintAndLogEx(WARNING, "Pages must be in the same %d page sector", ISO15_EXT_SECTOR_BLOCKS);
         return PM3_EINVARG;
     }
 
@@ -3158,13 +3763,13 @@ static int CmdHF15Readmulti(const char *Cmd) {
     // enforcing add_option in order to get lock-info
     if (add_option == false) {
         if (verbose) {
-            PrintAndLogEx(INFO, "Overriding OPTION param in order to get lock-info response (ENFORCE)");
+            PrintAndLogEx(INFO, "Overriding OPTION param in order to get lock-info response ( ENFORCE )");
         }
         add_option = true;
     }
 
     // request to be sent to device/card
-    uint8_t approxlen = 2 + 8 + 2 + 2;
+    uint8_t approxlen = 2 + 8 + 3 + 2;
     iso15_raw_cmd_t *packet = (iso15_raw_cmd_t *)calloc(1, sizeof(iso15_raw_cmd_t) + approxlen);
     if (packet == NULL) {
         PrintAndLogEx(WARNING, "Failed to allocate memory");
@@ -3172,7 +3777,8 @@ static int CmdHF15Readmulti(const char *Cmd) {
     }
 
     // ISO15693 Protocol params
-    packet->raw[packet->rawlen++] = arg_get_raw_flag(uidlen, unaddressed, scan, add_option);
+    uint8_t req_flags = arg_get_raw_flag(uidlen, unaddressed, scan, add_option) | ((ext) ? ISO15_REQ_PROTOCOL_EXT : 0);
+    packet->raw[packet->rawlen++] = req_flags;
     packet->raw[packet->rawlen++] = ISO15693_READ_MULTI_BLOCK;
 
     if (unaddressed == false) {
@@ -3204,7 +3810,10 @@ static int CmdHF15Readmulti(const char *Cmd) {
         blockcnt--;
     }
 
-    packet->raw[packet->rawlen++] = blockno;
+    packet->raw[packet->rawlen++] = (uint8_t)blockno;
+    if (ext) {
+        packet->raw[packet->rawlen++] = (uint8_t)(blockno >> 8);
+    }
     packet->raw[packet->rawlen++] = blockcnt;
 
     // crc
@@ -3276,8 +3885,7 @@ static int CmdHF15Readmulti(const char *Cmd) {
         if (fast) {
             pm3flags |= ISO15_HIGH_SPEED;
         }
-        uint8_t flags = arg_get_raw_flag(uidlen, unaddressed, scan, add_option);
-        lock_ok = (hf_15_read_secstatus(pm3flags, flags, (unaddressed) ? NULL : uid, blockno, blockcnt + 1, locks) == PM3_SUCCESS);
+        lock_ok = (hf_15_read_secstatus(pm3flags, req_flags, (unaddressed) ? NULL : uid, blockno, blockcnt + 1, locks) == PM3_SUCCESS);
     }
 
     // skip status byte
@@ -3293,8 +3901,8 @@ static int CmdHF15Readmulti(const char *Cmd) {
         PrintAndLogEx(INFO, "Tag sent no lock status, read it with security status command");
     }
 
-    PrintAndLogEx(INFO, " #       | data         |lck| ascii");
-    PrintAndLogEx(INFO, "---------+--------------+---+----------");
+    PrintAndLogEx(INFO, "  #        | data         |lck| ascii");
+    PrintAndLogEx(INFO, "-----------+--------------+---+----------");
 
     for (int i = start; i < stop; i += stride) {
 
@@ -3309,7 +3917,7 @@ static int CmdHF15Readmulti(const char *Cmd) {
             snprintf(lck, sizeof(lck), "%d", lock);
         }
 
-        PrintAndLogEx(INFO, "%3d/0x%02X | %s | %s | %s", currblock, currblock, sprint_hex(d + i + lcklen, blocksize), lck, sprint_ascii(d + i + lcklen, blocksize));
+        PrintAndLogEx(INFO, "%4d/0x%03X | %s | %s | %s", currblock, currblock, sprint_hex(d + i + lcklen, blocksize), lck, sprint_ascii(d + i + lcklen, blocksize));
 
         currblock++;
     }
@@ -3326,14 +3934,16 @@ static int CmdHF15Readblock(const char *Cmd) {
     CLIParserInit(&ctx, "hf 15 rdbl",
                   "Read page on ISO-15693 tag",
                   "hf 15 rdbl -* -b 12\n"
-                  "hf 15 rdbl -u E011223344556677 -b 12"
+                  "hf 15 rdbl -u E011223344556677 -b 12\n"
+                  "hf 15 rdbl -* -b 2047 --ext            -> 2 byte block number, ST M24LR"
                  );
 
-    void *argtable[6 + 4] = {0};
+    void *argtable[6 + 5] = {0};
     uint8_t arglen = arg_add_default(argtable);
-    argtable[arglen++] = arg_int1("b", "blk", "<dec>", "page number (0-255)");
-    argtable[arglen++] = arg_int0(NULL, "bs", "<dec>", "block size (def 4)");
+    argtable[arglen++] = arg_int1("b", "blk", "<dec>", "page number ( 0-255, 0-65535 with --ext )");
+    argtable[arglen++] = arg_int0(NULL, "bs", "<dec>", "block size ( def 4 )");
     argtable[arglen++] = arg_lit0("v", "verbose", "verbose output");
+    argtable[arglen++] = arg_lit0(NULL, "ext", "protocol extension, 2 byte block number");
     argtable[arglen++] = arg_param_end;
 
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -3352,11 +3962,14 @@ static int CmdHF15Readblock(const char *Cmd) {
     int blocksize = arg_get_int_def(ctx, 7, 4);
 
     bool verbose = arg_get_lit(ctx, 8);
+    bool ext = arg_get_lit(ctx, 9);
     CLIParserFree(ctx);
 
+    int maxblock = (ext) ? 0xFFFF : 0xFF;
+
     // sanity checks
-    if ((blockno < 0) || (blockno > 255)) {
-        PrintAndLogEx(WARNING, "Page number must be 0-255, got ( " _RED_("%d") " )", blockno);
+    if ((blockno < 0) || (blockno > maxblock)) {
+        PrintAndLogEx(WARNING, "Page number must be 0-%d, got ( " _RED_("%d") " )", maxblock, blockno);
         return PM3_EINVARG;
     }
 
@@ -3378,13 +3991,13 @@ static int CmdHF15Readblock(const char *Cmd) {
     // enforcing add_option in order to get lock-info
     if (add_option == false) {
         if (verbose) {
-            PrintAndLogEx(INFO, "Overriding OPTION param in order to get lock-info response (ENFORCE)");
+            PrintAndLogEx(INFO, "Overriding OPTION param in order to get lock-info response ( ENFORCE )");
         }
         add_option = true;
     }
 
     // request to be sent to device/card (room for READ_MULTI_BLOCK fallback: blk + cnt)
-    uint16_t approxlen = 2 + ISO15693_UID_LENGTH + 2 + 2;
+    uint16_t approxlen = 2 + ISO15693_UID_LENGTH + 3 + 2;
     iso15_raw_cmd_t *packet = (iso15_raw_cmd_t *)calloc(1, sizeof(iso15_raw_cmd_t) + approxlen);
     if (packet == NULL) {
         PrintAndLogEx(WARNING, "Failed to allocate memory");
@@ -3392,7 +4005,8 @@ static int CmdHF15Readblock(const char *Cmd) {
     }
 
     // ISO15693 Protocol params
-    packet->raw[packet->rawlen++] = arg_get_raw_flag(uidlen, unaddressed, scan, add_option);
+    uint8_t req_flags = arg_get_raw_flag(uidlen, unaddressed, scan, add_option) | ((ext) ? ISO15_REQ_PROTOCOL_EXT : 0);
+    packet->raw[packet->rawlen++] = req_flags;
     packet->raw[packet->rawlen++] = ISO15693_READBLOCK;
 
     if (unaddressed == false) {
@@ -3421,6 +4035,9 @@ static int CmdHF15Readblock(const char *Cmd) {
 
     // block no
     packet->raw[packet->rawlen++] = (uint8_t)blockno;
+    if (ext) {
+        packet->raw[packet->rawlen++] = (uint8_t)(blockno >> 8);
+    }
     uint16_t cmdlen = packet->rawlen;
 
     // crc
@@ -3499,8 +4116,7 @@ static int CmdHF15Readblock(const char *Cmd) {
         if (fast) {
             pm3flags |= ISO15_HIGH_SPEED;
         }
-        uint8_t flags = arg_get_raw_flag(uidlen, unaddressed, scan, add_option);
-        lock_ok = (hf_15_read_secstatus(pm3flags, flags, (unaddressed) ? NULL : uid, blockno, 1, &lock) == PM3_SUCCESS);
+        lock_ok = (hf_15_read_secstatus(pm3flags, req_flags, (unaddressed) ? NULL : uid, blockno, 1, &lock) == PM3_SUCCESS);
     }
 
     // print response
@@ -3521,7 +4137,7 @@ static int CmdHF15Readblock(const char *Cmd) {
         PrintAndLogEx(INFO, "Tag sent no lock status, read it with security status command");
     }
 
-    PrintAndLogEx(INFO, "#%3d        |lck| ascii", blockno);
+    PrintAndLogEx(INFO, "#%4d       |lck| ascii", blockno);
     PrintAndLogEx(INFO, "------------+---+------");
     PrintAndLogEx(INFO, "%s| %s | %s"
                   , sprint_hex(d + offset, datalen)
@@ -3605,7 +4221,7 @@ static int CmdHF15Write(const char *Cmd) {
 
     void *argtable[6 + 4] = {0};
     uint8_t arglen = arg_add_default(argtable);
-    argtable[arglen++] = arg_int1("b", "blk", "<dec>", "page number (0-255)");
+    argtable[arglen++] = arg_int1("b", "blk", "<dec>", "page number ( 0-255 )");
     argtable[arglen++] = arg_str1("d", "data", "<hex>", "data, 4 or 8 bytes");
     argtable[arglen++] = arg_lit0("v", "verbose", "verbose output");
     argtable[arglen++] = arg_param_end;
@@ -3689,7 +4305,7 @@ static int CmdHF15Write(const char *Cmd) {
 static int CmdHF15Restore(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf 15 restore",
-                  "This command restore the contents of a dump file (bin/eml/json) onto a ISO-15693 tag",
+                  "This command restore the contents of a dump file ( bin/eml/json ) onto a ISO-15693 tag",
                   "hf 15 restore\n"
                   "hf 15 restore -*\n"
                   "hf 15 restore -u E011223344556677 -f hf-15-my-dump.bin"
@@ -3698,7 +4314,7 @@ static int CmdHF15Restore(const char *Cmd) {
     void *argtable[6 + 4] = {0};
     uint8_t arglen = arg_add_default(argtable);
     argtable[arglen++] = arg_str0("f", "file", "<fn>", "Specify a filename for dump file");
-    argtable[arglen++] = arg_int0("r", "retry", "<dec>", "number of retries (def 3)");
+    argtable[arglen++] = arg_int0("r", "retry", "<dec>", "number of retries ( def 3 )");
     argtable[arglen++] = arg_lit0("v", "verbose", "verbose output");
     argtable[arglen++] = arg_param_end;
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -3840,7 +4456,7 @@ static int CmdHF15Restore(const char *Cmd) {
             free(data);
             free(tag);
             PrintAndLogEx(NORMAL, "");
-            PrintAndLogEx(FAILED, "Too many retries (" _RED_("fail") " )");
+            PrintAndLogEx(FAILED, "Too many retries ( " _RED_("fail") " )");
             DropField();
             return retval;
         }
@@ -3867,21 +4483,21 @@ static int CmdHF15CSetUID(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf 15 csetuid",
-                  "Set UID for magic Chinese card (only works with such cards)\n"
+                  "Set UID for magic Chinese card ( only works with such cards )\n"
                   "Gen1 and V3 probe their backdoor blocks first and refuse to write if they\n"
-                  "read back real data, to avoid corrupting a normal (non-magic) tag.\n"
+                  "read back real data, to avoid corrupting a normal ( non-magic ) tag.\n"
                   "For magic 'V3' tags this writes the UID configuration only and is repeatable;\n"
                   "run `" _YELLOW_("hf 15 cfinalize") "` afterwards to lock the UID permanently.",
                   "hf 15 csetuid -u E011223344556677       -> use gen1 command\n"
                   "hf 15 csetuid -u E011223344556677 --v2  -> use gen2 command\n"
-                  "hf 15 csetuid -u E011223344556677 --v3  -> use gen3 (V3) magic tag"
+                  "hf 15 csetuid -u E011223344556677 --v3  -> use gen3 ( V3 ) magic tag"
                  );
 
     void *argtable[] = {
         arg_param_begin,
         arg_str1("u", "uid", "<hex>", "UID, 8 hex bytes"),
         arg_lit0("2", "v2", "Use gen2 magic command"),
-        arg_lit0("3", "v3", "Use gen3 (V3) magic tag (repeatable, needs cfinalize)"),
+        arg_lit0("3", "v3", "Use gen3 ( V3 ) magic tag ( repeatable, needs cfinalize )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -4113,6 +4729,10 @@ static int CmdHF15SlixEASEnable(const char *Cmd) {
             PrintAndLogEx(SUCCESS, "EAS mode is enabled ( " _GREEN_("ok") " ) ");
             break;
         }
+        default: {
+            PrintAndLogEx(FAILED, "Enabling EAS mode failed ( %d )", resp.status);
+            break;
+        }
     }
     return resp.status;
 }
@@ -4178,6 +4798,10 @@ static int CmdHF15SlixEASDisable(const char *Cmd) {
             PrintAndLogEx(SUCCESS, "EAS mode is disabled ( " _GREEN_("ok") " ) ");
             break;
         }
+        default: {
+            PrintAndLogEx(FAILED, "Disabling EAS mode failed ( %d )", resp.status);
+            break;
+        }
     }
     return resp.status;
 }
@@ -4229,6 +4853,10 @@ static int CmdHF15SlixDisable(const char *Cmd) {
         }
         case PM3_SUCCESS: {
             PrintAndLogEx(SUCCESS, "Privacy mode is disabled ( " _GREEN_("ok") " ) ");
+            break;
+        }
+        default: {
+            PrintAndLogEx(FAILED, "Disabling privacy mode failed ( %d )", resp.status);
             break;
         }
     }
@@ -4284,6 +4912,10 @@ static int CmdHF15SlixEnable(const char *Cmd) {
             PrintAndLogEx(SUCCESS, "Privacy mode is enabled ( " _GREEN_("ok") " ) ");
             break;
         }
+        default: {
+            PrintAndLogEx(FAILED, "Enabling privacy mode failed ( %d )", resp.status);
+            break;
+        }
     }
     return resp.status;
 }
@@ -4291,27 +4923,27 @@ static int CmdHF15SlixEnable(const char *Cmd) {
 static int CmdHF15SlixWritePassword(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf 15 slixwritepwd",
-                  "Write a password on a SLIX family ISO-15693 tag.n"
+                  "Write a password on a SLIX family ISO-15693 tag.\n"
                   "Some tags do not support all different password types.",
-                  "hf 15 slixwritepwd -t READ -o 00000000 -n 12131415");
+                  "hf 15 slixwritepwd -t read -o 00000000 -n 12131415");
 
     void *argtable[] = {
         arg_param_begin,
         arg_str1("t", "type", "<read|write|privacy|destroy|easafi>", "which password field to write to"),
-        arg_str0("o", "old", "<hex>", "old password (if present), 4 hex bytes"),
+        arg_str1("o", "old", "<hex>", "old password, 4 hex bytes"),
         arg_str1("n", "new", "<hex>", "new password, 4 hex bytes"),
         arg_param_end
     };
 
     CLIExecWithReturn(ctx, Cmd, argtable, false);
 
-    iso15_slix_write_pwd_t payload;
+    iso15_slix_write_pwd_t payload = {0};
     int pwdlen = 0;
 
     CLIGetHexWithReturn(ctx, 2, payload.old_pwd, &pwdlen);
 
-    if (pwdlen > 0 && pwdlen != 4) {
-        PrintAndLogEx(WARNING, "old password must be 4 hex bytes if provided");
+    if (pwdlen != 4) {
+        PrintAndLogEx(WARNING, "old password must be 4 hex bytes");
         CLIParserFree(ctx);
         return PM3_ESOFT;
     }
@@ -4325,30 +4957,29 @@ static int CmdHF15SlixWritePassword(const char *Cmd) {
     }
 
     int vlen = 0;
-    char value[10];
+    char value[10] = {0};
     CLIParamStrToBuf(arg_get_str(ctx, 1), (uint8_t *)value, sizeof(value), &vlen);
     CLIParserFree(ctx);
+    str_lower(value);
 
-    if (vlen > 0) {
-        if (strcmp(value, "read") == 0) {
-            PrintAndLogEx(SUCCESS, "Selected read pass");
-            payload.pwd_id = 0x01;
-        } else if (strcmp(value, "write") == 0) {
-            PrintAndLogEx(SUCCESS, "Selected write pass");
-            payload.pwd_id = 0x02;
-        } else if (strcmp(value, "privacy") == 0) {
-            PrintAndLogEx(SUCCESS, "Selected privacy pass");
-            payload.pwd_id = 0x04;
-        } else if (strcmp(value, "destroy") == 0) {
-            PrintAndLogEx(SUCCESS, "Selected destroy pass");
-            payload.pwd_id = 0x08;
-        } else if (strcmp(value, "easafi") == 0) {
-            PrintAndLogEx(SUCCESS, "Selected easafi pass");
-            payload.pwd_id = 0x10;
-        } else {
-            PrintAndLogEx(ERR, "t argument must be 'read', 'write', 'privacy', 'destroy', or 'easafi'");
-            return PM3_EINVARG;
-        }
+    if (strcmp(value, "read") == 0) {
+        PrintAndLogEx(SUCCESS, "Selected read pass");
+        payload.pwd_id = 0x01;
+    } else if (strcmp(value, "write") == 0) {
+        PrintAndLogEx(SUCCESS, "Selected write pass");
+        payload.pwd_id = 0x02;
+    } else if (strcmp(value, "privacy") == 0) {
+        PrintAndLogEx(SUCCESS, "Selected privacy pass");
+        payload.pwd_id = 0x04;
+    } else if (strcmp(value, "destroy") == 0) {
+        PrintAndLogEx(SUCCESS, "Selected destroy pass");
+        payload.pwd_id = 0x08;
+    } else if (strcmp(value, "easafi") == 0) {
+        PrintAndLogEx(SUCCESS, "Selected easafi pass");
+        payload.pwd_id = 0x10;
+    } else {
+        PrintAndLogEx(ERR, "t argument must be 'read', 'write', 'privacy', 'destroy', or 'easafi'");
+        return PM3_EINVARG;
     }
 
     PrintAndLogEx(INFO, "Trying to write " _YELLOW_("%s") " as " _YELLOW_("%s") " password", sprint_hex_inrow(payload.new_pwd, sizeof(payload.new_pwd)), value);
@@ -4375,6 +5006,10 @@ static int CmdHF15SlixWritePassword(const char *Cmd) {
             PrintAndLogEx(SUCCESS, "Password written ( " _GREEN_("ok") " ) ");
             break;
         }
+        default: {
+            PrintAndLogEx(FAILED, "Writing password failed ( %d )", resp.status);
+            break;
+        }
     }
     return resp.status;
 }
@@ -4383,15 +5018,15 @@ static int CmdHF15SlixProtectPage(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf 15 slixprotectpage",
                   "Defines protection pointer address of user mem and access cond. for pages",
-                  "hf 15 slixprotectpage -w deadbeef -p 3 -h 3");
+                  "hf 15 slixprotectpage -w deadbeef -p 3 --lo 0 --hi 3");
 
     void *argtable[] = {
         arg_param_begin,
         arg_str0("r", "readpw", "<hex>", "read password, 4 hex bytes"),
         arg_str0("w", "writepw", "<hex>", "write password, 4 hex bytes"),
-        arg_int0("p", "ptr", "<dec>", "protection pointer page (0-78), if 0 entire user mem"),
-        arg_int1("l", "lo", "<dec>", "page protection flags of lo page (0-None, 1-ReadPR, 2-WritePR)"),
-        arg_int1("i", "hi", "<dec>", "page protection flags of hi page (0-None, 1-ReadPR, 2-WritePR)"),
+        arg_int0("p", "ptr", "<dec>", "protection pointer page ( 0-78 ), if 0 entire user mem"),
+        arg_int1("l", "lo", "<dec>", "page protection flags of lo page ( 0-None, 1-ReadPR, 2-WritePR )"),
+        arg_int1("i", "hi", "<dec>", "page protection flags of hi page ( 0-None, 1-ReadPR, 2-WritePR )"),
         arg_param_end
     };
 
@@ -4431,16 +5066,16 @@ static int CmdHF15SlixProtectPage(const char *Cmd) {
         PrintAndLogEx(WARNING, "page protection flags must be between 0 and 3");
         return PM3_ESOFT;
     }
-    payload.prot_status = (uint8_t)(hi << 4) | (uint8_t)lo;
+    payload.prot_status = (uint8_t)(hi << ISO15693_SLIX_PROT_HI_SHIFT) | (uint8_t)lo;
 
     PrintAndLogEx(INFO, "Trying to set page protection pointer to " _YELLOW_("%d"), payload.divide_ptr);
     PrintAndLogEx(INFO, _YELLOW_("LO") " page access %s%s"
-                  , (payload.prot_status & 0x01) ? _RED_("r") : _GREEN_("r")
-                  , (payload.prot_status & 0x02) ? _RED_("w") : _GREEN_("w")
+                  , (payload.prot_status & ISO15693_SLIX_PROT_READ) ? _RED_("r") : _GREEN_("r")
+                  , (payload.prot_status & ISO15693_SLIX_PROT_WRITE) ? _RED_("w") : _GREEN_("w")
                  );
     PrintAndLogEx(INFO, _YELLOW_("HI") " page access %s%s"
-                  , (payload.prot_status & 0x10) ? _RED_("r") : _GREEN_("r")
-                  , (payload.prot_status & 0x20) ? _RED_("w") : _GREEN_("w"));
+                  , (payload.prot_status & (ISO15693_SLIX_PROT_READ << ISO15693_SLIX_PROT_HI_SHIFT)) ? _RED_("r") : _GREEN_("r")
+                  , (payload.prot_status & (ISO15693_SLIX_PROT_WRITE << ISO15693_SLIX_PROT_HI_SHIFT)) ? _RED_("w") : _GREEN_("w"));
 
     PacketResponseNG resp;
     clearCommandBuffer();
@@ -4464,6 +5099,10 @@ static int CmdHF15SlixProtectPage(const char *Cmd) {
             PrintAndLogEx(SUCCESS, "Page protection written ( " _GREEN_("ok") " ) ");
             break;
         }
+        default: {
+            PrintAndLogEx(FAILED, "Writing page protection failed ( %d )", resp.status);
+            break;
+        }
     }
     return resp.status;
 }
@@ -4479,7 +5118,7 @@ static int CmdHF15AFIPassProtect(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_str1("p", "pwd", "<hex>", "EAS/AFI password, 4 hex bytes"),
-        arg_lit0(NULL, "force", "Force execution of command (irreversible) "),
+        arg_lit0(NULL, "force", "Force execution of command ( irreversible ) "),
         arg_param_end
     };
 
@@ -4527,6 +5166,10 @@ static int CmdHF15AFIPassProtect(const char *Cmd) {
             PrintAndLogEx(SUCCESS, "AFI password protected ( " _GREEN_("ok") " ) ");
             break;
         }
+        default: {
+            PrintAndLogEx(FAILED, "Enabling AFI password protection failed ( %d )", resp.status);
+            break;
+        }
     }
     return resp.status;
 
@@ -4543,7 +5186,7 @@ static int CmdHF15EASPassProtect(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_str1("p", "pwd", "<hex>", "EAS/AFI password, 4 hex bytes"),
-        arg_lit0(NULL, "force", "Force execution of command (irreversible) "),
+        arg_lit0(NULL, "force", "Force execution of command ( irreversible ) "),
         arg_param_end
     };
 
@@ -4591,6 +5234,10 @@ static int CmdHF15EASPassProtect(const char *Cmd) {
             PrintAndLogEx(SUCCESS, "EAS password protected ( " _GREEN_("ok") " ) ");
             break;
         }
+        default: {
+            PrintAndLogEx(FAILED, "Enabling EAS password protection failed ( %d )", resp.status);
+            break;
+        }
     }
     return resp.status;
 }
@@ -4598,7 +5245,7 @@ static int CmdHF15EASPassProtect(const char *Cmd) {
 static int CmdHF15View(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf 15 view",
-                  "Print a ISO-15693 tag dump file (bin/eml/json)",
+                  "Print a ISO-15693 tag dump file ( bin/eml/json )",
                   "hf 15 view -f hf-15-1122334455667788-dump.bin\n"
                  );
     void *argtable[] = {
@@ -4660,7 +5307,7 @@ static int CmdHF15Wipe(const char *Cmd) {
                  );
     void *argtable[6 + 3] = {0};
     uint8_t arglen = arg_add_default(argtable);
-    argtable[arglen++] = arg_int0(NULL, "bs", "<dec>", "block size (def 4)");
+    argtable[arglen++] = arg_int0(NULL, "bs", "<dec>", "block size ( def 4 )");
     argtable[arglen++] = arg_lit0("v", "verbose", "verbose output");
     argtable[arglen++] = arg_param_end;
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -5358,8 +6005,8 @@ static int implant_selftest(void) {
 static int CmdHF15Implant(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf 15 implant",
-                  "Read the temperature of an NTAG 5 link (NTP5332) based sensor implant,\n"
-                  "e.g. VivoKey Thermo (TMP112/TMP117/TMP119) or Temptress (2x TMP117 at 0x49, 0x4A).\n"
+                  "Read the temperature of an NTAG 5 link ( NTP5332 ) based sensor implant,\n"
+                  "e.g. VivoKey Thermo ( TMP112/TMP117/TMP119 ) or Temptress ( 2x TMP117 at 0x49, 0x4A ).\n"
                   "Powers the sensor by energy harvesting and talks I2C through the NTAG 5 link.\n"
                   "Sensors at 0x48-0x4B are found by probing and identified by TMP117/119 device id.",
                   "hf 15 implant\n"
@@ -5372,12 +6019,12 @@ static int CmdHF15Implant(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("u", "uid", "<hex>", "full UID (8 hex bytes)"),
-        arg_str0(NULL, "addr", "<hex>", "I2C address of sensor (def probe 48..4B)"),
-        arg_str0(NULL, "sensor", "<str>", "sensor type: auto, tmp112, tmp117, tmp119 (def auto)"),
+        arg_str0("u", "uid", "<hex>", "full UID ( 8 hex bytes )"),
+        arg_str0(NULL, "addr", "<hex>", "I2C address of sensor ( def probe 48..4B )"),
+        arg_str0(NULL, "sensor", "<str>", "sensor type: auto, tmp112, tmp117, tmp119 ( def auto )"),
         arg_lit0(NULL, "dual", "Temptress, TMP117 at 0x49 and 0x4A"),
-        arg_int0("n", NULL, "<dec>", "number of readings (def 1)"),
-        arg_int0(NULL, "wait", "<ms>", "energy harvesting timeout (def 2000)"),
+        arg_int0("n", NULL, "<dec>", "number of readings ( def 1 )"),
+        arg_int0(NULL, "wait", "<ms>", "energy harvesting timeout ( def 2000 )"),
         arg_lit0("v", "verbose", "verbose output, show raw frames"),
         arg_lit0(NULL, "test", "perform self test"),
         arg_param_end
@@ -5572,13 +6219,14 @@ static command_t CommandTable[] = {
     {"dump",                CmdHF15Dump,              IfPm3Iso15693,   "Read all memory pages of an ISO-15693 tag, save to file"},
     {"implant",             CmdHF15Implant,           AlwaysAvailable, "Read temperature from NTAG 5 link sensor implant"},
     {"info",                CmdHF15Info,              IfPm3Iso15693,   "Tag information"},
+    {"ndefread",            CmdHF15NdefRead,          IfPm3Iso15693,   "Read NDEF from an NFC Forum Type 5 tag"},
     {"sniff",               CmdHF15Sniff,             IfPm3Iso15693,   "Sniff ISO-15693 traffic"},
     {"raw",                 CmdHF15Raw,               IfPm3Iso15693,   "Send raw hex data to tag"},
     {"rdbl",                CmdHF15Readblock,         IfPm3Iso15693,   "Read a block"},
     {"rdmulti",             CmdHF15Readmulti,         IfPm3Iso15693,   "Reads multiple blocks"},
     {"reader",              CmdHF15Reader,            IfPm3Iso15693,   "Act like an ISO-15693 reader"},
     {"restore",             CmdHF15Restore,           IfPm3Iso15693,   "Restore from file to all memory pages of an ISO-15693 tag"},
-    {"samples",             CmdHF15Samples,           IfPm3Iso15693,   "Acquire samples as reader (enables carrier, sends inquiry)"},
+    {"samples",             CmdHF15Samples,           IfPm3Iso15693,   "Acquire samples as reader ( enables carrier, sends inquiry )"},
     {"view",                CmdHF15View,              AlwaysAvailable, "Display content from tag dump file"},
     {"wipe",                CmdHF15Wipe,              IfPm3Iso15693,   "Wipe card to zeros"},
     {"wrbl",                CmdHF15Write,             IfPm3Iso15693,   "Write a block"},
@@ -5602,7 +6250,7 @@ static command_t CommandTable[] = {
     {"writedsfid",          CmdHF15WriteDsfid,        IfPm3Iso15693,   "Writes the DSFID on an ISO-15693 tag"},
     {"-----------",         CmdHF15Help,              IfPm3Iso15693,  "------------------------- " _CYAN_("Magic") " -----------------------"},
     {"csetuid",             CmdHF15CSetUID,           IfPm3Iso15693,   "Set UID for magic card"},
-    {"cfinalize",           CmdHF15CFinalize,         IfPm3Iso15693,   "Finalize a magic V3 tag (irreversible)"},
+    {"cfinalize",           CmdHF15CFinalize,         IfPm3Iso15693,   "Finalize a magic V3 tag ( irreversible )"},
     {NULL, NULL, NULL, NULL}
 };
 

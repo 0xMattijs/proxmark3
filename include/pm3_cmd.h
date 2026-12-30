@@ -170,10 +170,16 @@ typedef struct {
     int8_t forcerats;                               // 0:auto 1:force executing RATS 2:force skipping RATS
     int8_t magsafe;                                 // 0:disabled 1:enabled
     iso14a_polling_frame_t polling_loop_annotation; // Polling loop annotation
+    int8_t target_uidlen;                           // 0:select any card 4,7,10:select only target_uid
+    uint8_t target_uid[10];
 } PACKED hf14a_config_t;
-PM3_STATIC_ASSERT(sizeof(hf14a_config_t) == 34, hf14a_config_t);
+PM3_STATIC_ASSERT(sizeof(hf14a_config_t) == 45, hf14a_config_t);
 
-// For CMD_HF_ISO14443A_SET_THRESHOLDS
+// For CMD_HF_ISO14443A_SET_THRESHOLDS and CMD_HF_ISO14443A_GET_THRESHOLDS
+#define HF14A_READER_THRESHOLD_DEFAULT 7
+#define HF14A_SNIFF_THRESHOLD_DEFAULT 20
+#define LEGIC_THRESHOLD_DEFAULT 8
+
 typedef struct {
     uint8_t threshold;
     uint8_t threshold_high;
@@ -370,6 +376,11 @@ typedef struct {
 
     // Appended in version 13.
     bool compiled_with_cep : 1;     // PM5 built with CEP (Flipper Zero, Type-C extended port; on by default, SKIP_CEP=1 to disable)
+
+    // Appended in version 14.
+    // Xilinx part the firmware was built for, e.g. "3s100evq100", NUL terminated.
+    // Empty on PM5 (Gowin FPGA, loaded externally).
+    char fpga_type[12];
 } PACKED capabilities_t;
 // Bump this whenever a command payload changes shape, so a mismatched client and
 // firmware refuse to talk instead of misparsing each other.
@@ -377,11 +388,12 @@ typedef struct {
 //   11: capabilities_t gained em_size / em_allocated
 //   12: capabilities_t gained compiled_with_bwm
 //   13: capabilities_t gained compiled_with_cep
+//   14: capabilities_t gained fpga_type
 // PLATFORM_EXTRAS=CEPLOGIC deliberately does NOT get its own bit here: this
 // struct is shared by every PM5 build regardless of PLATFORM_EXTRAS, and
 // third parties (e.g. the Flipper FAP) pin an exact CAPABILITIES_VERSION -
 // bumping it for an opt-in extra breaks every build that doesn't use that
-#define CAPABILITIES_VERSION 13
+#define CAPABILITIES_VERSION 14
 // what a pre-v9 device would have used, it could not tell us
 #define CAPABILITIES_LEGACY_CMD_DATA_SIZE 512
 extern capabilities_t g_pm3_capabilities;
@@ -399,6 +411,17 @@ typedef struct {
     uint16_t measure_window_us;
     uint16_t samples_mv[252];
 } PACKED hf_decay_response_t;
+
+// T55xx downlink command flags. The client sends the low byte, the rest is firmware only
+#define T55XX_FLAG_PWD          0x0001
+#define T55XX_FLAG_PAGE1        0x0002
+#define T55XX_FLAG_TESTMODE     0x0004
+#define T55XX_FLAG_DLMODE_SHIFT 3           // downlink mode 0-3, bits 3-4
+#define T55XX_FLAG_REGREAD      0x0020      // regular read, no block address
+#define T55XX_FLAG_READ         0x0040      // a read, so no data packet
+#define T55XX_FLAG_RESET        0x0080
+#define T55XX_FLAG_BRUTE        0x0100      // no startup delay, leave field on
+#define T55XX_FLAG_BLOCK_SHIFT  9           // block 0-7, bits 9-11
 
 // For CMD_LF_T55XX_WRITEBL
 typedef struct {
@@ -465,8 +488,29 @@ typedef struct {
     bool EM;
 } PACKED lf_hidsim_t;
 
-// Extended PACS reply of CMD_HF_SAM_PICOPASS (flag bit 7), CMD_HF_SAM_SEOS and
-// CMD_HF_SAM_MFC (flag bit 2). Followed by sio_len SIO bytes, then sam_len
+// CMD_HF_ISO14443A_SNIFF payload byte, and hid_sniff_payload_t param
+#define SNIFF_14A_TRIG_CARD     0x01    // start on first card answer
+#define SNIFF_14A_TRIG_READER   0x02    // start on first 7-bit reader request
+#define SNIFF_14A_TRIG_MASK     (SNIFF_14A_TRIG_CARD | SNIFF_14A_TRIG_READER)
+#define SNIFF_14A_HID_JAM       0x04    // only with CMD_HF_HIDCONFIG_SNIFF
+
+// First payload byte of CMD_HF_SAM_SEOS and CMD_HF_SAM_MFC
+#define SAM_ISO14A_DISCONNECT       (1 << 0)    // field off when done
+#define SAM_ISO14A_SKIP_DETECT      (1 << 1)
+#define SAM_ISO14A_EXT_REPLY        (1 << 2)
+
+// First payload byte of CMD_HF_SAM_PICOPASS
+#define SAM_PICOPASS_DISCONNECT     (1 << 0)    // field off when done
+#define SAM_PICOPASS_SKIP_DETECT    (1 << 1)
+#define SAM_PICOPASS_BREAK_NRMAC    (1 << 2)
+#define SAM_PICOPASS_PREVENT_EPURSE (1 << 3)    // no e-purse update
+#define SAM_PICOPASS_SHALLOW_MOD    (1 << 4)
+#define SAM_PICOPASS_INFO           (1 << 5)
+#define SAM_PICOPASS_FROM_EMUL      (1 << 6)    // card content from emulator memory
+#define SAM_PICOPASS_EXT_REPLY      (1 << 7)
+
+// Extended PACS reply of CMD_HF_SAM_PICOPASS, CMD_HF_SAM_SEOS and
+// CMD_HF_SAM_MFC, asked for with the EXT_REPLY flag. Followed by sio_len SIO bytes, then sam_len
 // bytes of SAM response. Only sent for a plain PACS request.
 #define SAM_EXT_REPLY_MAGIC   0xE5
 #define SAM_EXT_SIO_MAX       128
@@ -568,7 +612,9 @@ typedef struct {
 } PACKED lf_simulate_t;
 PM3_STATIC_ASSERT(sizeof(lf_simulate_t) == 4, lf_simulate_t);
 
-// For CMD_LF_UPLOAD_SIM_SAMPLES, flag b0: clear BigBuf first. Sent as header + used data only
+#define LF_UPLOAD_SIM_CLEAR     0x01    // clear BigBuf first
+
+// For CMD_LF_UPLOAD_SIM_SAMPLES, flag LF_UPLOAD_SIM_*. Sent as header + used data only
 typedef struct {
     uint8_t flag;
     uint16_t offset;
@@ -660,6 +706,20 @@ typedef struct {
     uint16_t crc;
 } PACKED smart_card_upgrade_t;
 PM3_STATIC_ASSERT(sizeof(smart_card_upgrade_t) == 4, smart_card_upgrade_t);
+
+// For CMD_SMART_CCID: re-enumerate as a USB CCID reader until the button is
+// pressed. Strings are ASCII, NUL terminated, at most 31 characters.
+#define SC_CCID_NAME_MAX    32
+#define SC_CCID_FLAG_SAM    (1 << 0)    // SAM T=1 profile, warm-up and Grace fixups
+
+typedef struct {
+    uint16_t vid;
+    uint16_t pid;
+    uint8_t flags;
+    char manufacturer[SC_CCID_NAME_MAX];
+    char product[SC_CCID_NAME_MAX];
+} PACKED smart_card_ccid_t;
+PM3_STATIC_ASSERT(sizeof(smart_card_ccid_t) == 69, smart_card_ccid_t);
 
 // For CMD_USART_RX
 typedef struct {
@@ -792,6 +852,28 @@ typedef struct {
     uint8_t denied[32];     // access bits let no usable key read it
 } PACKED mfc_eload_resp_t;
 
+// CMD_HF_MIFARE_DUMP payload, key A / key B of sector n at n * 6
+typedef struct {
+    uint8_t sectorcnt;
+    uint8_t retries;        // tries per block, key B from half of them on
+    uint8_t keya[40 * 6];
+    uint8_t keyb[40 * 6];
+} PACKED mf_dump_t;
+
+// CMD_HF_MIFARE_DUMP reply, blocks * 16 bytes card data at BigBuf offset startidx
+typedef struct {
+    uint32_t startidx;
+    uint16_t blocks;
+    uint8_t sector_status[40];  // MFDUMP_SECTOR_*
+    uint8_t block_status[256];  // MFDUMP_BLOCK_*, 0 = read failed
+} PACKED mf_dump_resp_t;
+
+#define MFDUMP_BLOCK_OK             0x01
+#define MFDUMP_BLOCK_KEYB           0x02    // read with key B
+#define MFDUMP_BLOCK_DENIED         0x04    // access bits let no key read it, not tried
+#define MFDUMP_SECTOR_ACL_FAILED    0x01    // trailer unreadable, default access bits used
+#define MFDUMP_SECTOR_KEYA_FAILED   0x02    // key A failed half the tries of a block, zeroed
+
 // CMD_HF_EPA_REPLAY payload.
 // apdu_num 0 runs the replay, otherwise it is a 1-based APDU index being uploaded.
 // Replaces oldargs: arg0 = apdu number, arg1 = offset, arg2 = length
@@ -870,10 +952,20 @@ typedef struct {
     uint8_t blocks[PCF7931_READ_MAX_BLOCKS][16];
 } PACKED pcf7931_read_t;
 
+// hitag_sim_t flags, only used by CMD_LF_HITAG_SIMULATE
+#define HITAG_SIM_INVERT        0x01    // invert load modulation polarity
+#define HITAG_SIM_NOALT         0x02    // answer every START_AUTH, not every second
+#define HITAG_SIM_DIAG_HOLD     0x04    // hold coil load on
+#define HITAG_SIM_DIAG_ENVELOPE 0x08    // sample the envelope while deaf
+#define HITAG_SIM_DIAG_WEAK     0x10    // modulate on the 10k leg alone
+#define HITAG_SIM_DIAG_SLOPE    0x20    // now default, no effect
+#define HITAG_SIM_DIAG_LISTEN   0x40    // never answer
+#define HITAG_SIM_DIAG_SENSITIVE 0x80   // small tracked span in the edge detector
+
 // CMD_LF_HITAGS_SIMULATE / CMD_LF_HITAGU_SIMULATE payload
 typedef struct {
     uint8_t tag_mem_supplied;
-    uint8_t flags;              // bit0: invert load modulation polarity
+    uint8_t flags;              // HITAG_SIM_*
     uint16_t threshold;
     uint16_t twait;             // tag response delay in T0, 0 = firmware default
     uint8_t sof;                // SOF bits in the tag answer, 0 = firmware default (5)
@@ -908,6 +1000,16 @@ typedef struct {
     uint8_t key[6];
 } PACKED mf_readsector_t;
 
+// mf_acquire_nonces_t flags, CMD_HF_MIFARE_ACQ_ENCRYPTED_NONCES
+#define MF_ACQ_INIT                 0x0001
+#define MF_ACQ_SLOW                 0x0002
+#define MF_ACQ_FIELD_OFF            0x0004
+#define MF_ACQ_PAIRS_SHIFT          8       // bits 8-15 most nonce pairs (0 = full reply, else NAK stops)
+
+// mf_acquire_nonces_t flags, CMD_HF_MIFARE_ACQ_STATIC_ENCRYPTED_NONCES. Not both
+#define MF_ACQ_STATIC_WITH_DATA     0x0001
+#define MF_ACQ_STATIC_NO_BACKDOOR   0x0002
+
 // Request for the two nonce acquisition commands:
 //   CMD_HF_MIFARE_ACQ_ENCRYPTED_NONCES, ACQ_STATIC_ENCRYPTED_NONCES
 // Replaces oldargs that bit-packed block/keytype pairs into 16 bit halves.
@@ -918,7 +1020,7 @@ typedef struct {
     uint8_t keytype;
     uint8_t trg_blockno;
     uint8_t trg_keytype;
-    uint32_t flags;
+    uint32_t flags;             // MF_ACQ_* or MF_ACQ_STATIC_*, depending on the command
     uint8_t key[6];
 } PACKED mf_acquire_nonces_t;
 
@@ -940,6 +1042,10 @@ typedef struct {
 #define MFC_NONCE_PAIR_SIZE 9
 #define MFC_MAX_NONCE_PAIRS ((PM3_CMD_DATA_SIZE - sizeof(mf_nonces_resp_t)) / MFC_NONCE_PAIR_SIZE)
 
+// mf_chkkeys_fast_t singlesector_params, low byte = block number
+#define MFC_CHKKEYS_FAST_KEYTYPE_SHIFT  8
+#define MFC_CHKKEYS_FAST_SINGLE_SECTOR  (1 << 15)   // params are valid, check this one only
+
 // CMD_HF_MIFARE_CHKKEYS_FAST payload.
 // Replaces three bit-packed oldargs:
 //   arg0 = sectorcnt | firstchunk<<8 | lastchunk<<12 | singlesector_params<<16
@@ -955,9 +1061,14 @@ typedef struct {
     uint8_t use_flashmemory;
     uint8_t key_count;
     uint16_t singlesector_params;
-    uint8_t skip_sectors[5];    // bit per sector, not checked, counted as found, reported as not found
+    uint8_t skip_sectors[5];    // bit per sector, not checked, counted as found, reported as not found. Later chunks: left out of this chunk only
     uint8_t keys[];             // key_count * MIFARE_KEY_SIZE
 } PACKED mf_chkkeys_fast_t;
+
+// last reply byte, after the 490 byte key table or alone in a partial reply:
+// sector strategy 1 tried the chunk on, or one of these
+#define MFC_CHKKEYS_FAST_S1_ALL     0xFF    // every open sector
+#define MFC_CHKKEYS_FAST_S1_UNKNOWN 0xFE    // stopped early, or not strategy 1
 
 // most keys that fit alongside the header in one frame
 #define MFC_CHKKEYS_FAST_MAX_KEYS ((PM3_CMD_DATA_SIZE - sizeof(mf_chkkeys_fast_t)) / 6)
@@ -971,7 +1082,7 @@ typedef struct {
     uint8_t blockno;
     uint8_t keytype;
     uint8_t transfer_keytype;
-    uint8_t action;             // 0 increment, 1 decrement, 2 restore
+    uint8_t action;             // 0 increment, 1 decrement, 2 restore, 3 set (write block)
     uint8_t transfer_blockno;
     uint8_t need_auth;          // nested auth needed when transferring across sectors
     uint8_t key[6];
@@ -1140,7 +1251,11 @@ typedef struct {
     uint8_t key[6];
 } PACKED mf_setmod_t;
 
-// For CMD_HF_MIFARE_STATIC_ENCRYPTED_NONCE, resets b0: reset, b1: hard reset
+// mf_static_enc_nonce_t resets
+#define MF_STATIC_ENC_RESET         0x01
+#define MF_STATIC_ENC_HARDRESET     0x02
+
+// For CMD_HF_MIFARE_STATIC_ENCRYPTED_NONCE
 typedef struct {
     uint8_t block_no;
     uint8_t key_type;
@@ -1149,7 +1264,7 @@ typedef struct {
     uint8_t key_type_nested;
     uint8_t key_nested[6];
     uint8_t nr_nonces;
-    uint8_t resets;
+    uint8_t resets;             // MF_STATIC_ENC_*
     uint8_t addread;
     uint8_t addauth;
     uint8_t incblk2;
@@ -1477,6 +1592,7 @@ typedef struct {
 // module rate is driven by SmartCardPPS() and sc_rate_restore() instead
 #define CMD_SMART_SETCLOCK 0x0145
 #define CMD_SMART_PPS 0x0146
+#define CMD_SMART_CCID 0x0149
 
 // RDV40,  FPC USART
 #define CMD_USART_RX 0x0160
@@ -1668,9 +1784,74 @@ typedef struct {
     cep_logic_entry_t entries[CEP_LOGIC_FETCH_MAX];
 } PACKED cep_logic_fetch_resp_t;
 
+// PM5, BWM (ESP32) chip, heap, forwarding and runtime stats. req: none. resp: bwm_info_t
+// followed by rt_len bytes of the ESP's raw APP_CMD_GET_SYS_RUNTIME_STATS reply (see BWM DEV.md).
+#define CMD_PM5_BWM_INFO 0x018D
+#define BWM_INFO_ESP   0x01     // ESP answered
+#define BWM_INFO_CHIP  0x02
+#define BWM_INFO_PS    0x04
+typedef struct {
+    uint8_t  flags;             // BWM_INFO_*
+    uint8_t  chip_model;        // esp_chip_model_t, 12 = ESP32-C2
+    uint8_t  chip_pkg;
+    uint16_t chip_rev;          // MXX, 102 = v1.2
+    uint32_t flash_id;          // JEDEC: manufacturer << 16 | type << 8 | capacity
+    uint32_t flash_size;
+    uint8_t  power_save;
+    uint8_t  heap_n;            // heap words filled: 3, 1 on older ESP fw, 0 if no answer
+    uint32_t heap[3];           // free, lowest since boot, largest free block
+    uint8_t  client_tracked;    // PM5's copy of the ESP LINK_STATE broadcasts
+    uint8_t  fwd_tagged;        // forwarding per host
+    uint32_t fc_frames;
+    uint32_t fc_acks;
+    uint32_t fc_errors;
+    uint32_t fc_timeouts;
+    uint32_t fc_forgotten;
+    uint32_t fc_bytes_max;
+    uint8_t  fc_in_flight_frames;
+    uint32_t fc_in_flight_bytes;
+    uint16_t rt_len;            // 0 if the ESP fw lacks runtime stats
+} PACKED bwm_info_t;
+
+// PM5, standalone sequence on the BWM. req: [action u8][id u8][slot u8, optional];
+// action 0 starts, 1 reads the status. resp to 1: bwm_seq_status_t.
+// slot: the dump sequence 1 simulates; none = the active slot.
+#define CMD_PM5_BWM_RUN 0x018E
+#define BWM_RUN_ACTION_START  0
+#define BWM_RUN_ACTION_STATUS 1
+#define BWM_SEQ_IDLE    0
+#define BWM_SEQ_RUNNING 1
+#define BWM_SEQ_DONE    2
+#define BWM_SEQ_BUSY    3   // a client was active, the PM5 refused the next step
+#define BWM_SEQ_FAILED  4
+#define BWM_SEQ_SIMULATING 5   // sequence 1: simulating until the PM5 button ends it
+typedef struct {
+    uint8_t state;
+    uint8_t id;
+    uint8_t sent;
+    uint8_t ok;
+    int8_t  last_status;
+} PACKED bwm_seq_status_t;
+
+// PM5, store a MIFARE Classic 1K dump on the BWM for sequence 1, in pieces.
+// req: [slot u8][idx u8][count u8][BWM_DUMP_CHUNK bytes]; piece 0 replaces the slot's dump.
+#define CMD_PM5_BWM_DUMP 0x018F
+#define BWM_DUMP_CHUNK   256
+#define BWM_DUMP_SLOTS   8
+#define BWM_SLOT_NEXT    0xFF   // run: the active slot, then make the next stored one active
+
+// PM5, stored dumps on the BWM. req: [action u8][slot u8]; resp: bwm_dump_info_t.
+#define CMD_PM5_BWM_DUMP_CTL 0x0190
+#define BWM_DUMP_ACTION_INFO   0
+#define BWM_DUMP_ACTION_SELECT 1
+#define BWM_DUMP_ACTION_ERASE  2
+typedef struct {
+    uint8_t active;   // slot the next button start simulates
+    uint8_t stored;   // bit n: slot n holds a dump
+} PACKED bwm_dump_info_t;
 // Read back the on-device Lua result buffer (LF_LUA standalone). No payload in;
 // resp is the raw buffer bytes (text), 0-length when empty. See lua_pm3log.h.
-#define CMD_LUA_LOG_GET 0x018D
+#define CMD_LUA_LOG_GET 0x0191
 
 #define BWM_OTA_ACTION_BEGIN 0x00
 #define BWM_OTA_ACTION_WRITE 0x01
@@ -1828,6 +2009,9 @@ typedef struct {
 #define CMD_HF_ISO14443A_READER 0x0385
 #define CMD_HF_ISO14443A_EMV_SIMULATE 0x0386
 #define CMD_HF_ISO14443A_SIM_APDU 0x038D
+// hf 14a sim: a leading part of an APDU answer, CMD_HF_ISO14443A_SIM_APDU carries the last
+#define CMD_HF_ISO14443A_SIM_APDU_PART 0x1423
+#define CMD_HF_ISO14443A_ENUM 0x038E
 
 #define CMD_HF_LEGIC_SIMULATE 0x0387
 #define CMD_HF_LEGIC_READER 0x0388
@@ -1867,8 +2051,11 @@ typedef struct {
 #define CMD_HF_ISO14443A_PRINT_CONFIG 0x03B0
 #define CMD_HF_ISO14443A_GET_CONFIG 0x03B1
 #define CMD_HF_ISO14443A_SET_CONFIG 0x03B2
+// all selects use this UID, empty payload clears it
+#define CMD_HF_ISO14443A_LOCK_UID 0x03B3
 
 #define CMD_HF_ISO14443A_SET_THRESHOLDS 0x03B8
+#define CMD_HF_ISO14443A_GET_THRESHOLDS 0x03B9 // PM5
 
 // For 14b config
 #define CMD_HF_ISO14443B_PRINT_CONFIG 0x03D0
@@ -1923,6 +2110,7 @@ typedef struct {
 #define CMD_HF_MIFARE_READBL_EX 0x0628
 #define CMD_HF_MIFAREU_READBL 0x0720
 #define CMD_HF_MIFARE_READSC 0x0621
+#define CMD_HF_MIFARE_DUMP 0x062A
 #define CMD_HF_MIFAREU_READCARD 0x0721
 // 0x0622 was CMD_HF_MIFARE_WRITEBL, superseded by CMD_HF_MIFARE_WRITEBL_EX
 #define CMD_HF_MIFARE_WRITEBL_EX 0x0629
@@ -2030,7 +2218,6 @@ typedef struct {
 #define FLAG_ATQA_IN_DATA 0x0002
 #define FLAG_SAK_IN_DATA 0x0004
 #define FLAG_ATS_IN_DATA 0x0008
-#define FLAG_ENUMERATE_AID 0x0010
 
 // internal constants, use the function macros instead
 #define FLAG_MASK_UID 0x0030
@@ -2096,8 +2283,10 @@ typedef struct {
 #define FLAG_MF_ALLOW_OOB_AUTH 0x1000
 // hf 14a sim: I-blocks go to the client
 #define FLAG_SIM_APDU 0x2000
+// hf 14a simaid: print the AIDs the reader selects
+#define FLAG_ENUMERATE_AID 0x4000
 // standalone sim: ignore host commands (such as the client exit) as an abort reason, only the button stops it
-#define FLAG_SIM_NO_HOST_ABORT 0x4000
+#define FLAG_SIM_NO_HOST_ABORT 0x8000
 
 #define MODE_SIM_CSN 0
 #define MODE_EXIT_AFTER_MAC 1
