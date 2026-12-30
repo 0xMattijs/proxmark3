@@ -26,6 +26,8 @@
 #include "fpga.h"
 #include "appmain.h"
 #include "cmd.h"
+#include "i2c_apis.h"
+#include "ant_apis.h"
 
 #ifdef PM5
 // the AT32 TI-mode SPI resyncs on every 8-bit frame pulse, so read bytes
@@ -302,21 +304,26 @@ void HfPlotDownload(void) {
 }
 
 #if defined(PM5)
-// Passive dual-band field detector: arm HF major mode 6 and read the status
-// byte it streams over SSP.  bit0 = LF reader field, bit1 = HF reader field.
-int HfFieldDetect(uint8_t threshold, uint16_t duration_ms, uint8_t *lf_present, uint8_t *hf_present) {
 
-    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
-    SetAdcMuxFor(ADC_MUXSEL_HIPKD);
+// Track HFLED/LFLED on the antenna controller without disturbing the LF
+// frequency/Q tuning bits in the same MAP register (read-modify-write).
+static void field_detect_set_leds(uint8_t lf, uint8_t hf) {
+    uint8_t map = 0;
+    if (I2C_BufferRead(&map, 1, PM5_ANT_REG_MAP, PM5_ANT_I2C_ADDR << 1) <= 0) {
+        return;
+    }
+    uint8_t next = map & ~(PM5_ANT_MAP_HF_LED | PM5_ANT_MAP_LF_LED);
+    if (hf) next |= PM5_ANT_MAP_HF_LED;
+    if (lf) next |= PM5_ANT_MAP_LF_LED;
+    if (next != map && I2C_BufferWrite(&next, 1, PM5_ANT_REG_MAP, PM5_ANT_I2C_ADDR << 1)) {
+        ant_map_sync(next);
+    }
+}
 
-    // the detector reuses the HF sniffer's 8-bit SSP framing
-    FpgaSetupSsc(FPGA_MAJOR_MODE_HF_SNIFF);
-    FpgaUpdateFrameMode(8, false, false);
-
-    FpgaSendCommand(FPGA_CMD_SET_EDGE_DETECT_THRESHOLD, threshold);
-    FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_FIELD_DETECT);
-    SpinDelay(10);
-
+// Read one measurement window of the field-detect status stream.  The poll loop
+// stays tight (time checked every 2000 iterations) so the ~1.7 MHz SSP stream is
+// not lost to SSC overflow.
+static void field_detect_window(uint16_t duration_ms, uint8_t *lf_out, uint8_t *hf_out) {
     uint8_t lf = 0, hf = 0;
     uint32_t start = GetTickCount();
     uint16_t interval = 0;
@@ -334,9 +341,40 @@ int HfFieldDetect(uint8_t threshold, uint16_t duration_ms, uint8_t *lf_present, 
                 done = true;
             }
         }
-        if (BUTTON_PRESS()) {
-            done = true;
+    }
+    *lf_out = lf;
+    *hf_out = hf;
+}
+
+// Passive dual-band field detector: arm HF major mode 6 and read the status byte
+// it streams over SSP.  bit0 = LF reader field, bit1 = HF reader field.  In
+// continuous mode the antenna HFLED/LFLED track the fields live until the button
+// is pressed.
+int HfFieldDetect(uint8_t threshold, uint16_t duration_ms, bool continuous, uint8_t *lf_present, uint8_t *hf_present) {
+
+    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    SetAdcMuxFor(ADC_MUXSEL_HIPKD);
+
+    // the detector reuses the HF sniffer's 8-bit SSP framing
+    FpgaSetupSsc(FPGA_MAJOR_MODE_HF_SNIFF);
+    FpgaUpdateFrameMode(8, false, false);
+
+    FpgaSendCommand(FPGA_CMD_SET_EDGE_DETECT_THRESHOLD, threshold);
+    FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_FIELD_DETECT);
+    SpinDelay(10);
+
+    uint8_t lf = 0, hf = 0;
+
+    if (continuous) {
+        StartTicks();
+        I2C_init(true);
+        while (BUTTON_PRESS() == false) {
+            field_detect_window(duration_ms, &lf, &hf);
+            field_detect_set_leds(lf, hf);
         }
+        field_detect_set_leds(0, 0);   // clear the LEDs on exit
+    } else {
+        field_detect_window(duration_ms, &lf, &hf);
     }
 
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);

@@ -1814,17 +1814,20 @@ static int CmdFieldDetect(const char *Cmd) {
                   "field is present near the antenna. PM5 only; needs an FPGA image built with the\n"
                   "field detector. The device transmits nothing while sensing.",
                   "hw fielddetect\n"
-                  "hw fielddetect --thr 20 --ms 300\n");
+                  "hw fielddetect --thr 20 --ms 300\n"
+                  "hw fielddetect -@               -> continuous live probe, drives the antenna LEDs\n");
 
     void *argtable[] = {
         arg_param_begin,
         arg_int0(NULL, "thr", "<dec>", "HF envelope threshold, 0-63 (default 16)"),
         arg_int0(NULL, "ms", "<dec>", "sensing window in milliseconds, 1-10000 (default 200)"),
+        arg_lit0("@", "continuous", "run until the Proxmark button is pressed; drive the antenna HF/LF LEDs"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
     int thr = arg_get_int_def(ctx, 1, 16);
     int ms = arg_get_int_def(ctx, 2, 200);
+    bool continuous = arg_get_lit(ctx, 3);
     CLIParserFree(ctx);
 
     if (thr < 0 || thr > 63) {
@@ -1836,13 +1839,19 @@ static int CmdFieldDetect(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    uint8_t payload[3] = { (uint8_t)thr, (uint8_t)(ms & 0xff), (uint8_t)((ms >> 8) & 0xff) };
+    uint8_t payload[4] = { (uint8_t)thr, (uint8_t)(ms & 0xff), (uint8_t)((ms >> 8) & 0xff), continuous ? 1 : 0 };
 
     clearCommandBuffer();
     SendCommandNG(CMD_HF_FIELD_DETECT, payload, sizeof(payload));
 
+    if (continuous) {
+        PrintAndLogEx(INFO, "Live field detect - the antenna HF/LF LEDs track nearby reader fields.");
+        PrintAndLogEx(INFO, "Tap the " _YELLOW_("Proxmark button") " to stop.");
+    }
+
     PacketResponseNG resp;
-    if (WaitForResponseTimeout(CMD_HF_FIELD_DETECT, &resp, ms + 2000) == false) {
+    uint32_t timeout = continuous ? 300000 : (uint32_t)(ms + 2000);
+    if (WaitForResponseTimeout(CMD_HF_FIELD_DETECT, &resp, timeout) == false) {
         PrintAndLogEx(WARNING, "field detect command timeout");
         return PM3_ETIMEOUT;
     }
