@@ -26,5 +26,8 @@
 #define HF_SNOOP_SKIP_AVG  (4)
 
 int HfSniff(uint32_t samplesToSkip, uint32_t triggersToSkip, uint32_t *len, uint8_t skipMode, uint8_t skipRatio);
+#if defined(PM5)
+int HfFieldDetect(uint8_t threshold, uint16_t duration_ms, uint8_t *lf_present, uint8_t *hf_present);
+#endif
 void HfPlotDownload(void);
 #endif

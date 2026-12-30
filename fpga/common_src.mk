@@ -53,6 +53,7 @@ COMMON_HDL += $(COMMON_DIR)/lo_read.v
 # HDL of the PM5 (Gowin) bitstream, in synthesis order. One image covers both
 # halves; the board selects LF or HF with the module_sel pin.
 PM5_HDL  = $(COMMON_HDL)
+PM5_HDL += $(COMMON_DIR)/hi_field_detect.v
 PM5_HDL += $(PM5_DIR)/gowin_rpll.v
 PM5_HDL += $(PM5_DIR)/fpga_pm5_hf.v
 PM5_HDL += $(PM5_DIR)/fpga_pm5_lf.v

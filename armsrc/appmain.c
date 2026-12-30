@@ -3541,6 +3541,22 @@ static void PacketReceived(PacketCommandNG *packet) {
         }
 #endif
 
+#ifdef PM5
+        case CMD_HF_FIELD_DETECT: {
+            if (packet->length != 3) {
+                reply_ng(CMD_HF_FIELD_DETECT, PM3_EINVARG, NULL, 0);
+                break;
+            }
+            uint8_t thr = packet->data.asBytes[0];
+            uint16_t ms = packet->data.asBytes[1] | (packet->data.asBytes[2] << 8);
+            uint8_t lf = 0, hf = 0;
+            int res = HfFieldDetect(thr, ms, &lf, &hf);
+            uint8_t retval[2] = { lf, hf };
+            reply_ng(CMD_HF_FIELD_DETECT, res, retval, sizeof(retval));
+            break;
+        }
+#endif
+
 #ifdef WITH_HFPLOT
         case CMD_FPGAMEM_DOWNLOAD: {
             HfPlotDownload();

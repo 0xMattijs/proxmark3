@@ -300,3 +300,49 @@ void HfPlotDownload(void) {
     reply_ng(CMD_FPGAMEM_DOWNLOAD, PM3_SUCCESS, (uint8_t *)&done, sizeof(done));
     LED_B_OFF();
 }
+
+#if defined(PM5)
+// Passive dual-band field detector: arm HF major mode 6 and read the status
+// byte it streams over SSP.  bit0 = LF reader field, bit1 = HF reader field.
+int HfFieldDetect(uint8_t threshold, uint16_t duration_ms, uint8_t *lf_present, uint8_t *hf_present) {
+
+    FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
+    SetAdcMuxFor(ADC_MUXSEL_HIPKD);
+
+    // the detector reuses the HF sniffer's 8-bit SSP framing
+    FpgaSetupSsc(FPGA_MAJOR_MODE_HF_SNIFF);
+    FpgaUpdateFrameMode(8, false, false);
+
+    FpgaSendCommand(FPGA_CMD_SET_EDGE_DETECT_THRESHOLD, threshold);
+    FpgaWriteConfWord(FPGA_MAJOR_MODE_HF_FIELD_DETECT);
+    SpinDelay(10);
+
+    uint8_t lf = 0, hf = 0;
+    uint32_t start = GetTickCount();
+    uint16_t interval = 0;
+    bool done = false;
+    while (done == false) {
+        WDT_HIT();
+        if (FPGA_SSC_RX_Ready()) {
+            uint8_t b = (uint8_t)FPGA_SSC_RX_Value();
+            lf |= (b & 0x01);
+            hf |= ((b >> 1) & 0x01);
+        }
+        if (++interval >= 2000) {
+            interval = 0;
+            if (GetTickCountDelta(start) >= duration_ms) {
+                done = true;
+            }
+        }
+        if (BUTTON_PRESS()) {
+            done = true;
+        }
+    }
+
+    FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
+
+    *lf_present = lf;
+    *hf_present = hf;
+    return PM3_SUCCESS;
+}
+#endif

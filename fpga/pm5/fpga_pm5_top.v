@@ -159,6 +159,7 @@ module fpga_top (
         .ncs(spi_ncs),
 
         .adc_d(adc_d[9:2]),
+        .cross_lo(cross_lo),
         .mosi(spi_mosi),
         .ssp_dout(ssp_dout),
         .ce(ce_hf),
