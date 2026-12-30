@@ -447,7 +447,7 @@ static uint32_t extractChallenges(uint32_t tracepos, uint32_t traceLen, uint8_t 
         case MFDES_AUTHENTICATE: {
 
             // Assume wrapped or unwrapped
-            PrintAndLogEx(INFO, "Found a MFDES Auth NATIVE (keyNo %d)", frame[pos + long_jmp]);
+            PrintAndLogEx(INFO, "Found a MFDES Auth NATIVE ( keyNo %d )", frame[pos + long_jmp]);
             const tracelog_hdr_t *next_hdr = get_record(tracepos, traceLen, trace);
             if ((next_hdr == NULL) || (next_hdr->isResponse == false)) {
                 break;
@@ -475,7 +475,7 @@ static uint32_t extractChallenges(uint32_t tracepos, uint32_t traceLen, uint8_t 
         }
         case MFDES_AUTHENTICATE_ISO: {
             // Assume wrapped or unwrapped
-            PrintAndLogEx(INFO, "Found a MFDES Auth ISO (keyNo %d)", frame[pos + long_jmp]);
+            PrintAndLogEx(INFO, "Found a MFDES Auth ISO ( keyNo %d )", frame[pos + long_jmp]);
             const tracelog_hdr_t *next_hdr = get_record(tracepos, traceLen, trace);
             if ((next_hdr == NULL) || (next_hdr->isResponse == false)) {
                 break;
@@ -511,7 +511,7 @@ static uint32_t extractChallenges(uint32_t tracepos, uint32_t traceLen, uint8_t 
         }
         case MFDES_AUTHENTICATE_AES: {
             // Assume wrapped or unwrapped
-            PrintAndLogEx(INFO, "Found a MFDES Auth AES (keyNo %d)", frame[pos + long_jmp]);
+            PrintAndLogEx(INFO, "Found a MFDES Auth AES ( keyNo %d )", frame[pos + long_jmp]);
             const tracelog_hdr_t *next_hdr = get_record(tracepos, traceLen, trace);
             if ((next_hdr == NULL) || (next_hdr->isResponse == false)) {
                 break;
@@ -642,6 +642,21 @@ static int trace_colour_hex(char *line, size_t line_size, size_t pos) {
     return (int)(pre + post);
 }
 
+// Type A timeslot frames: logged without parity, ending in CRC-B
+static bool is_14a_timeslot_frame(const tracelog_hdr_t *hdr, uint8_t *frame, uint16_t data_len) {
+    if (data_len < 3) {
+        return false;
+    }
+
+    const uint8_t *par = hdr->frame + hdr->data_len;
+    for (int i = 0; i < TRACELOG_PARITY_LEN(hdr); i++) {
+        if (par[i]) {
+            return false;
+        }
+    }
+    return (iso14443B_CRC_check(frame, data_len) == TRACE_CRC_OK);
+}
+
 static uint32_t printTraceLine(uint32_t tracepos, uint32_t traceLen, uint8_t *trace, uint8_t protocol, bool showWaitCycles, bool markCRCBytes, uint32_t *prev_eot, bool use_us,
                                const uint64_t *mfDicKeys, uint32_t mfDicKeysCount) {
     // sanity check
@@ -714,6 +729,8 @@ static uint32_t printTraceLine(uint32_t tracepos, uint32_t traceLen, uint8_t *tr
     // both: their CRC covers the whole frame, an iCLASS one the bytes after the command
     bool iclass_15693_frame = (protocol == ICLASS) && (hdr->isResponse == false) && (data_len >= 3) && (iso15693_CRC_check(frame, data_len) == 1);
 
+    bool timeslot_frame = (protocol == ISO_14443A) && is_14a_timeslot_frame(hdr, frame, data_len);
+
     //Check the CRC status
     trace_crc_status_t crcStatus = TRACE_CRC_NONE;
 
@@ -743,7 +760,7 @@ static uint32_t printTraceLine(uint32_t tracepos, uint32_t traceLen, uint8_t *tr
             case ISO_14443A:
             case MFDES:
             case LTO:
-                crcStatus = iso14443A_CRC_check(hdr->isResponse, frame, data_len);
+                crcStatus = (timeslot_frame) ? TRACE_CRC_B_OK : iso14443A_CRC_check(hdr->isResponse, frame, data_len);
                 break;
             case SEOS:
                 crcStatus = seos_CRC_check(hdr->isResponse, frame, data_len);
@@ -857,6 +874,7 @@ static uint32_t printTraceLine(uint32_t tracepos, uint32_t traceLen, uint8_t *tr
                 && protocol != FELICA
                 && protocol != LTO
                 && protocol != PROTO_CRYPTORF
+                && timeslot_frame == false
                 && (hdr->isResponse || protocol == ISO_14443A || protocol == PROTO_MIFARE || protocol == PROTO_MFPLUS || protocol == SEOS)
                 && (oddparity8(frame[j]) != ((parityBits >> (7 - (j & 0x0007))) & 0x01))) {
 
@@ -919,7 +937,7 @@ static uint32_t printTraceLine(uint32_t tracepos, uint32_t traceLen, uint8_t *tr
             (*(pos2 + 1)) = '\0';
         } else {
 
-            if (crcStatus == TRACE_CRC_FAIL || crcStatus == TRACE_CRC_OK) {
+            if (crcStatus != TRACE_CRC_NONE) {
 
                 char *pos1 = line[(data_len - 2) / TRACE_MAX_HEX_BYTES];
                 int delta = (data_len - 2) % TRACE_MAX_HEX_BYTES ? 1 : 0;
@@ -1037,7 +1055,11 @@ static uint32_t printTraceLine(uint32_t tracepos, uint32_t traceLen, uint8_t *tr
         case ISO_14443A:
         case ISO_7816_4:
         case PROTO_FMCOS20:
-            annotateIso14443a(explanation, sizeof(explanation), frame, data_len, hdr->isResponse);
+            if (timeslot_frame) {
+                annotateIso14443aTimeslot(explanation, sizeof(explanation), frame, data_len, hdr->isResponse);
+            } else {
+                annotateIso14443a(explanation, sizeof(explanation), frame, data_len, hdr->isResponse);
+            }
             break;
         case ISO_14443B:
             annotateIso14443b(explanation, sizeof(explanation), frame, data_len, hdr->isResponse);
@@ -1183,7 +1205,7 @@ static uint32_t printTraceLine(uint32_t tracepos, uint32_t traceLen, uint8_t *tr
             int64_t time2 = (int64_t)end_of_transmission_timestamp - first_hdr->timestamp;
 
             // ansi codes addes extra chars that needs to be taken in consideration.
-            if (last_line && (memcmp(crc, "\x20\x20\x20\x20", 4) != 0) && g_session.supports_colors && markCRCBytes) {
+            if (last_line && (crcStatus != TRACE_CRC_NONE) && g_session.supports_colors && markCRCBytes) {
                 str_padder = 85;
             }
             str_padder += sw_escapes[j];
@@ -1237,7 +1259,7 @@ static uint32_t printTraceLine(uint32_t tracepos, uint32_t traceLen, uint8_t *tr
         } else {
 
 
-            if (last_line && (memcmp(crc, "\x20\x20\x20\x20", 4) != 0) && g_session.supports_colors && markCRCBytes) {
+            if (last_line && (crcStatus != TRACE_CRC_NONE) && g_session.supports_colors && markCRCBytes) {
                 str_padder = 85;
                 // odd case of multiline,  and last single byte on empty row has been colorised...
                 if (strlen(line[j]) < 14) {
@@ -1605,7 +1627,7 @@ static int CmdTraceLoad(const char *Cmd) {
     gs_trace = trace;
     gs_traceLen = (uint32_t)len;
 
-    PrintAndLogEx(SUCCESS, "Recorded Activity (TraceLen = " _YELLOW_("%u") " bytes)", gs_traceLen);
+    PrintAndLogEx(SUCCESS, "Recorded Activity ( TraceLen = " _YELLOW_("%u") " bytes )", gs_traceLen);
     PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("trace list -1 -t ...") "` to view trace.  Remember the " _YELLOW_("`-1`") " param");
     return PM3_SUCCESS;
 }
@@ -1665,7 +1687,7 @@ static int CmdTraceSave(const char *Cmd) {
             PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("trace load") "` to load a trace from file");
         }
     } else {
-        res = saveFile(filename, ".trace", trace, trace_len);
+        res = saveFileEx(filename, ".trace", trace, trace_len, spTrace);
     }
 
     if (is_owner) {
@@ -1679,7 +1701,7 @@ int CmdTraceListAlias(const char *Cmd, const char *alias, const char *protocol) 
     char desc[500] = {0};
     snprintf(desc, sizeof(desc) - 1,
              "Alias of `trace list -t %s` with selected protocol data to annotate trace buffer\n"
-             "You can load a trace from file (see `trace load -h`) or it be downloaded from device by default\n"
+             "You can load a trace from file ( see `trace load -h` ) or it be downloaded from device by default\n"
              "It accepts all other arguments of `trace list`. Note that some might not be relevant for this specific protocol",
              protocol);
     char example[200] = {0};
@@ -1723,7 +1745,7 @@ int CmdTraceList(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "trace list",
                   "Annotate trace buffer with selected protocol data\n"
-                  "You can load a trace from file (see `trace load -h`) or it be downloaded from device by default\n",
+                  "You can load a trace from file ( see `trace load -h` ) or it be downloaded from device by default\n",
                   "trace list -t raw      -> just show raw data without annotations\n"
                   "\n"
                   "trace list -t 14a      -> interpret as " _YELLOW_("ISO14443-A") "\n"
@@ -1881,42 +1903,42 @@ int CmdTraceList(const char *Cmd) {
             if (use_us)
                 PrintAndLogEx(INFO, _YELLOW_("ISO14443A") " - all times are in microseconds");
             else
-                PrintAndLogEx(INFO, _YELLOW_("ISO14443A") " - all times are in carrier periods (1/13.56MHz)");
+                PrintAndLogEx(INFO, _YELLOW_("ISO14443A") " - all times are in carrier periods ( 1/13.56MHz )");
         }
 
         if (protocol == THINFILM) {
             if (use_us)
                 PrintAndLogEx(INFO, _YELLOW_("Thinfilm") " - all times are in microseconds");
             else
-                PrintAndLogEx(INFO, _YELLOW_("Thinfilm") " - all times are in carrier periods (1/13.56MHz)");
+                PrintAndLogEx(INFO, _YELLOW_("Thinfilm") " - all times are in carrier periods ( 1/13.56MHz )");
         }
 
         if (protocol == ICLASS || protocol == ISO_15693) {
             if (use_us)
                 PrintAndLogEx(INFO, _YELLOW_("ISO15693 / iCLASS") " - all times are in microseconds");
             else
-                PrintAndLogEx(INFO, _YELLOW_("ISO15693 / iCLASS") " - all times are in carrier periods (1/13.56MHz)");
+                PrintAndLogEx(INFO, _YELLOW_("ISO15693 / iCLASS") " - all times are in carrier periods ( 1/13.56MHz )");
         }
 
         if (protocol == LEGIC)
-            PrintAndLogEx(INFO, _YELLOW_("LEGIC") " - Reader Mode: Timings are in ticks (1us == 1.5ticks)\n"
-                          "        Tag Mode: Timings are in sub carrier periods (1/212 kHz == 4.7us)");
+            PrintAndLogEx(INFO, _YELLOW_("LEGIC") " - Reader Mode: Timings are in ticks ( 1us == 1.5ticks )\n"
+                          "        Tag Mode: Timings are in sub carrier periods ( 1/212 kHz == 4.7us )");
 
         if (protocol == ISO_14443B || protocol == PROTO_CRYPTORF) {
             if (use_us)
                 PrintAndLogEx(INFO, _YELLOW_("ISO14443B") " - all times are in microseconds");
             else
-                PrintAndLogEx(INFO, _YELLOW_("ISO14443B") " - all times are in carrier periods (1/13.56MHz)");
+                PrintAndLogEx(INFO, _YELLOW_("ISO14443B") " - all times are in carrier periods ( 1/13.56MHz )");
         }
 
         if (protocol == ISO_7816_4)
-            PrintAndLogEx(INFO, _YELLOW_("ISO7816-4 / Smartcard") " - Timings in ticks (1/1.5MHz == 0.67us)");
+            PrintAndLogEx(INFO, _YELLOW_("ISO7816-4 / Smartcard") " - Timings in ticks ( 1/1.5MHz == 0.67us )");
 
         if (protocol == PROTO_CALYPSO)
             PrintAndLogEx(INFO, _YELLOW_("Calypso") " - Timings n/a");
 
         if (protocol == PROTO_HITAG1 || protocol == PROTO_HITAG2 || protocol == PROTO_HITAGS || protocol == PROTO_HITAGU) {
-            PrintAndLogEx(INFO, _YELLOW_("Hitag 1 / Hitag 2 / Hitag S / Hitag µ") " - Timings in ETU (8us)");
+            PrintAndLogEx(INFO, _YELLOW_("Hitag 1 / Hitag 2 / Hitag S / Hitag µ") " - Timings in ETU ( 8us )");
         }
 
         if (protocol == PROTO_FMCOS20) {
@@ -1927,7 +1949,7 @@ int CmdTraceList(const char *Cmd) {
             if (use_us)
                 PrintAndLogEx(INFO, _YELLOW_("ISO18092 / FeliCa") " - all times are in microseconds");
             else
-                PrintAndLogEx(INFO, _YELLOW_("ISO18092 / FeliCa") " - all times are in carrier periods (1/13.56MHz)");
+                PrintAndLogEx(INFO, _YELLOW_("ISO18092 / FeliCa") " - all times are in carrier periods ( 1/13.56MHz )");
         }
 
 
@@ -1943,7 +1965,7 @@ int CmdTraceList(const char *Cmd) {
 
                 int res = loadFileDICTIONARY_safe(dictionary, (void **) &keyBlock, 6, &dicKeysCount);
                 if (res != PM3_SUCCESS || dicKeysCount == 0 || keyBlock == NULL) {
-                    PrintAndLogEx(FAILED, "An error occurred while loading the dictionary! (we will use the default keys now)");
+                    PrintAndLogEx(FAILED, "An error occurred while loading the dictionary! ( we will use the default keys now )");
                 } else {
 
                     dicKeys = calloc(dicKeysCount, sizeof(uint64_t));
@@ -2026,6 +2048,10 @@ int CmdTraceList(const char *Cmd) {
         // reset hitag state  machine
         if (protocol == PROTO_HITAG1 || protocol == PROTO_HITAG2 || protocol == PROTO_HITAGS || protocol == PROTO_HITAGU) {
             annotateHitag2_init();
+        }
+
+        if (protocol == FELICA) {
+            annotateFelica_init();
         }
 
         uint32_t previous_EOT = 0;

@@ -51,6 +51,7 @@
 #include "preferences.h"
 #include "cliparser.h"
 #include "cmdmqtt.h"
+#include "cmdws.h"
 #include "graph.h"               // MAX_GRAPH_TRACE_LEN
 
 static int CmdHelp(const char *Cmd);
@@ -156,12 +157,14 @@ static int CmdAuto(const char *Cmd) {
     CLIParserFree(ctx);
 
     PrintAndLogEx(INFO, "lf search");
-    int ret = CmdLFfind("");
-    if (ret == PM3_SUCCESS && exit_first)
-        return ret;
+    int lf_ret = CmdLFfind("");
+    if (lf_ret == PM3_SUCCESS && exit_first)
+        return lf_ret;
 
     PrintAndLogEx(INFO, "hf search -v");
-    ret = CmdHFSearch("-v");
+    int ret = CmdHFSearch("-v");
+    // with -c, a hit from either search counts
+    bool found = (lf_ret == PM3_SUCCESS) || (ret == PM3_SUCCESS);
 
     // a MIFARE Classic that got hf mf info, try the default keys too
     const char *info_cmd = hf_search_last_info_cmd();
@@ -173,12 +176,18 @@ static int CmdAuto(const char *Cmd) {
     if (ret == PM3_SUCCESS && exit_first)
         return ret;
 
-    PrintAndLogEx(INFO, "lf search - unknown");
-    ret = lf_search_plus("");
-    if (ret == PM3_SUCCESS && exit_first)
-        return ret;
+    if (lf_search_sweeps_carriers()) {
+        // `lf search` already swept the other carriers; reuse its result
+        PrintAndLogEx(INFO, "Skipped, `" _YELLOW_("lf search") "` already tried the other carriers");
+        ret = lf_ret;
+    } else {
+        PrintAndLogEx(INFO, "lf search - unknown");
+        ret = lf_search_plus("");
+        if (ret == PM3_SUCCESS && exit_first)
+            return ret;
+    }
 
-    if (ret != PM3_SUCCESS)
+    if ((found == false) && (ret != PM3_SUCCESS))
         PrintAndLogEx(INFO, "Failed both LF / HF SEARCH,");
 
     PrintAndLogEx(INFO, "Trying " _YELLOW_("`lf read`") " and save a trace for you");
@@ -193,7 +202,8 @@ static int CmdAuto(const char *Cmd) {
         return PM3_EMALLOC;
     }
 
-    AppendDate(fname, 100, "-f lf_unknown_%Y-%m-%d_%H:%M");
+    // no ":" in file names, Windows reads it as a stream name
+    AppendDate(fname, 100, "-f lf_unknown_%Y-%m-%d_%H-%M");
     CmdSave(fname);
     free(fname);
     return PM3_SUCCESS;
@@ -284,7 +294,7 @@ static int CmdMsleep(const char *Cmd) {
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
-    uint32_t ms = arg_get_u32_def(ctx, 1, 0);
+    uint32_t ms = arg_get_int_def(ctx, 1, 0);
     CLIParserFree(ctx);
 
     if (ms == 0) {
@@ -374,6 +384,7 @@ static command_t CommandTable[] = {
     {"hints",        CmdHints,     AlwaysAvailable,         "Turn hints on / off"},
     {"msleep",       CmdMsleep,    AlwaysAvailable,         "Add a pause in milliseconds"},
     {"rem",          CmdRem,       AlwaysAvailable,         "Add a text line in log file"},
+    {"ws",           CmdWs,        AlwaysAvailable,         "Serve this client to a web browser over a WebSocket"},
     {"quit",         CmdQuit,      AlwaysAvailable,         ""},
     {"exit",         CmdQuit,      AlwaysAvailable,         "Exit program"},
     {NULL, NULL, NULL, NULL}

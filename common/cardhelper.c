@@ -23,15 +23,13 @@
 #include "ui.h"
 #include "util.h"
 #include "commonutil.h"
+#include "protocols.h"
 
 #define CARD_INS_DECRYPT    0x01
 #define CARD_INS_ENCRYPT    0x02
-#define CARD_INS_VERIFY_RRG 0x05
 #define CARD_INS_DECODE     0x06
 #define CARD_INS_NUMBLOCKS  0x07
 #define CARD_INS_PINSIZE    0x08
-#define CARD_INS_CC         0x81
-#define CARD_INS_CC_DESC    0x82
 
 // look for CardHelper
 bool IsCardHelperPresent(bool verbose) {
@@ -103,7 +101,7 @@ bool IsHIDSamPresent(bool verbose) {
         // By construction K can't go above 15
         char sam_name[16] = {0};
         memcpy(sam_name, &card.atr[card.atr_len - 1 - K], K);
-        PrintAndLogEx(SUCCESS, "SAM (%s) detected", sam_name);
+        PrintAndLogEx(SUCCESS, "SAM ( %s ) detected", sam_name);
     }
     return true;
 }
@@ -115,7 +113,8 @@ static bool executeCrypto(uint8_t ins, uint8_t *src, uint8_t *dest) {
     int resp_len = 0;
     uint8_t dec[11] = {0};
     ExchangeAPDUSC(false, cmd, sizeof(cmd), true, true, dec, sizeof(dec), &resp_len);
-    if (resp_len == 10) {
+    // 8 bytes + SW
+    if ((resp_len == 10) && (get_sw(dec, resp_len) == ISO7816_OK)) {
         memcpy(dest, dec, 8);
         return true;
     }
@@ -142,8 +141,9 @@ void DecodeBlock6(uint8_t *src) {
     // first part
     ExchangeAPDUSC(false, c, sizeof(c), false, true, resp, sizeof(resp), &resp_len);
 
-    if (resp_len < 11) {
-        PrintAndLogEx(DEBUG, "decodeblock6, wrong response len, expected 11 got ( " _RED_("%d") " )", resp_len);
+    // 9 bytes echoed, text, SW
+    if ((resp_len < 11) || (get_sw(resp, resp_len) != ISO7816_OK)) {
+        PrintAndLogEx(DEBUG, "decodeblock6, bad response ( " _RED_("%s") " )", sprint_hex_inrow(resp, resp_len));
         return;
     }
 
@@ -153,8 +153,8 @@ void DecodeBlock6(uint8_t *src) {
     c[5] = 0x02;
     ExchangeAPDUSC(false, c, sizeof(c), false, false, resp, sizeof(resp), &resp_len);
 
-    if (resp_len < 11) {
-        PrintAndLogEx(DEBUG, "decodeblock6, wrong response len, expected 11 got ( " _RED_("%d") " )", resp_len);
+    if ((resp_len < 11) || (get_sw(resp, resp_len) != ISO7816_OK)) {
+        PrintAndLogEx(DEBUG, "decodeblock6, bad response ( " _RED_("%s") " )", sprint_hex_inrow(resp, resp_len));
         return;
     }
 
@@ -169,7 +169,8 @@ uint8_t GetNumberBlocksForUserId(uint8_t *src) {
     memcpy(c + 5, src, 8);
     ExchangeAPDUSC(false, c, sizeof(c), false, false, resp, sizeof(resp), &resp_len);
 
-    if (resp_len < 8) {
+    // 8 bytes echoed, count, SW
+    if ((resp_len < 11) || (get_sw(resp, resp_len) != ISO7816_OK)) {
         return 0;
     }
 
@@ -183,77 +184,11 @@ uint8_t GetPinSize(uint8_t *src) {
     uint8_t c[] = {0x96, CARD_INS_PINSIZE, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     memcpy(c + 5, src, 8);
     ExchangeAPDUSC(false, c, sizeof(c), false, false, resp, sizeof(resp), &resp_len);
-    if (resp_len < 2) {
+
+    // 8 bytes echoed, size, SW
+    if ((resp_len < 11) || (get_sw(resp, resp_len) != ISO7816_OK)) {
         return 0;
     }
 
-    if (resp[resp_len - 2] == 0x90 && resp[resp_len - 1] == 0x00) {
-        return resp[8];
-    }
-    return 0;
-}
-
-int GetConfigCardByIdx(uint8_t typ, uint8_t *blocks) {
-    if (blocks == NULL) {
-        return PM3_EINVARG;
-    }
-
-    int resp_len = 0;
-    uint8_t resp[254] = {0};
-    uint8_t c[] = {0x96, CARD_INS_CC, 0x00, 0x00, 17, typ, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    ExchangeAPDUSC(false, c, sizeof(c), false, true, resp, sizeof(resp), &resp_len);
-
-    if (resp_len < 2) {
-        return PM3_ESOFT;
-    }
-
-    if (resp[resp_len - 2] == 0x90 && resp[resp_len - 1] == 0x00) {
-        memcpy(blocks, resp + 1, 16);
-        return PM3_SUCCESS;
-    }
-    return PM3_ESOFT;
-}
-
-int GetConfigCardStrByIdx(uint8_t typ, uint8_t *out) {
-    if (out == NULL) {
-        return PM3_EINVARG;
-    }
-
-    int resp_len = 0;
-    uint8_t resp[254] = {0};
-    uint8_t c[] = {0x96, CARD_INS_CC_DESC, 0x00, 0x00, 1, typ};
-    ExchangeAPDUSC(false, c, sizeof(c), false, true, resp, sizeof(resp), &resp_len);
-
-    if (resp_len < 2) {
-        return PM3_ESOFT;
-    }
-
-    if (resp[resp_len - 2] == 0x90 && resp[resp_len - 1] == 0x00) {
-        memcpy(out, resp + 1, resp_len - 2 - 1);
-        return PM3_SUCCESS;
-    }
-    return PM3_ESOFT;
-}
-
-int VerifyRdv4Signature(uint8_t *memid, uint8_t *signature) {
-    if (memid == NULL || signature == NULL) {
-        return PM3_EINVARG;
-    }
-
-    int resp_len = 0;
-    uint8_t resp[254] = {0};
-    uint8_t c[5 + 8 + 128] = {0x96, CARD_INS_VERIFY_RRG, 0x00, 0x00, 8 + 128};
-
-    memcpy(c + 5, memid, 8);
-    memcpy(c + 5 + 8, signature, 128);
-
-    ExchangeAPDUSC(false, c, sizeof(c), true, false, resp, sizeof(resp), &resp_len);
-    if (resp_len < 2) {
-        return PM3_ESOFT;
-    }
-
-    if (memcmp(resp + resp_len - 4, "\x6f\x6b\x90\x00", 4) == 0) {
-        return PM3_SUCCESS;
-    }
-    return PM3_ESOFT;
+    return resp[8];
 }

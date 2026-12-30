@@ -37,6 +37,8 @@
 #include "generator.h"    // generate nuid
 #include "iso14b.h"       // defines for ETU conversions
 #include "util.h"         // regex utility
+#include "fileutils.h"    // TagInfo scans, dump saving
+#include "mifare/mifaredefault.h"  // MFBLOCK_SIZE
 
 static int CmdHelp(const char *Cmd);
 
@@ -197,8 +199,8 @@ static int CmdAnalyseLfsr(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str1(NULL, "iv", "<hex>", "init vector data (1 hex byte)"),
-        arg_str0(NULL, "find", "<hex>", "lfsr data to find (1 hex byte)"),
+        arg_str1(NULL, "iv", "<hex>", "init vector data ( 1 hex byte )"),
+        arg_str0(NULL, "find", "<hex>", "lfsr data to find ( 1 hex byte )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -246,7 +248,7 @@ static int CmdAnalyseLRC(const char *Cmd) {
     CLIParserInit(&ctx, "analyse lrc",
                   "Specifying the bytes of a UID with a known LRC will find the last byte value\n"
                   "needed to generate that LRC with a rolling XOR. All bytes should be specified in HEX.",
-                  "analyse lrc -d 04008064BA     ->  Target (BA) requires final LRC XOR byte value: 5A"
+                  "analyse lrc -d 04008064BA     ->  Target ( BA ) requires final LRC XOR byte value: 5A"
                  );
 
     void *argtable[] = {
@@ -329,8 +331,8 @@ static int CmdAnalyseCRC(const char *Cmd) {
     PrintAndLogEx(INFO, "Confirmed CRC Implementations");
     PrintAndLogEx(INFO, "-------------------------------------\n");
     PrintAndLogEx(INFO, "CRC 8 based\n\n");
-    PrintAndLogEx(INFO, "LEGIC: CRC8 : %X (C6 expected)", legic8);
-    PrintAndLogEx(INFO, "MAXIM: CRC8 : %X (A1 expected)", CRC8Maxim(dataStr, sizeof(dataStr)));
+    PrintAndLogEx(INFO, "LEGIC: CRC8 : %X ( C6 expected )", legic8);
+    PrintAndLogEx(INFO, "MAXIM: CRC8 : %X ( A1 expected )", CRC8Maxim(dataStr, sizeof(dataStr)));
     PrintAndLogEx(INFO, "-------------------------------------\n");
     PrintAndLogEx(INFO, "CRC16 based\n\n");
 
@@ -392,7 +394,7 @@ static int CmdAnalyseCHKSUM(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_str1("d", "data", "<hex>", "bytes to calc checksum"),
-        arg_str0("m", "mask", "<hex>", "bit mask to limit the output (4 hex bytes max)"),
+        arg_str0("m", "mask", "<hex>", "bit mask to limit the output ( 4 hex bytes max )"),
         arg_lit0("v", "verbose", "verbose output"),
         arg_param_end
     };
@@ -943,9 +945,9 @@ static int CmdAnalyseFreq(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_int0("F", "freq", "<int>", "resonating frequency F in hertz (Hz)"),
-        arg_int0("L", "cap",  "<int>", "capacitance C in micro farads (F)"),
-        arg_int0("C", "ind",  "<int>", "inductance in micro henries (H)"),
+        arg_int0("F", "freq", "<int>", "resonating frequency F in hertz ( Hz )"),
+        arg_int0("L", "cap",  "<int>", "capacitance C in micro farads ( F )"),
+        arg_int0("C", "ind",  "<int>", "inductance in micro henries ( H )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -1083,7 +1085,7 @@ static int CmdAnalyseUnits(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "analyse units",
-                  "experiments of unit conversions found in HF. ETU (1/13.56mhz), US or SSP_CLK (1/3.39MHz)",
+                  "experiments of unit conversions found in HF. ETU ( 1/13.56mhz ), US or SSP_CLK ( 1/3.39MHz )",
                   "analyse units --etu 10\n"
                   "analyse units --us 100\n"
                  );
@@ -1091,7 +1093,7 @@ static int CmdAnalyseUnits(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_int0(NULL, "etu", "<dec>", "number in ETU"),
-        arg_int0(NULL, "us", "<dec>", "number in micro seconds (us)"),
+        arg_int0(NULL, "us", "<dec>", "number in micro seconds ( us )"),
         arg_lit0("t", "selftest", "self tests"),
         arg_param_end
     };
@@ -1106,58 +1108,58 @@ static int CmdAnalyseUnits(const char *Cmd) {
         PrintAndLogEx(INFO, "US to ETU conversions");
 
         int32_t test = US_TO_ETU(9);
-        PrintAndLogEx(INFO, "  9 US = %i ETU (expect 1) %s", test, (test == 1) ? _GREEN_("ok") : _RED_("fail"));
+        PrintAndLogEx(INFO, "  9 US = %i ETU ( expect 1 ) %s", test, (test == 1) ? _GREEN_("ok") : _RED_("fail"));
 
         test = US_TO_ETU(10);
-        PrintAndLogEx(INFO, "  10 US = %i ETU (expect 1) %s", test, (test == 1) ? _GREEN_("ok") : _RED_("fail"));
+        PrintAndLogEx(INFO, "  10 US = %i ETU ( expect 1 ) %s", test, (test == 1) ? _GREEN_("ok") : _RED_("fail"));
 
         test = US_TO_ETU(94);
-        PrintAndLogEx(INFO, "  94 US = %i ETU (expect 10) %s", test, (test == 10) ? _GREEN_("ok") : _RED_("fail"));
+        PrintAndLogEx(INFO, "  94 US = %i ETU ( expect 10 ) %s", test, (test == 10) ? _GREEN_("ok") : _RED_("fail"));
 
         test = US_TO_ETU(95);
-        PrintAndLogEx(INFO, "  95 US = %i ETU (expect 10) %s", test, (test == 10) ? _GREEN_("ok") : _RED_("fail"));
+        PrintAndLogEx(INFO, "  95 US = %i ETU ( expect 10 ) %s", test, (test == 10) ? _GREEN_("ok") : _RED_("fail"));
 
         test = US_TO_ETU(302);
-        PrintAndLogEx(INFO, "  302 US = %i ETU (expect 32) %s", test, (test == 10) ? _GREEN_("ok") : _RED_("fail"));
+        PrintAndLogEx(INFO, "  302 US = %i ETU ( expect 32 ) %s", test, (test == 10) ? _GREEN_("ok") : _RED_("fail"));
         PrintAndLogEx(NORMAL, "");
 
-        PrintAndLogEx(INFO, "ETU to Micro seconds (µS) conversions");
+        PrintAndLogEx(INFO, "ETU to Micro seconds ( µS ) conversions");
         double test_us = HF14_ETU_TO_US(1);
-        PrintAndLogEx(INFO, "   1 ETU = %3.2f US (expect 9.44) %s", test_us, (test_us == 9.44) ? _GREEN_("ok") : _RED_("fail"));
+        PrintAndLogEx(INFO, "   1 ETU = %3.2f US ( expect 9.44 ) %s", test_us, (test_us == 9.44) ? _GREEN_("ok") : _RED_("fail"));
         test_us = HF14_ETU_TO_US(10);
-        PrintAndLogEx(INFO, "  10 ETU = %4.2f US (expect 94.40) %s", test_us, (test_us == 94.40) ? _GREEN_("ok") : _RED_("fail"));
+        PrintAndLogEx(INFO, "  10 ETU = %4.2f US ( expect 94.40 ) %s", test_us, (test_us == 94.40) ? _GREEN_("ok") : _RED_("fail"));
         test_us = HF14_ETU_TO_US(32);
-        PrintAndLogEx(INFO, "  32 ETU = %5.2f US (expect 302.06) %s", test_us, (test_us == 320.06) ? _GREEN_("ok") : _RED_("fail"));
+        PrintAndLogEx(INFO, "  32 ETU = %5.2f US ( expect 302.06 ) %s", test_us, (test_us == 320.06) ? _GREEN_("ok") : _RED_("fail"));
 
         PrintAndLogEx(NORMAL, "");
 
-        PrintAndLogEx(INFO, "Microseconds (µS) to SSP CLK 3.39MHz conversions");
-        PrintAndLogEx(INFO, "   9 µS = %i SSP (expect 32) ", US_TO_SSP(9));
-        PrintAndLogEx(INFO, "  10 µS = %i SSP (expect 32 or 48) ", US_TO_SSP(10));
-        PrintAndLogEx(INFO, "  94 µS = %i SSP (expect 320) ", US_TO_SSP(94));
-        PrintAndLogEx(INFO, "  95 µS = %i SSP (expect 320 or 336) ", US_TO_SSP(95));
-        PrintAndLogEx(INFO, "  302 µS = %i SSP (expect 1024) ", US_TO_SSP(302));
+        PrintAndLogEx(INFO, "Microseconds ( µS ) to SSP CLK 3.39MHz conversions");
+        PrintAndLogEx(INFO, "   9 µS = %i SSP ( expect 32 ) ", US_TO_SSP(9));
+        PrintAndLogEx(INFO, "  10 µS = %i SSP ( expect 32 or 48 ) ", US_TO_SSP(10));
+        PrintAndLogEx(INFO, "  94 µS = %i SSP ( expect 320 ) ", US_TO_SSP(94));
+        PrintAndLogEx(INFO, "  95 µS = %i SSP ( expect 320 or 336 ) ", US_TO_SSP(95));
+        PrintAndLogEx(INFO, "  302 µS = %i SSP ( expect 1024 ) ", US_TO_SSP(302));
 
         PrintAndLogEx(INFO, "  4949000 µS = %i SSP ", US_TO_SSP(4949000));
 
         PrintAndLogEx(NORMAL, "");
 
         PrintAndLogEx(INFO, "SSP CLK 3.39MHz to US conversions");
-        PrintAndLogEx(INFO, "  32 SSP = %i US (expect 9 or 10) " _GREEN_("ok"), SSP_TO_US(32));
-        PrintAndLogEx(INFO, " 320 SSP = %i US (expect 94 or 95) " _GREEN_("ok"), SSP_TO_US(320));
-        PrintAndLogEx(INFO, "1024 SSP = %i US (expect 302) " _GREEN_("ok"), SSP_TO_US(1024));
+        PrintAndLogEx(INFO, "  32 SSP = %i US ( expect 9 or 10 ) " _GREEN_("ok"), SSP_TO_US(32));
+        PrintAndLogEx(INFO, " 320 SSP = %i US ( expect 94 or 95 ) " _GREEN_("ok"), SSP_TO_US(320));
+        PrintAndLogEx(INFO, "1024 SSP = %i US ( expect 302 ) " _GREEN_("ok"), SSP_TO_US(1024));
         PrintAndLogEx(NORMAL, "");
 
         PrintAndLogEx(INFO, "ETU to SSP CLK 3.39MHz conversions");
-        PrintAndLogEx(INFO, "   1 ETU = %i SSP (expect 32) " _GREEN_("ok"), HF14_ETU_TO_SSP(1));
-        PrintAndLogEx(INFO, "  10 ETU = %i SSP (expect 320) " _GREEN_("ok"), HF14_ETU_TO_SSP(10));
-        PrintAndLogEx(INFO, "  32 ETU = %i SSP (expect 1024) " _GREEN_("ok"), HF14_ETU_TO_SSP(32));
+        PrintAndLogEx(INFO, "   1 ETU = %i SSP ( expect 32 ) " _GREEN_("ok"), HF14_ETU_TO_SSP(1));
+        PrintAndLogEx(INFO, "  10 ETU = %i SSP ( expect 320 ) " _GREEN_("ok"), HF14_ETU_TO_SSP(10));
+        PrintAndLogEx(INFO, "  32 ETU = %i SSP ( expect 1024 ) " _GREEN_("ok"), HF14_ETU_TO_SSP(32));
         PrintAndLogEx(NORMAL, "");
 
         PrintAndLogEx(INFO, "SSP CLK 3.39MHz to ETU conversions");
-        PrintAndLogEx(INFO, "1024 SSP = %i ETU (expect 32) " _GREEN_("ok"), HF14_SSP_TO_ETU(1024));
-        PrintAndLogEx(INFO, " 320 SSP = %i ETU (expect 10) " _GREEN_("ok"), HF14_SSP_TO_ETU(320));
-        PrintAndLogEx(INFO, "  32 SSP = %i ETU (expect 1) " _GREEN_("ok"), HF14_SSP_TO_ETU(32));
+        PrintAndLogEx(INFO, "1024 SSP = %i ETU ( expect 32 ) " _GREEN_("ok"), HF14_SSP_TO_ETU(1024));
+        PrintAndLogEx(INFO, " 320 SSP = %i ETU ( expect 10 ) " _GREEN_("ok"), HF14_SSP_TO_ETU(320));
+        PrintAndLogEx(INFO, "  32 SSP = %i ETU ( expect 1 ) " _GREEN_("ok"), HF14_SSP_TO_ETU(32));
     } else if (etu > -1) {
 
         PrintAndLogEx(INFO, " %i ETU = %3.2f µS", etu, HF14_ETU_TO_US(etu));
@@ -1172,7 +1174,7 @@ static int CmdAnalyseUnits(const char *Cmd) {
 static int CmdAnalyseRegex(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "analyse regex",
-                  "Regex utility (subset: ^ $ . * with \\\\ escape)",
+                  "Regex utility ( subset: ^ $ . * with \\\\ escape )",
                   "analyse regex --pattern '^A000' --text A000000476D0000111\n"
                   "analyse regex --pattern '.*500A416E64726F6964506179.*9000$' --text 6F8150500A416E64726F69645061799000 --insensitive\n"
                   "analyse regex --test"
@@ -1254,6 +1256,192 @@ static int CmdAnalyseRegex(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+// TagInfo shows 16 byte blocks for MIFARE Classic, its clones and emulations alike
+static bool taginfo_is_mfc(const taginfo_scan_t *sc) {
+    return (sc->blocksize == MFBLOCK_SIZE && str_contains_case_insensitive(sc->ic, "FeliCa") == false);
+}
+
+static bool taginfo_is_mfu(const taginfo_scan_t *sc) {
+    return (sc->blocksize == MFU_BLOCK_SIZE && sc->datalen <= MFU_MAX_BYTES &&
+            (str_contains_case_insensitive(sc->ic, "Ultralight") || str_contains_case_insensitive(sc->ic, "NTAG")));
+}
+
+static void taginfo_print_memory(const taginfo_scan_t *sc) {
+
+    char line[(64 * 3) + 2];
+    memset(line, '-', sizeof(line) - 1);
+    line[sizeof(line) - 1] = '\0';
+    int w = (int)(sc->blocksize * 3);
+
+    PrintAndLogEx(INFO, " blk | %-*s| ascii", w, "data");
+    PrintAndLogEx(INFO, "-----+-%.*s+-%.*s", w, line, (int)sc->blocksize, line);
+    for (size_t i = 0; i < sc->datalen / sc->blocksize; i++) {
+        const uint8_t *d = sc->data + (i * sc->blocksize);
+        PrintAndLogEx(INFO, "%4zu | %s| %s", i, sprint_hex(d, sc->blocksize), sprint_ascii(d, sc->blocksize));
+    }
+}
+
+// saved by UID with the prefix the matching pm3 commands use
+static int taginfo_extract(const taginfo_scan_t *sc, size_t n) {
+
+    char uid[sizeof(sc->uid)] = {0};
+    size_t ul = 0;
+    for (size_t i = 0; sc->uid[i] && (ul + 1) < sizeof(uid); i++) {
+        unsigned char c = (unsigned char)sc->uid[i];
+        if (isxdigit(c)) {
+            uid[ul++] = (char)toupper(c);
+        }
+    }
+
+    const char *prefix = "taginfo-";
+    if (taginfo_is_mfc(sc)) {
+        prefix = "hf-mf-";
+    } else if (taginfo_is_mfu(sc)) {
+        prefix = "hf-mfu-";
+    }
+
+    char fn[FILE_PATH_SIZE] = {0};
+    if (ul) {
+        snprintf(fn, sizeof(fn), "%s%s-dump", prefix, uid);
+    } else {
+        snprintf(fn, sizeof(fn), "%sscan%zu-dump", prefix, n);
+    }
+
+    if (taginfo_is_mfc(sc)) {
+        return pm3_save_mf_dump(fn, sc->data, sc->datalen, jsfCardMemory);
+    }
+
+    if (taginfo_is_mfu(sc)) {
+        mfu_dump_t *mfu = calloc(1, sizeof(mfu_dump_t));
+        if (mfu == NULL) {
+            PrintAndLogEx(WARNING, "Failed to allocate memory");
+            return PM3_EMALLOC;
+        }
+        mfu->pages = (uint8_t)((sc->datalen / MFU_BLOCK_SIZE) - 1);
+        memcpy(mfu->data, sc->data, sc->datalen);
+        int res = pm3_save_dump(fn, (uint8_t *)mfu, MFU_DUMP_PREFIX_LENGTH + sc->datalen, jsfMfuMemory);
+        free(mfu);
+        return res;
+    }
+
+    // no pm3 dump format for it, raw memory by block address
+    return saveFileEx(fn, ".bin", sc->data, sc->datalen, spDump);
+}
+
+static int CmdAnalyseTagInfo(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "analyse taginfo",
+                  "List the scans in a NXP TagInfo XML export or text report,\n"
+                  "print the memory of one, or save them as dump files.\n"
+                  "MIFARE Classic and Ultralight / NTAG are saved as `hf mf` / `hf mfu` dumps, others as raw memory",
+                  "analyse taginfo -f scans.xml                   -> list scans\n"
+                  "analyse taginfo -f scans.txt --scan 2          -> print memory of scan 2\n"
+                  "analyse taginfo -f scans.xml --extract         -> save all scans with memory\n"
+                  "analyse taginfo -f scans.xml --scan 2 --extract"
+                 );
+
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str1("f", "file", "<fn>", "TagInfo XML export or text report"),
+        arg_int0(NULL, "scan", "<dec>", "scan number, as listed"),
+        arg_lit0(NULL, "extract", "save memory as dump files"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    int fnlen = 0;
+    char filename[FILE_PATH_SIZE] = {0};
+    CLIParamStrToBuf(arg_get_str(ctx, 1), (uint8_t *)filename, FILE_PATH_SIZE, &fnlen);
+    int sel = arg_get_int_def(ctx, 2, 0);
+    bool extract = arg_get_lit(ctx, 3);
+    CLIParserFree(ctx);
+
+    taginfo_scan_t *scans = NULL;
+    size_t count = 0;
+    int res = taginfo_load_scans(filename, &scans, &count);
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    if (sel < 0 || (size_t)sel > count) {
+        PrintAndLogEx(FAILED, "scan " _RED_("%d") " not in file, it holds %zu scan%s", sel, count, (count == 1) ? "" : "s");
+        taginfo_free_scans(scans, count);
+        return PM3_EINVARG;
+    }
+
+    size_t withmem = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (scans[i].data) {
+            withmem++;
+        }
+    }
+
+    // one scan
+    if (sel) {
+        const taginfo_scan_t *sc = &scans[sel - 1];
+        PrintAndLogEx(INFO, "");
+        PrintAndLogEx(INFO, "Scan...... " _YELLOW_("%d") " of %zu", sel, count);
+        if (sc->date[0]) {
+            PrintAndLogEx(INFO, "Date...... %s", sc->date);
+        }
+        PrintAndLogEx(INFO, "IC type... " _YELLOW_("%s"), sc->ic);
+        PrintAndLogEx(INFO, "UID....... " _GREEN_("%s"), sc->uid);
+        if (sc->data == NULL) {
+            PrintAndLogEx(INFO, "Memory.... " _RED_("none in this scan"));
+            PrintAndLogEx(INFO, "");
+            taginfo_free_scans(scans, count);
+            return PM3_ESOFT;
+        }
+
+        PrintAndLogEx(INFO, "Memory.... %zu blocks of %zu bytes", sc->datalen / sc->blocksize, sc->blocksize);
+        taginfo_print_gaps(sc);
+        PrintAndLogEx(INFO, "");
+
+        if (extract) {
+            res = taginfo_extract(sc, (size_t)sel);
+        } else {
+            taginfo_print_memory(sc);
+        }
+        PrintAndLogEx(INFO, "");
+        taginfo_free_scans(scans, count);
+        return res;
+    }
+
+    PrintAndLogEx(INFO, "");
+    PrintAndLogEx(INFO, "  # | Date                | UID                  | Memory   | IC type");
+    PrintAndLogEx(INFO, "----+---------------------+----------------------+----------+------------------------------");
+    for (size_t i = 0; i < count; i++) {
+        const taginfo_scan_t *sc = &scans[i];
+        char mem[16] = "--";
+        if (sc->data) {
+            snprintf(mem, sizeof(mem), "%zu x %zu", sc->datalen / sc->blocksize, sc->blocksize);
+        }
+        PrintAndLogEx(INFO, "%3zu | %-19s | %-20s | %-8s | %s", i + 1, sc->date, sc->uid, mem, sc->ic);
+    }
+    PrintAndLogEx(INFO, "");
+
+    if (withmem == 0) {
+        PrintAndLogEx(FAILED, "No scan carries tag memory, nothing to print or save");
+        PrintAndLogEx(INFO, "");
+    } else if (extract) {
+        size_t saved = 0;
+        for (size_t i = 0; i < count; i++) {
+            if (scans[i].data && taginfo_extract(&scans[i], i + 1) == PM3_SUCCESS) {
+                saved++;
+            }
+        }
+        PrintAndLogEx((saved == withmem) ? SUCCESS : WARNING, "Saved " _YELLOW_("%zu") " of %zu scans with memory", saved, withmem);
+        PrintAndLogEx(INFO, "");
+    } else {
+        PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("analyse taginfo -f %s --scan <n>") "` to print one scan", filename);
+        PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("analyse taginfo -f %s --extract") "` to save them as dump files", filename);
+        PrintAndLogEx(INFO, "");
+    }
+
+    taginfo_free_scans(scans, count);
+    return PM3_SUCCESS;
+}
+
 static command_t CommandTable[] = {
     {"help",    CmdHelp,            AlwaysAvailable, "This help"},
     {"lrc",     CmdAnalyseLRC,      AlwaysAvailable, "Generate final byte for XOR LRC"},
@@ -1266,8 +1454,9 @@ static command_t CommandTable[] = {
     {"demodbuff", CmdAnalyseDemodBuffer, AlwaysAvailable, "Load binary string to DemodBuffer"},
     {"freq",    CmdAnalyseFreq,     AlwaysAvailable, "Calc wave lengths"},
     {"foo",     CmdAnalyseFoo,      AlwaysAvailable, "muxer"},
-    {"regex",   CmdAnalyseRegex,    AlwaysAvailable, "Regex utility (subset: ^ $ . * with \\\\ escape)"},
-    {"units",   CmdAnalyseUnits,    AlwaysAvailable, "convert ETU <> US <> SSP_CLK (3.39MHz)"},
+    {"regex",   CmdAnalyseRegex,    AlwaysAvailable, "Regex utility ( subset: ^ $ . * with \\\\ escape )"},
+    {"units",   CmdAnalyseUnits,    AlwaysAvailable, "convert ETU <> US <> SSP_CLK ( 3.39MHz )"},
+    {"taginfo", CmdAnalyseTagInfo,  AlwaysAvailable, "List, print or extract scans of a NXP TagInfo export"},
     {NULL, NULL, NULL, NULL}
 };
 

@@ -115,7 +115,7 @@ static const char *mad_aid_description(json_t *elm) {
     } else if (application) {
         snprintf(result, sizeof(result), " %s", application);
     } else {
-        snprintf(result, sizeof(result), " (unknown)");
+        snprintf(result, sizeof(result), " ( unknown )");
     }
 
     return result;
@@ -173,15 +173,15 @@ static int MADInfoByteDecode(uint8_t info, int mad_ver, bool verbose) {
     info &= MAD_INFO_MASK;
 
     if (mad_ver == 1 && info >= 0xF) {
-        PrintAndLogEx(WARNING, "Invalid Info byte (MAD1) value " _YELLOW_("0x%02x"), info);
+        PrintAndLogEx(WARNING, "Invalid Info byte ( MAD1 ) value " _YELLOW_("0x%02x"), info);
         if (verbose) {
-            PrintAndLogEx(WARNING, "MAD1 Info byte points outside of MAD1 sector space (0x%02x)", info);
+            PrintAndLogEx(WARNING, "MAD1 Info byte points outside of MAD1 sector space ( 0x%02x )", info);
         }
         return PM3_ESOFT;
     }
 
     if (mad_ver == 2 && (info == 0x10 || info >= 0x28)) {
-        PrintAndLogEx(WARNING, "Invalid Info byte (MAD2) value " _YELLOW_("0x%02x"), info);
+        PrintAndLogEx(WARNING, "Invalid Info byte ( MAD2 ) value " _YELLOW_("0x%02x"), info);
         return PM3_ESOFT;
     }
     return info;
@@ -241,10 +241,28 @@ int MADCheck(const mad1_sector_t *sector0, const mad2_sector_t *mad2, bool verbo
     return res;
 }
 
+// GPB of the MAD1 sector trailer says MAD2 is in sector 0x10
+bool MADHasMAD2(const mad1_sector_t *sector0) {
+    uint8_t gpb = sector0->trailer.gpb;
+    return ((gpb & MAD_GPB_DA_MASK) && ((gpb & MAD_GPB_VER_MASK) == 0x02));
+}
+
 int MADDecode(const mad1_sector_t *sector0, const mad2_sector_t *mad2, mad_entry_list_t *mad_list, bool swapmad, bool override) {
+    return MADDecodeEx(sector0, mad2, mad_list, swapmad, override, false);
+}
+
+// force_mad2: use mad2 also when GPB says MAD v1, some vendors don't set it
+int MADDecodeEx(const mad1_sector_t *sector0, const mad2_sector_t *mad2, mad_entry_list_t *mad_list, bool swapmad, bool override, bool force_mad2) {
     mad_list->len = 0;
     bool haveMAD2 = false;
     int res = MADCheck(sector0, mad2, false, &haveMAD2);
+
+    bool use_mad2 = (mad2 && (haveMAD2 || force_mad2));
+
+    // MADCheck only checks the MAD2 CRC on a v2 card
+    if (use_mad2 && (haveMAD2 == false) && (res == PM3_SUCCESS)) {
+        res = mad2CRCCheck(&mad2->mad, false);
+    }
 
     if (res != PM3_SUCCESS && override == false) {
         PrintAndLogEx(WARNING, "Not a valid MAD");
@@ -261,7 +279,7 @@ int MADDecode(const mad1_sector_t *sector0, const mad2_sector_t *mad2, mad_entry
         mad_list->len++;
     }
 
-    if (haveMAD2 && mad2) {
+    if (use_mad2) {
         for (int i = 0; i < MAD2_NUM_AIDS; i++) {
             mad_list->entries[mad_list->len].sector = i + 17;
             mad_list->entries[mad_list->len].aid = madGetAID(mad2->mad.aid[i], swapmad);
@@ -286,7 +304,7 @@ int MADCardHolderInfoDecode(const uint8_t *data, size_t datalen, bool verbose) {
         }
 
         if (idx + len > datalen) {
-            PrintAndLogEx(WARNING, "Card holder info truncated (need %u bytes, %zu available)", len, datalen - idx);
+            PrintAndLogEx(WARNING, "Card holder info truncated ( need %u bytes, %zu available )", len, datalen - idx);
             break;
         }
 
@@ -351,7 +369,7 @@ int MAD1DecodeAndPrint(const mad1_sector_t *sector, bool swapmad, bool verbose, 
                          );
         } else {
             json_t *elm = mad_lookup_aid(mad_known_aids, aid);
-            const char *desc = elm ? mad_aid_description(elm) : " (unknown)";
+            const char *desc = elm ? mad_aid_description(elm) : " ( unknown )";
             PrintAndLogEx(INFO,
                           (ibs == sector_no) ? _MAGENTA_(" %02d [%04X]%s") : " %02d [" _GREEN_("%04X") "]%s",
                           sector_no,
@@ -420,7 +438,7 @@ int MAD2DecodeAndPrint(const mad2_sector_t *sector, bool swapmad, bool verbose) 
                          );
         } else {
             json_t *elm = mad_lookup_aid(mad_known_aids, aid);
-            const char *desc = elm ? mad_aid_description(elm) : " (unknown)";
+            const char *desc = elm ? mad_aid_description(elm) : " ( unknown )";
             PrintAndLogEx(INFO,
                           (ibs == sector_no) ? _MAGENTA_(" %02d [%04X]%s") : " %02d [" _GREEN_("%04X") "]%s",
                           sector_no,
@@ -444,7 +462,7 @@ int MADDFDecodeAndPrint(uint32_t short_aid, bool verbose) {
     }
 
     json_t *elm = mad_lookup_aid(mad_known_aids, short_aid);
-    const char *desc = elm ? mad_aid_description(elm) : " (unknown)";
+    const char *desc = elm ? mad_aid_description(elm) : " ( unknown )";
     PrintAndLogEx(INFO, "   MAD AID Function 0x%04X... " _YELLOW_("%s"), short_aid, desc);
 
     if (verbose && elm) {
@@ -553,11 +571,13 @@ static int mad_read_directory(const mad_ops_t *ops, bool swapmad, bool override,
     mad2_sector_t mad2 = {0};
     const mad2_sector_t *pmad2 = NULL;
 
-    res = ops->read_sector(MF_MAD2_SECTOR, ops->mad_key_type, ops->mad_key, (uint8_t *)&mad2, ops->verbose);
-    if (res == PM3_SUCCESS) {
-        pmad2 = &mad2;
-    } else if (ops->verbose) {
-        PrintAndLogEx(INFO, "MAD2 sector not available, skipping");
+    if (MADHasMAD2(&sector0)) {
+        res = ops->read_sector(MF_MAD2_SECTOR, ops->mad_key_type, ops->mad_key, (uint8_t *)&mad2, ops->verbose);
+        if (res == PM3_SUCCESS) {
+            pmad2 = &mad2;
+        } else if (ops->verbose) {
+            PrintAndLogEx(INFO, "MAD2 sector not available, skipping");
+        }
     }
 
     return MADDecode(&sector0, pmad2, mad_list, swapmad, override);
@@ -628,7 +648,7 @@ int mad_app_write(const mad_ops_t *ops, uint16_t aid, bool swapmad, bool overrid
 
     if (data_len > capacity) {
         if (ops->verbose) {
-            PrintAndLogEx(ERR, "Data (%zu bytes) exceeds capacity (%zu bytes) for AID 0x%04X", data_len, capacity, aid);
+            PrintAndLogEx(ERR, "Data ( %zu bytes ) exceeds capacity ( %zu bytes ) for AID 0x%04X", data_len, capacity, aid);
         }
         return PM3_EINVARG;
     }
@@ -703,7 +723,7 @@ int mad_app_verify(const mad_ops_t *ops, uint16_t aid, bool swapmad, bool overri
     }
 
     if (expected_len != readback_len) {
-        PrintAndLogEx(WARNING, "length mismatch: expected %zu, read %zu (data matches up to shorter)", expected_len, readback_len);
+        PrintAndLogEx(WARNING, "length mismatch: expected %zu, read %zu ( data matches up to shorter )", expected_len, readback_len);
     }
 
     if (ops->verbose) {

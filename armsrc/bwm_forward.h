@@ -74,10 +74,14 @@ void bwm_fwd_tag_poll(void);
 bool bwm_fwd_tagged(void);
 // False when the endpoint is BLE or unknown.
 bool bwm_fwd_reply_is_wifi(void);
+// The ESP accepted the local endpoint (standalone sequences).
+bool bwm_fwd_local(void);
+// The command being handled came from the ESP itself.
+bool bwm_fwd_reply_is_local(void);
 // Run waiting RX bytes through the app_com parser (acks, forward data, replies).
 void bwm_fwd_pump(void);
 
-// Flow-control diagnostics since boot (hw status at debug level).
+// Flow-control diagnostics since boot (pm5 bwm info).
 typedef struct {
     uint32_t frames;            // forward frames sent
     uint32_t acks;              // SLAVE_RESP acks seen

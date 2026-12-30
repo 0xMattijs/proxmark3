@@ -212,7 +212,8 @@ static int CmdPacReader(const char *Cmd) {
     }
 
     do {
-        lf_read(false, 4096 * 2 + 20);
+        // room for two preambles
+        lf_read(false, 10000);
         demodPac(!cm);
     } while (cm && (kbd_enter_pressed() == false));
 
@@ -264,7 +265,7 @@ static int CmdPacClone(const char *Cmd) {
     }
 
     if (cnlen && cnlen < 8) {
-        PrintAndLogEx(FAILED, "Card ID must be 8 or 9 hex digits (%d)", cnlen);
+        PrintAndLogEx(FAILED, "Card ID must be 8 or 9 hex digits ( %d )", cnlen);
         return PM3_EINVARG;
     }
 
@@ -306,7 +307,7 @@ static int CmdPacClone(const char *Cmd) {
     if (em) {
         res = em4x05_clone_tag(blocks, ARRAYLEN(blocks), 0, false);
     } else {
-        res = clone_t55xx_tag(blocks, ARRAYLEN(blocks));
+        res = clone_t55xx_tag(blocks, ARRAYLEN(blocks), q5);
     }
     PrintAndLogEx(SUCCESS, "Done!");
     PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`lf pac reader`") " to verify");
@@ -349,7 +350,7 @@ static int CmdPacSim(const char *Cmd) {
     }
 
     if (cnlen && cnlen < 8) {
-        PrintAndLogEx(FAILED, "Card ID must be 8 or 9 hex digits (%d)", cnlen);
+        PrintAndLogEx(FAILED, "Card ID must be 8 or 9 hex digits ( %d )", cnlen);
         return PM3_EINVARG;
     }
 

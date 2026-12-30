@@ -62,18 +62,18 @@ static int smart_loadjson(const char *preferredName, json_t **root) {
     int retval = PM3_SUCCESS;
     *root = json_load_file(path, 0, &error);
     if (!*root) {
-        PrintAndLogEx(ERR, "json (%s) error on line %d: %s", path, error.line, error.text);
+        PrintAndLogEx(ERR, "json ( %s ) error on line %d: %s", path, error.line, error.text);
         retval = PM3_ESOFT;
         goto out;
     }
 
     if (!json_is_array(*root)) {
-        PrintAndLogEx(ERR, "Invalid json (%s) format. root must be an array.", path);
+        PrintAndLogEx(ERR, "Invalid json ( %s ) format. root must be an array.", path);
         retval = PM3_ESOFT;
         goto out;
     }
 
-    PrintAndLogEx(SUCCESS, "Loaded file (%s) OK.", path);
+    PrintAndLogEx(SUCCESS, "Loaded file ( %s ) OK.", path);
 out:
     free(path);
     return retval;
@@ -170,23 +170,23 @@ static void PrintATR(uint8_t *atr, size_t atrlen) {
     bool protocol_T15_present = false;
 
     if (T0 & 0x10) {
-        PrintAndLogEx(INFO, "    - TA1 (Maximum clock frequency, proposed bit duration) [ 0x%02x ]", atr[2 + T1len]);
+        PrintAndLogEx(INFO, "    - TA1 ( Maximum clock frequency, proposed bit duration ) [ 0x%02x ]", atr[2 + T1len]);
         T1len++;
     }
 
     if (T0 & 0x20) {
-        PrintAndLogEx(INFO, "    - TB1 (Deprecated: VPP requirements) [ 0x%02x ]", atr[2 + T1len]);
+        PrintAndLogEx(INFO, "    - TB1 ( Deprecated: VPP requirements ) [ 0x%02x ]", atr[2 + T1len]);
         T1len++;
     }
 
     if (T0 & 0x40) {
-        PrintAndLogEx(INFO, "    - TC1 (Extra delay between bytes required by card) [ 0x%02x ]", atr[2 + T1len]);
+        PrintAndLogEx(INFO, "    - TC1 ( Extra delay between bytes required by card ) [ 0x%02x ]", atr[2 + T1len]);
         T1len++;
     }
 
     if (T0 & 0x80) {
         uint8_t TD1 = atr[2 + T1len];
-        PrintAndLogEx(INFO, "    - TD1 (First offered transmission protocol, presence of TA2..TD2) [ 0x%02x ] Protocol " _GREEN_("T%d"), TD1, TD1 & 0x0f);
+        PrintAndLogEx(INFO, "    - TD1 ( First offered transmission protocol, presence of TA2..TD2 ) [ 0x%02x ] Protocol " _GREEN_("T%d"), TD1, TD1 & 0x0f);
         protocol_T0_present = false;
         if ((TD1 & 0x0f) == 0) {
             protocol_T0_present = true;
@@ -198,20 +198,20 @@ static void PrintATR(uint8_t *atr, size_t atrlen) {
         T1len++;
 
         if (TD1 & 0x10) {
-            PrintAndLogEx(INFO, "    - TA2 (Specific protocol and parameters to be used after the ATR) [ 0x%02x ]", atr[2 + T1len + TD1len]);
+            PrintAndLogEx(INFO, "    - TA2 ( Specific protocol and parameters to be used after the ATR ) [ 0x%02x ]", atr[2 + T1len + TD1len]);
             TD1len++;
         }
         if (TD1 & 0x20) {
-            PrintAndLogEx(INFO, "    - TB2 (Deprecated: VPP precise voltage requirement) [ 0x%02x ]", atr[2 + T1len + TD1len]);
+            PrintAndLogEx(INFO, "    - TB2 ( Deprecated: VPP precise voltage requirement ) [ 0x%02x ]", atr[2 + T1len + TD1len]);
             TD1len++;
         }
         if (TD1 & 0x40) {
-            PrintAndLogEx(INFO, "    - TC2 (Maximum waiting time for protocol T=0) [ 0x%02x ]", atr[2 + T1len + TD1len]);
+            PrintAndLogEx(INFO, "    - TC2 ( Maximum waiting time for protocol T=0 ) [ 0x%02x ]", atr[2 + T1len + TD1len]);
             TD1len++;
         }
         if (TD1 & 0x80) {
             uint8_t TDi = atr[2 + T1len + TD1len];
-            PrintAndLogEx(INFO, "    - TD2 (A supported protocol or more global parameters, presence of TA3..TD3) [ 0x%02x ] Protocol " _GREEN_("T%d"), TDi, TDi & 0x0f);
+            PrintAndLogEx(INFO, "    - TD2 ( A supported protocol or more global parameters, presence of TA3..TD3 ) [ 0x%02x ] Protocol " _GREEN_("T%d"), TDi, TDi & 0x0f);
             if ((TDi & 0x0f) == 0) {
                 protocol_T0_present = true;
             }
@@ -376,7 +376,7 @@ static int smart_responseEx(uint8_t *out, int maxoutlen, bool verbose, uint8_t c
         }
         int ofs = totallen;
         maxoutlen -= totallen;
-        PrintAndLogEx(DEBUG, "Keeping data (%d bytes): %s", ofs, sprint_hex(out, ofs));
+        PrintAndLogEx(DEBUG, "Keeping data ( %d bytes ): %s", ofs, sprint_hex(out, ofs));
 
         int len = out[datalen - 1];
         if (len == 0 || len > MAX_APDU_SIZE) {
@@ -474,23 +474,23 @@ static int CmdSmartRaw(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "smart raw",
                   "Sends raw bytes to card",
-                  "smart raw --t0 -s -d 00a404000e315041592e5359532e4444463031   -> `1PAY.SYS.DDF01` PPSE directory with get ATR\n"
+                  "smart raw --t0 -s -d 00a404000e315041592e5359532e4444463031   -> `1PAY.SYS.DDF01` PSE directory with get ATR\n"
                   "smart raw --t0 -d 00a404000e325041592e5359532e4444463031      -> `2PAY.SYS.DDF01` PPSE directory\n"
                   "smart raw --t0 -t -d 00a4040007a0000000041010                 -> Mastercard\n"
                   "smart raw --t0 -t -d 00a4040007a0000000031010                 -> Visa\n"
                   "smart raw --t1 -s -d 00a404000e325041592e5359532e444446303100 -> PPSE over T=1\n"
-                  "                                                                      (T=1 carries the whole APDU, so case 4 needs its Le)"
+                  "                                                                      ( T=1 carries the whole APDU, so case 4 needs its Le )"
                  );
 
     void *argtable[] = {
         arg_param_begin,
         arg_lit0("r", NULL, "do not read response"),
-        arg_lit0("a", NULL, "active smartcard without select (reset sc module)"),
-        arg_lit0("s", NULL, "active smartcard with select (get ATR)"),
+        arg_lit0("a", NULL, "active smartcard without select ( reset sc module )"),
+        arg_lit0("s", NULL, "active smartcard with select ( get ATR )"),
         arg_lit0("t", "tlv", "executes TLV decoder if it possible"),
         arg_lit0(NULL, "t0", "use protocol T=0"),
-        arg_lit0(NULL, "t1", "use protocol T=1 (needs SIM module fw v4.51+)"),
-        arg_int0(NULL, "timeout", "<ms>", "Timeout in MS waiting for SIM to respond. (def 337ms)"),
+        arg_lit0(NULL, "t1", "use protocol T=1 ( needs SIM module fw v4.51+ )"),
+        arg_int0(NULL, "timeout", "<ms>", "Timeout in MS waiting for SIM to respond. ( def 337ms )"),
         arg_str1("d", "data", "<hex>", "bytes to send"),
         arg_param_end
     };
@@ -621,7 +621,7 @@ static int CmdSmartUpgrade(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "smart upgrade",
                   "Upgrade RDV4 sim module firmware",
-                  "smart upgrade -f sim024.bin"
+                  "smart upgrade -f sim025.bin"
                  );
 
     void *argtable[] = {
@@ -791,7 +791,7 @@ static int CmdSmartInfo(const char *Cmd) {
 
     // print D/F (brom byte TA1 or defaults)
     PrintAndLogEx(NORMAL, "");
-    PrintAndLogEx(INFO, "D/F (TA1)");
+    PrintAndLogEx(INFO, "D/F ( TA1 )");
     int Di = GetATRDi(card.atr, card.atr_len);
     int Fi = GetATRFi(card.atr, card.atr_len);
     float F = GetATRF(card.atr, card.atr_len);
@@ -805,7 +805,7 @@ static int CmdSmartInfo(const char *Cmd) {
     if (Di && Fi) {
         PrintAndLogEx(INFO, "\t- Cycles/ETU %d", Fi / Di);
         PrintAndLogEx(INFO, "\t- %.1f bits/sec at 4 MHz", (float)4000000 / (Fi / Di));
-        PrintAndLogEx(INFO, "\t- %.1f bits/sec at Fmax (%.1fMHz)", (F * 1000000) / (Fi / Di), F);
+        PrintAndLogEx(INFO, "\t- %.1f bits/sec at Fmax ( %.1fMHz )", (F * 1000000) / (Fi / Di), F);
     } else {
         PrintAndLogEx(WARNING, "\t- Di or Fi is RFU.");
     };
@@ -903,7 +903,7 @@ static int CmdSmartPPS(const char *Cmd) {
         arg_param_begin,
         arg_lit0(NULL, "t0", "select protocol T=0"),
         arg_lit0(NULL, "t1", "select protocol T=1"),
-        arg_str0(NULL, "ta1", "<hex>", "also negotiate this TA1 (FI << 4 | DI)"),
+        arg_str0(NULL, "ta1", "<hex>", "also negotiate this TA1 ( FI << 4 | DI )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -1362,6 +1362,10 @@ static int CmdSmartBruteforceSFI(const char *Cmd) {
 
 // 2 byte length + up to 0xFFFF payload
 #define VPCD_FRAME_SIZE (2 + 0xFFFF)
+#define VPCD_CTRL_ATR    0x04
+#define VPCD_PRESENCE_MS 300
+#define VPCD_NAK_TRIES   3
+#define VPCD_R_NAK       0xB2
 
 // read exactly len bytes from the vpcd socket
 static int vpcd_recv(mbedtls_net_context *ctx, uint8_t *buf, int len) {
@@ -1380,6 +1384,196 @@ static int vpcd_recv(mbedtls_net_context *ctx, uint8_t *buf, int len) {
     return got;
 }
 
+// VID / PID the reader enumerates with when none is given
+#define SMART_CCID_VID          0x9AC4
+#define SMART_CCID_PID_BASE     0x4C00
+
+static bool smart_ccid_name_ok(const char *s) {
+    for (; *s; s++) {
+        if ((*s < 0x20) || (*s > 0x7E)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int CmdSmartCCID(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "smart ccid",
+                  "Re-enumerate the Proxmark3 as a USB CCID smart card reader. The card in the\n"
+                  "SIM slot is the card in slot 0, so PC/SC applications talk to it directly.\n"
+                  "The client loses the device. Press the button to bring it back, then\n"
+                  "`smart list` shows the exchanges.\n"
+                  "\n"
+                  "PC/SC names the reader after the manufacturer and product strings.\n"
+                  "Without --pid one is derived from them, so a renamed reader enumerates\n"
+                  "as a new device instead of showing a name the OS cached.\n"
+                  "\n"
+                  "Windows binds any CCID device. On Linux and macOS the CCID driver\n"
+                  "( libccid ) only binds VID:PIDs listed in its Info.plist, so add this\n"
+                  "reader's VID:PID there and restart pcscd.\n"
+                  "\n"
+                  "By default the card is treated as a HID SAM: T=1 profile and a warm-up\n"
+                  "on power on, and Grace commands restored after Windows' usbccid driver\n"
+                  "rewrites them. --generic serves any contact card as it is.",
+                  "smart ccid\n"
+                  "smart ccid -m ACS -p \"ACR39U ICC Reader\"   -> named like an ACR39U\n"
+                  "smart ccid --generic                       -> any contact card\n"
+                  "./pm3 -c \"smart ccid -m ACS -p 'ACR39U ICC Reader'\""
+                 );
+
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str0("m", "manuf", "<str>", "manufacturer string ( def: Proxmark3 )"),
+        arg_str0("p", "product", "<str>", "product string ( def: SAM Reader )"),
+        arg_str0(NULL, "vid", "<hex>", "USB vendor id, 2 bytes ( def: 9AC4 )"),
+        arg_str0(NULL, "pid", "<hex>", "USB product id, 2 bytes ( def: derived from the names )"),
+        arg_lit0(NULL, "generic", "plain contact card, no SAM handling"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+
+    smart_card_ccid_t payload;
+    memset(&payload, 0, sizeof(payload));
+
+    int mlen = 0, plen = 0;
+    int res = CLIParamStrToBuf(arg_get_str(ctx, 1), (uint8_t *)payload.manufacturer, sizeof(payload.manufacturer), &mlen);
+    res |= CLIParamStrToBuf(arg_get_str(ctx, 2), (uint8_t *)payload.product, sizeof(payload.product), &plen);
+
+    uint32_t vid = 0, pid = 0;
+    int vres = arg_get_u32_hexstr_def_nlen(ctx, 3, SMART_CCID_VID, &vid, 2, true);
+    int pres = arg_get_u32_hexstr_def_nlen(ctx, 4, 0, &pid, 2, true);
+    bool generic = arg_get_lit(ctx, 5);
+    CLIParserFree(ctx);
+
+    if (res) {
+        return PM3_EINVARG;
+    }
+
+    if ((vres == 0) || (vres == 2) || (pres == 0) || (pres == 2)) {
+        PrintAndLogEx(FAILED, "VID and PID take 2 hex bytes");
+        return PM3_EINVARG;
+    }
+
+    if (mlen == 0) {
+        strcpy(payload.manufacturer, "Proxmark3");
+    }
+    if (plen == 0) {
+        strcpy(payload.product, "SAM Reader");
+    }
+
+    if ((smart_ccid_name_ok(payload.manufacturer) == false) || (smart_ccid_name_ok(payload.product) == false)) {
+        PrintAndLogEx(FAILED, "Names take printable ASCII only");
+        return PM3_EINVARG;
+    }
+
+    if (vid == 0) {
+        PrintAndLogEx(FAILED, "VID can't be 0000");
+        return PM3_EINVARG;
+    }
+
+    if (pres == 3) {
+        uint8_t names[2 * SC_CCID_NAME_MAX];
+        size_t mn = strlen(payload.manufacturer) + 1;   // the NUL separates the two
+        size_t pn = strlen(payload.product);
+        memcpy(names, payload.manufacturer, mn);
+        memcpy(names + mn, payload.product, pn);
+        pid = SMART_CCID_PID_BASE | (crc16_xmodem(names, mn + pn) & 0xFF);
+    }
+
+    payload.vid = (uint16_t)vid;
+    payload.pid = (uint16_t)pid;
+    payload.flags = generic ? 0 : SC_CCID_FLAG_SAM;
+
+    clearCommandBuffer();
+    SendCommandNG(CMD_SMART_CCID, (uint8_t *)&payload, sizeof(payload));
+
+    PacketResponseNG resp;
+    if (WaitForResponseTimeout(CMD_SMART_CCID, &resp, 2000) == false) {
+        PrintAndLogEx(WARNING, "timeout while waiting for reply");
+        return PM3_ETIMEOUT;
+    }
+
+    if (resp.status != PM3_SUCCESS) {
+        PrintAndLogEx(FAILED, "Device refused to switch ( " _RED_("%d") " )", resp.status);
+        return resp.status;
+    }
+
+    PrintAndLogEx(SUCCESS, "Proxmark3 is now a CCID reader: " _GREEN_("%s %s") " ( %04X:%04X )",
+                  payload.manufacturer, payload.product, payload.vid, payload.pid);
+    PrintAndLogEx(INFO, "Card mode....... %s", generic ? "generic" : "HID SAM");
+    PrintAndLogEx(HINT, "Press the " _YELLOW_("button") " on the device to return it to normal");
+    return PM3_SUCCESS;
+}
+
+// ISO-DEP R(NAK): any block means the card is still in the field
+static bool vpcd_nak(bool iso14b, uint8_t pcb) {
+    if (iso14b) {
+        uint8_t buf[sizeof(iso14b_raw_cmd_t) + 1] = {0};
+        iso14b_raw_cmd_t *packet = (iso14b_raw_cmd_t *)buf;
+        packet->flags = (ISO14B_RAW | ISO14B_APPEND_CRC);
+        packet->rawlen = 1;
+        packet->raw[0] = pcb;
+
+        clearCommandBuffer();
+        SendCommandNG(CMD_HF_ISO14443B_COMMAND, buf, sizeof(buf));
+
+        PacketResponseNG resp;
+        if (WaitForResponseTimeout(CMD_HF_ISO14443B_COMMAND, &resp, 1000) == false) {
+            return false;
+        }
+        return (resp.status == PM3_SUCCESS && resp.length >= 3);
+    }
+
+    clearCommandBuffer();
+    SendIso14aReader(ISO14A_RAW | ISO14A_APPEND_CRC | ISO14A_NO_DISCONNECT, &pcb, 1);
+
+    PacketResponseNG resp;
+    uint16_t len = 0;
+    if (WaitForIso14aReply(&resp, 1000, &len, NULL) == false) {
+        return false;
+    }
+    return (len >= 3);
+}
+
+static bool vpcd_isodep_alive(bool iso14b, uint8_t *nak_pcb) {
+    for (int i = 0; i < VPCD_NAK_TRIES; i++) {
+        if (vpcd_nak(iso14b, *nak_pcb)) {
+            return true;
+        }
+
+        // Block number may have drifted after chaining; try the other PCB
+        *nak_pcb ^= 0x01;
+    }
+    return false;
+}
+
+// last_seen: when the card last answered, it is not probed again within VPCD_PRESENCE_MS
+static bool vpcd_card_alive(Iso7816CommandChannel card_type, isodep_state_t cl_proto, uint8_t *nak_pcb, uint64_t *last_seen) {
+    // a contact card can only be probed with an APDU, which its applet would see
+    if (card_type == CC_CONTACT) {
+        return true;
+    }
+
+    if ((msclock() - *last_seen) < VPCD_PRESENCE_MS) {
+        return true;
+    }
+
+    if (vpcd_isodep_alive((cl_proto == ISODEP_NFCB), nak_pcb) == false) {
+        return false;
+    }
+    *last_seen = msclock();
+    return true;
+}
+
+static void vpcd_drop_card(mbedtls_net_context *netCtx, bool *have_card, bool *field_activated) {
+    *have_card = false;
+    *field_activated = false;
+    mbedtls_net_close(netCtx);
+    DropField();
+    PrintAndLogEx(INFO, "Card lost");
+}
+
 static int CmdPCSC(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "smart pcsc",
@@ -1392,8 +1586,8 @@ static int CmdPCSC(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0(NULL, "host", "<str>", "vpcd socket host (default: localhost)"),
-        arg_str0("p", "port", "<int>", "vpcd socket port (default: 35963)"),
+        arg_str0(NULL, "host", "<str>", "vpcd socket host ( default: localhost )"),
+        arg_str0("p", "port", "<int>", "vpcd socket port ( default: 35963 )"),
         arg_lit0("v", "verbose", "display APDU transactions between OS and card"),
         arg_lit0("a", NULL, "use ISO 14443A contactless interface"),
         arg_lit0("b", NULL, "use ISO 14443B contactless interface"),
@@ -1447,6 +1641,8 @@ static int CmdPCSC(const char *Cmd) {
     Iso7816CommandChannel card_type = CC_CONTACT;
     isodep_state_t cl_proto = ISODEP_INACTIVE;
     bool field_activated = false;
+    uint64_t last_seen = 0;
+    uint8_t nak_pcb = VPCD_R_NAK;
 
     // main loop
     do {
@@ -1455,6 +1651,9 @@ static int CmdPCSC(const char *Cmd) {
             int bytes_read = mbedtls_net_recv_timeout(&netCtx, cmdbuf, 1, 100);
 
             if (bytes_read == MBEDTLS_ERR_SSL_TIMEOUT || bytes_read == MBEDTLS_ERR_SSL_WANT_READ) {
+                if (vpcd_card_alive(card_type, cl_proto, &nak_pcb, &last_seen) == false) {
+                    vpcd_drop_card(&netCtx, &have_card, &field_activated);
+                }
                 continue;
             }
 
@@ -1471,9 +1670,14 @@ static int CmdPCSC(const char *Cmd) {
                     continue;
                 }
 
-                if (frame_len == 1 && cmdbuf[2] == 0x04) { // vpcd GET ATR
+                if (frame_len == 1 && cmdbuf[2] == VPCD_CTRL_ATR) { // vpcd GET ATR
                     uint8_t atr[256] = {0};
                     int atrLen = 0;
+
+                    if (vpcd_card_alive(card_type, cl_proto, &nak_pcb, &last_seen) == false) {
+                        vpcd_drop_card(&netCtx, &have_card, &field_activated);
+                        continue;
+                    }
 
                     switch (card_type) {
                         case CC_CONTACT: {
@@ -1532,8 +1736,7 @@ static int CmdPCSC(const char *Cmd) {
                             }
 
                             if (ExchangeAPDUSC(false, cmdbuf + 2, frame_len, !field_activated, true, apduRes, VPCD_FRAME_SIZE - 2, &apduResLen) != PM3_SUCCESS) {
-                                have_card = false;
-                                mbedtls_net_close(&netCtx);
+                                vpcd_drop_card(&netCtx, &have_card, &field_activated);
                                 continue;
                             }
                             break;
@@ -1542,18 +1745,18 @@ static int CmdPCSC(const char *Cmd) {
 
                             if (cl_proto == ISODEP_NFCA) {
                                 if (ExchangeAPDU14a(cmdbuf + 2, frame_len, !field_activated, true, apduRes, VPCD_FRAME_SIZE - 2, &apduResLen) != PM3_SUCCESS) {
-                                    have_card = false;
-                                    mbedtls_net_close(&netCtx);
+                                    vpcd_drop_card(&netCtx, &have_card, &field_activated);
                                     continue;
                                 }
+                                nak_pcb ^= 0x01;
                             }
                             if (cl_proto == ISODEP_NFCB) {
 
                                 if (exchange_14b_apdu(cmdbuf + 2, frame_len, !field_activated, true, apduRes, VPCD_FRAME_SIZE - 2, &apduResLen, 0))   {
-                                    have_card = false;
-                                    mbedtls_net_close(&netCtx);
+                                    vpcd_drop_card(&netCtx, &have_card, &field_activated);
                                     continue;
                                 }
+                                nak_pcb ^= 0x01;
                             }
                             if (cl_proto == ISODEP_NFCV) {
                                 // Not implemented
@@ -1567,6 +1770,7 @@ static int CmdPCSC(const char *Cmd) {
                     }
 
                     field_activated = true;
+                    last_seen = msclock();
 
                     if (verbose) {
                         PrintAndLogEx(INFO, "<< %s", sprint_hex(apduRes, apduResLen));
@@ -1605,6 +1809,8 @@ static int CmdPCSC(const char *Cmd) {
 
             if (have_card) {
                 field_activated = false;
+                last_seen = msclock();
+                nak_pcb = VPCD_R_NAK;
                 if (mbedtls_net_connect(&netCtx, (char *) host, (char *) port, MBEDTLS_NET_PROTO_TCP)) {
                     PrintAndLogEx(FAILED, "Failed to connect to vpcd socket. Ensure you have vpcd installed and running");
                     mbedtls_net_close(&netCtx);
@@ -1635,6 +1841,7 @@ static command_t CommandTable[] = {
     {"list",       CmdSmartList,          AlwaysAvailable, "List ISO 7816 history"},
     {"----------", CmdHelp,               IfPm3Iso14443a,  "------------------- " _CYAN_("Operations") " -------------------"},
     {"brute",      CmdSmartBruteforceSFI, IfPm3Smartcard,  "Bruteforce SFI"},
+    {"ccid",       CmdSmartCCID,          IfPm3Smartcard,  "Turn pm3 into a USB CCID reader for the SIM slot"},
     {"info",       CmdSmartInfo,          IfPm3Smartcard,  "Tag information"},
     {"pcsc",       CmdPCSC,               AlwaysAvailable, "Turn pm3 into pcsc reader and relay to host OS via vpcd"},
     {"pps",        CmdSmartPPS,           IfPm3Smartcard,  "Run an ISO 7816-3 PPS exchange"},
@@ -1679,7 +1886,7 @@ int ExchangeAPDUSC(bool verbose, uint8_t *datain, int datainlen, bool activateCa
     }
     payload->flags = (s_sc_protocol | SC_LOG);
     if (activateCard) {
-        payload->flags |= (SC_SELECT | SC_CONNECT);
+        payload->flags |= (SC_SELECT | SC_CONNECT | SC_CLEARLOG);
     }
     payload->len = datainlen;
     payload->wait_delay = 0;

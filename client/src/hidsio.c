@@ -235,7 +235,7 @@ int hid_sam_print_pacs(const uint8_t *d, size_t len, hid_sam_cred_t *cred, bool 
         if (len < 8 || elm[0] != 0x80) {
             PrintAndLogEx(WARNING, "No PACS/SIO access-bits returned by the SAM");
             if (len >= 9 && elm[0] == 0x82 && elm[1] == 0x01) {
-                PrintAndLogEx(INFO, "SAM content status: " _YELLOW_("0x%02X") " (no physicalAccessBits field)", elm[2]);
+                PrintAndLogEx(INFO, "SAM content status: " _YELLOW_("0x%02X") " ( no physicalAccessBits field )", elm[2]);
             }
             if (verbose) {
                 print_hex(d, len);
@@ -648,15 +648,15 @@ int hid_sam_iso14a_cmd(const char *Cmd, const char *name, uint16_t pm3_cmd, hid_
 
     uint8_t flags = 0;
     if (disconnectAfter) {
-        flags |= BITMASK(0);
+        flags |= SAM_ISO14A_DISCONNECT;
     }
 
     if (skipDetect) {
-        flags |= BITMASK(1);
+        flags |= SAM_ISO14A_SKIP_DETECT;
     }
 
     // extended reply with UID and SIO
-    flags |= BITMASK(2);
+    flags |= SAM_ISO14A_EXT_REPLY;
 
     uint8_t data[PM3_CMD_DATA_SIZE] = {0};
     data[0] = flags;

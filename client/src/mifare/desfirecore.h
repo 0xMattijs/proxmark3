@@ -161,6 +161,17 @@ typedef struct {
     bool authLRP;
 } AuthCommandsChk_t;
 
+// The cipher of a key, as named by the authenticate commands a card answers.
+// Several ciphers share a command, so the answers do not always name one;
+// see DesfireAuthCipherFromCommands()
+typedef enum {
+    DESFIRE_AUTHCIPHER_UNKNOWN = 0,
+    DESFIRE_AUTHCIPHER_DES_2TDEA,
+    DESFIRE_AUTHCIPHER_3TDEA,
+    DESFIRE_AUTHCIPHER_AES,
+    DESFIRE_AUTHCIPHER_LRP,
+} DesfireAuthCipher_t;
+
 typedef struct {
     uint32_t appNum;
     uint16_t appISONum;
@@ -183,14 +194,19 @@ typedef struct {
 typedef AppListElm_t AppListS[64];
 
 typedef struct {
+    bool appListRead;       // appCount is only valid when set
+    bool appListRefused;    // the card refused the list (PM3_EAPDU_FAIL)
+    uint8_t appListStatus;  // card status when it refused the list
     size_t appCount;
     uint32_t freemem;
     AuthCommandsChk_t authCmdCheck;
 
+    bool keySettingsRead;
     uint8_t keySettings;
     uint8_t numKeysRaw;
     uint8_t numberOfKeys; // from numKeysRaw
 
+    bool keyVersion0Read;
     uint8_t keyVersion0;
 } PICCInfo_t;
 
@@ -248,6 +264,8 @@ int DesfireAuthenticate(DesfireContext_t *dctx, DesfireSecureChannel secureChann
 bool DesfireCheckAuthCmd(DesfireISOSelectWay way, uint32_t appID, uint8_t keyNum, uint8_t authcmd, bool checklrp);
 void DesfireCheckAuthCommands(DesfireISOSelectWay way, uint32_t appID, char *dfname, uint8_t keyNum,  AuthCommandsChk_t *authCmdCheck);
 void DesfireCheckAuthCommandsPrint(AuthCommandsChk_t *authCmdCheck);
+DesfireAuthCipher_t DesfireAuthCipherFromCommands(const AuthCommandsChk_t *authCmdCheck);
+const char *DesfireAuthCipherToStr(DesfireAuthCipher_t cipher);
 
 int DesfireFormatPICC(DesfireContext_t *dctx);
 int DesfireGetVersion(DesfireContext_t *dctx, uint8_t *resp, size_t *resplen);
@@ -256,6 +274,7 @@ int DesfireGetUID(DesfireContext_t *dctx, uint8_t *resp, size_t *resplen);
 int DesfireGetAIDList(DesfireContext_t *dctx, uint8_t *resp, size_t *resplen);
 int DesfireGetDFList(DesfireContext_t *dctx, uint8_t *resp, size_t *resplen);
 int DesfireFillPICCInfo(DesfireContext_t *dctx, PICCInfo_t *PICCInfo, bool deepmode);
+int DesfireReadAIDList(DesfireContext_t *dctx, PICCInfo_t *PICCInfo, uint8_t *resp, size_t *resplen);
 int DesfireFillAppList(DesfireContext_t *dctx, PICCInfo_t *PICCInfo, AppListS appList, bool deepmode, bool readFiles, bool fillAppSettings);
 void DesfirePrintPICCInfo(DesfireContext_t *dctx, PICCInfo_t *PICCInfo);
 void DesfirePrintAppList(DesfireContext_t *dctx, PICCInfo_t *PICCInfo, AppListS appList);

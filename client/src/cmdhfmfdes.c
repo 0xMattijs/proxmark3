@@ -412,15 +412,15 @@ static const char *getProductTypeStr(const uint8_t *versionhw) {
     uint8_t product = versionhw[1];
 
     if (product == 0x01) {
-        return "MIFARE DESFire native IC (physical card)";
+        return "MIFARE DESFire native IC ( physical card )";
     }
 
     if (product == 0x08) {
-        return "MIFARE DESFire Light native IC (physical card)";
+        return "MIFARE DESFire Light native IC ( physical card )";
     }
 
     if (product == 0x81 || product == 0x83) {
-        return "MIFARE DESFire implementation on microcontroller (physical card)";
+        return "MIFARE DESFire implementation on microcontroller ( physical card )";
     }
 
     if (product == 0x91) {
@@ -428,7 +428,7 @@ static const char *getProductTypeStr(const uint8_t *versionhw) {
     }
 
     if (product == 0xA1) {
-        return "MIFARE DESFire HCE (MIFARE 2GO)";
+        return "MIFARE DESFire HCE ( MIFARE 2GO )";
     }
 
     return "UNKNOWN PROD";
@@ -698,9 +698,6 @@ static int DesfirePCRun(DesfireContext_t *dctx, const uint8_t proximity_key[MFDE
         if (prepare_extension_present) {
             PrintAndLogEx(INFO, "Prepare extension      : %02X", prepare_extension);
         }
-    }
-
-    if (verbose) {
         PrintAndLogEx(INFO, "Random challenge       : %s", sprint_hex(random_challenge, sizeof(random_challenge)));
     }
 
@@ -849,9 +846,9 @@ static int CmdHF14ADesDefault(const char *Cmd) {
         arg_param_begin,
         arg_int0("n",  "keyno",  "<dec>", "Key number"),
         arg_str0("t",  "algo",   "<DES|2TDEA|3TDEA|AES>", "Crypt algo"),
-        arg_str0("k",  "key",    "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",    "<none|AN10922|gallagher>", "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",   "<hex>", "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",    "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",    "<none|AN10922|gallagher>", "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",   "<hex>", "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",  "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",  "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann", "<d40|ev1|ev2|lrp>", "Secure channel"),
@@ -897,6 +894,23 @@ static int CmdHF14ADesDefault(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+// DESFire EV3 software 3.0, not from a public spec
+static const char *getFactoryStr(const mfdes_info_res_t *info, nxp_cardtype_t cardtype) {
+    if (cardtype != DESFIRE_EV3 || info->versionHW[1] != 0x01 || info->versionSW[3] != 0x03 || info->versionSW[4] != 0x00) {
+        return "";
+    }
+
+    uint8_t fabkey = ((info->details[11] & 0x0F) << 1) | (info->details[12] >> 7);
+    switch (fabkey) {
+        case 0x00:
+            return ", GlobalFoundries Fab 7, Singapore";
+        case 0x01:
+            return ", GlobalFoundries Fab 1, Dresden";
+        default:
+            return "";
+    }
+}
+
 static bool DesfirePrintVersionInfo(const mfdes_info_res_t *info, nxp_cardtype_t *cardtype) {
     if (info == NULL) {
         return false;
@@ -932,8 +946,8 @@ static bool DesfirePrintVersionInfo(const mfdes_info_res_t *info, nxp_cardtype_t
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "---------------------------------- " _CYAN_("Tag Information") " ----------------------------------");
     PrintAndLogEx(SUCCESS, "              UID: " _GREEN_("%s"), sprint_hex(info->uid, info->uidlen));
-    PrintAndLogEx(SUCCESS, "     Batch number: " _GREEN_("%s"), sprint_hex(info->details + 7, 5));
-    PrintAndLogEx(SUCCESS, "  Production date: week " _GREEN_("%02x") " / " _GREEN_("20%02x"), info->details[12], info->details[13]);
+    PrintAndLogEx(SUCCESS, "     Batch number: " _GREEN_("%s"), mifare_prime_get_batch_str(info->details + 7));
+    PrintAndLogEx(SUCCESS, "  Production date: week " _GREEN_("%02x") " / " _GREEN_("20%02x") "%s", info->details[12] & 0x7F, info->details[13], getFactoryStr(info, local_cardtype)); // bit 7 is FabKey
 
     if (prodtype != DESFIRE_UNKNOWN_PROD) {
         PrintAndLogEx(SUCCESS, "     Product type: %s", getProductTypeStr(info->versionHW));
@@ -966,33 +980,50 @@ static bool DesfirePrintVersionInfo(const mfdes_info_res_t *info, nxp_cardtype_t
     uint8_t major = info->versionSW[3];
     uint8_t minor = info->versionSW[4];
 
-    if (major == 0 && minor == 2)
-        PrintAndLogEx(INFO, "\t0.2 - DESFire Light, Originality check, ");
-
-    if (major == 0 && minor == 4)
-        PrintAndLogEx(INFO, "\t0.4 - DESFire MF3ICD40, No support for APDU (only native commands)");
-    if (major == 0 && minor == 5)
-        PrintAndLogEx(INFO, "\t0.5 - DESFire MF3ICD40, Support for wrapping commands inside ISO 7816 style APDUs");
-    if (major == 0 && minor == 6)
-        PrintAndLogEx(INFO, "\t0.6 - DESFire MF3ICD40, Add ISO/IEC 7816 command set compatibility");
-
-    if (major == 1 && minor == 0)
-        PrintAndLogEx(INFO, "\t1.0 - DESFire Ev1 MF3ICDQ1/MF3ICDHQ1, EAL4+");
-    if (major == 1 && minor == 3)
-        PrintAndLogEx(INFO, "\t1.3 - DESFire Ev1 MF3ICD21/41/81, Support extended APDU commands, EAL4+");
-    if (major == 1 && minor == 4)
-        PrintAndLogEx(INFO, "\t1.4 - DESFire Ev1 MF3ICD21/41/81, EAL4+");
-
-    if (major == 2 && minor == 0)
-        PrintAndLogEx(INFO, "\t2.0 - DESFire Ev2, Originality check, proximity check, EAL5");
-    if (major == 2 && minor == 2)
-        PrintAndLogEx(INFO, "\t2.2 - DESFire Ev2 XL, Originality check, proximity check, EAL5");
-
-    if (major == 3 && minor == 0)
-        PrintAndLogEx(INFO, "\t3.0 - DESFire Ev3, Originality check, proximity check, badass EAL6");
-
-    if (major == 0xA0 && minor == 0)
-        PrintAndLogEx(INFO, "\tx.x - DUOX, Originality check, proximity check, EAL6++");
+    switch (major << 8 | minor) {
+        case 0x0002:
+            PrintAndLogEx(INFO, "\t0.2 - DESFire Light, Originality check, ");
+            break;
+        case 0x0004:
+            PrintAndLogEx(INFO, "\t0.4 - DESFire MF3ICD40, No support for APDU ( only native commands )");
+            break;
+        case 0x0005:
+            PrintAndLogEx(INFO, "\t0.5 - DESFire MF3ICD40, Support for wrapping commands inside ISO 7816 style APDUs");
+            break;
+        case 0x0006:
+            PrintAndLogEx(INFO, "\t0.6 - DESFire MF3ICD40, Add ISO/IEC 7816 command set compatibility");
+            break;
+        case 0x0100:
+            PrintAndLogEx(INFO, "\t1.0 - DESFire Ev1 MF3ICDQ1/MF3ICDHQ1, EAL4+");
+            break;
+        case 0x0103:
+            PrintAndLogEx(INFO, "\t1.3 - DESFire Ev1 MF3ICD21/41/81, Support extended APDU commands, EAL4+");
+            break;
+        case 0x0104:
+            PrintAndLogEx(INFO, "\t1.4 - DESFire Ev1 MF3ICD21/41/81, EAL4+");
+            break;
+        case 0x0200:
+            PrintAndLogEx(INFO, "\t2.0 - DESFire Ev2, Originality check, proximity check, EAL5");
+            break;
+        case 0x0201:
+            PrintAndLogEx(INFO, "\t2.1 - DESFire Ev2, Originality check, proximity check, EAL5");
+            break;
+        case 0x0202:
+            PrintAndLogEx(INFO, "\t2.2 - DESFire Ev2 XL, Originality check, proximity check, EAL5");
+            break;
+        case 0x0300:
+            PrintAndLogEx(INFO, "\t3.0 - DESFire Ev3, Originality check, proximity check, badass EAL6");
+            break;
+        case 0x03FE:
+            PrintAndLogEx(INFO, "\t3.254 - DESFire Ev3 sample, Originality check");
+            break;
+        case 0xA000:
+            PrintAndLogEx(INFO, "\tx.x - DUOX, Originality check, proximity check, EAL6++");
+            break;
+        default:
+            PrintAndLogEx(WARNING, "\t%u.%u - software version not in our list. Report to Iceman!", major, minor);
+            break;
+    }
 
     return true;
 }
@@ -1145,10 +1176,7 @@ static int CmdHF14ADesInfo(const char *Cmd) {
 
     uint8_t aidbuf[250] = {0};
     size_t aidbuflen = 0;
-    res = DesfireGetAIDList(&dctx, aidbuf, &aidbuflen);
-    if (res == PM3_SUCCESS) {
-        PICCInfo.appCount = aidbuflen / 3;
-    }
+    DesfireReadAIDList(&dctx, &PICCInfo, aidbuf, &aidbuflen);
 
     if (aidbuflen > 2) {
 
@@ -1183,7 +1211,7 @@ static int CmdHF14ADesInfo(const char *Cmd) {
         PrintAndLogEx(INFO, "--- " _CYAN_("Desfire Light info"));
 
         if (DesfireSelect(&dctx, ISWIsoID, 0xdf01, NULL) == PM3_SUCCESS) {
-            PrintAndLogEx(SUCCESS, "   Card have " _GREEN_("default (0xdf01)") " iso id for application");
+            PrintAndLogEx(SUCCESS, "   Card have " _GREEN_("default") " ( " _GREEN_("0xdf01") " )" " iso id for application");
 
             if (DesfireCheckAuthCmd(ISWIsoID, 0xdf01, 0, MFDES_AUTHENTICATE_EV2F, false)) {
                 PrintAndLogEx(SUCCESS, "   Card in the " _GREEN_("AES") " mode");
@@ -1264,7 +1292,7 @@ static int CmdHF14ADesGetVersion(const char *Cmd) {
         arg_param_begin,
         arg_lit0("a",  "apdu",    "Show APDU requests and responses"),
         arg_lit0("v",  "verbose", "Verbose output"),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (1-16 hex bytes, big endian)"),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 1-16 hex bytes, big endian )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -1606,9 +1634,57 @@ static int AuthCheckDesfire(DesfireContext_t *dctx,
     size_t datalen = 0;
 
     res = DesfireGetKeySettings(dctx, data, &datalen);
-    if (res == PM3_SUCCESS && datalen >= 2) {
-
+    bool settings_ok = (res == PM3_SUCCESS && datalen >= 2);
+    if (settings_ok) {
         numkeys = data[1] & 0x0F;
+    }
+
+    // The key type bits of the second key settings byte name an application's
+    // cipher.  At PICC level they can't be trusted:  a PICC whose master key is
+    // AES (HOLO cards, for one) still answers 0x01, which reads as DES, and
+    // checking DES keys there only collects refusals.
+    // Probe the PICC or an application without readable settings.  Use the
+    // answers only when they name one cipher.
+    AuthCommandsChk_t authCmdCheck = {0};
+    bool probed = false;
+
+    if (settings_ok == false || curaid == 0x000000) {
+
+        DesfireCheckAuthCommands(ISW6bAID, curaid, NULL, 0, &authCmdCheck);
+        probed = true;
+
+        if (authCmdCheck.checked == false && settings_ok == false) {
+            PrintAndLogEx(ERR, "AID 0x%06X, could not tell the key type, keys " _YELLOW_("not checked"), curaid);
+            gaps->skippedaid++;
+            DropField();
+            return PM3_ESOFT;
+        }
+    }
+
+    DesfireAuthCipher_t cipher = DesfireAuthCipherFromCommands(&authCmdCheck);
+
+    if (cipher != DESFIRE_AUTHCIPHER_UNKNOWN) {
+
+        switch (cipher) {
+            case DESFIRE_AUTHCIPHER_DES_2TDEA:
+                des = true;
+                tdes = true;
+                break;
+            case DESFIRE_AUTHCIPHER_3TDEA:
+                k3kdes = true;
+                break;
+            case DESFIRE_AUTHCIPHER_AES:
+                aes = true;
+                break;
+            case DESFIRE_AUTHCIPHER_LRP:
+                aes = true;
+                uselrp = true;
+                break;
+            case DESFIRE_AUTHCIPHER_UNKNOWN:
+                break;
+        }
+
+    } else if (settings_ok) {
 
         switch (data[1] >> 6) {
             case 0:
@@ -1627,25 +1703,16 @@ static int AuthCheckDesfire(DesfireContext_t *dctx,
 
     } else {
 
-        // key settings are not readable.  Ask the card which AUTH commands it
-        // answers instead, the same way `hf mfdes detect` does
-        AuthCommandsChk_t authCmdCheck = {0};
-        DesfireCheckAuthCommands(ISW6bAID, curaid, NULL, 0, &authCmdCheck);
-
-        if (authCmdCheck.checked == false) {
-            PrintAndLogEx(ERR, "AID 0x%06X, could not get key settings, keys " _YELLOW_("not checked"), curaid);
-            gaps->skippedaid++;
-            DropField();
-            return PM3_ESOFT;
-        }
-
+        // the settings byte is unreadable and the answers name no single cipher,
+        // so fall back to every cipher the card did answer for.  That is the old
+        // behaviour, and it keeps the keys checked rather than skipped.  0x1A
+        // covers DES, 2TDEA and 3TDEA alike, so it cannot tell them apart, but it
+        // is the only command a 3TDEA application answers at all
         if (authCmdCheck.auth) {
             des = true;
             tdes = true;
         }
 
-        // 0x1A covers DES, 2TDEA and 3TDEA alike, so it cannot tell them apart
-        // but it is the only command a 3TDEA application answers at all.
         if (authCmdCheck.authISO) {
             k3kdes = true;
         }
@@ -1658,12 +1725,15 @@ static int AuthCheckDesfire(DesfireContext_t *dctx,
             aes = true;
             uselrp = true;
         }
+    }
 
-        if (des == false && tdes == false && aes == false && k3kdes == false) {
-            PrintAndLogEx(ERR, "AID 0x%06X, card answers no known auth command", curaid);
-            DropField();
-            return PM3_ESOFT;
-        }
+    if (probed && des == false && tdes == false && aes == false && k3kdes == false) {
+        PrintAndLogEx(ERR, "AID 0x%06X, card answers no known auth command", curaid);
+        DropField();
+        return PM3_ESOFT;
+    }
+
+    if (probed) {
 
         // the probe dropped the field behind us
         res = DesChkSelectAID(dctx, curaid);
@@ -1805,17 +1875,17 @@ static int CmdHF14aDesChk(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0(NULL, "aid",        "<hex>", "Use specific AID (3 hex bytes, big endian)"),
-        arg_str0("k",  "key",        "<hex>", "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0("f", "file",        "<fn>",  "Filename of dictionary (default: `" MFDES_DEFAULT_DICT "`)"),
-        arg_lit0(NULL, "pattern1b",  "Check all 1-byte combinations of key (0000...0000, 0101...0101, 0202...0202, ...)"),
-        arg_lit0(NULL, "pattern2b",  "Check all 2-byte combinations of key (0000...0000, 0001...0001, 0002...0002, ...)"),
-        arg_str0(NULL, "startp2b",   "<pattern>", "Start key (2-byte HEX) for 2-byte search (use with `--pattern2b`)"),
+        arg_str0(NULL, "aid",        "<hex>", "Use specific AID ( 3 hex bytes, big endian )"),
+        arg_str0("k",  "key",        "<hex>", "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0("f", "file",        "<fn>",  "Filename of dictionary ( default: `" MFDES_DEFAULT_DICT "` )"),
+        arg_lit0(NULL, "pattern1b",  "Check all 1-byte combinations of key ( 0000...0000, 0101...0101, 0202...0202, ... )"),
+        arg_lit0(NULL, "pattern2b",  "Check all 2-byte combinations of key ( 0000...0000, 0001...0001, 0002...0002, ... )"),
+        arg_str0(NULL, "startp2b",   "<pattern>", "Start key ( 2-byte HEX ) for 2-byte search ( use with `--pattern2b` )"),
         arg_str0("j",  "json",       "<fn>",  "Json file name to save keys"),
         arg_lit0("v",  "verbose",    "Verbose output"),
-        arg_int0(NULL, "kdf",        "<0|1|2>", "Key Derivation Function (KDF) (0=None, 1=AN10922, 2=Gallagher)"),
-        arg_str0("i",  "kdfi",       "<hex>", "KDF input (1-31 hex bytes)"),
-        arg_str0(NULL, "schann",     "<d40|ev1|ev2|lrp>", "Secure channel (default: detected per application)"),
+        arg_int0(NULL, "kdf",        "<0|1|2>", "Key Derivation Function ( KDF ) ( 0=None, 1=AN10922, 2=Gallagher )"),
+        arg_str0("i",  "kdfi",       "<hex>", "KDF input ( 1-31 hex bytes )"),
+        arg_str0(NULL, "schann",     "<d40|ev1|ev2|lrp>", "Secure channel ( default: detected per application )"),
         arg_lit0("a",  "apdu",       "Show APDU requests and responses"),
         arg_param_end
     };
@@ -2279,18 +2349,18 @@ static int CmdHF14aDesDetect(const char *Cmd) {
         arg_param_begin,
         arg_lit0("a",  "apdu",    "Show APDU requests and responses"),
         arg_lit0("v",  "verbose", "Verbose output"),
-        arg_int0("n",  "keyno",   "<dec>", "Key number (def: all)"),
+        arg_int0("n",  "keyno",   "<dec>", "Key number ( def: all )"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>", "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>", "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>", "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>", "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>", "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)."),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
-        arg_str0("f", "file",     "<fn>",  "Filename of dictionary (default: `" MFDES_DEFAULT_DICT "`)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )."),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
+        arg_str0("f", "file",     "<fn>",  "Filename of dictionary ( default: `" MFDES_DEFAULT_DICT "` )"),
         arg_lit0(NULL, "save",    "Save found key and parameters to defaults"),
         arg_param_end
     };
@@ -2514,7 +2584,7 @@ static int CmdHF14aDesDetect(const char *Cmd) {
             dctx.keyType = ktype;
 
             if (verbose) {
-                PrintAndLogEx(INFO, "Scan key num %d (0x%02x) type: %s", keyno, keyno, CLIGetOptionListStr(DesfireAlgoOpts, dctx.keyType));
+                PrintAndLogEx(INFO, "Scan key num %d ( 0x%02x ) type: %s", keyno, keyno, CLIGetOptionListStr(DesfireAlgoOpts, dctx.keyType));
             }
 
             // candidate keys come from the dictionary
@@ -2607,7 +2677,7 @@ static int CmdHF14aDesDetect(const char *Cmd) {
 
                         if (errcount > 10) {
                             if (verbose) {
-                                PrintAndLogEx(ERR, "Too much errors (%zu) from card", errcount);
+                                PrintAndLogEx(ERR, "Too much errors ( %zu ) from card", errcount);
                             }
                             break;
                         }
@@ -2637,9 +2707,9 @@ static int CmdHF14aDesDetect(const char *Cmd) {
             foundcount++;
 
             if (DesfireMFSelected(selectway, id)) {
-                PrintAndLogEx(INFO, _GREEN_("Found") " key num: %d (0x%02x)", dctx.keyNum, dctx.keyNum);
+                PrintAndLogEx(INFO, _GREEN_("Found") " key num: %d ( 0x%02x )", dctx.keyNum, dctx.keyNum);
             } else {
-                PrintAndLogEx(INFO, "Found key for: %s key num: %d (0x%02x)", DesfireWayIDStr(selectway, id), dctx.keyNum, dctx.keyNum);
+                PrintAndLogEx(INFO, "Found key for: %s key num: %d ( 0x%02x )", DesfireWayIDStr(selectway, id), dctx.keyNum, dctx.keyNum);
             }
 
             PrintAndLogEx(INFO, "Channel " _GREEN_("%s") " key " _GREEN_("%s") " [%d]: " _GREEN_("%s"),
@@ -2661,7 +2731,7 @@ static int CmdHF14aDesDetect(const char *Cmd) {
             }
 
         } else if (verbose && nocard == false) {
-            PrintAndLogEx(INFO, "Key num: %d (0x%02x) " _RED_("not found"), keyno, keyno);
+            PrintAndLogEx(INFO, "Key num: %d ( 0x%02x ) " _RED_("not found"), keyno, keyno);
         }
     }
 
@@ -2704,9 +2774,9 @@ static int CmdHF14aDesDetect(const char *Cmd) {
 static int CmdHF14aDesMAD(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes mad",
-                  "Reads and prints MIFARE Application directory (MAD).",
-                  "MAD consists of one file with issuer info (AID ffffff) and several files with AID in the special format `faaaav` (a - MAD ID, v - multiple AID over one MAD ID)\n"
-                  "The MIFARE DESFire Card Master Key settings have to allow the MIFARE DESFire command GetApplicationIDs without authentication (from datasheet)\n"
+                  "Reads and prints MIFARE Application directory ( MAD ).",
+                  "MAD consists of one file with issuer info ( AID ffffff ) and several files with AID in the special format `faaaav` ( a - MAD ID, v - multiple AID over one MAD ID )\n"
+                  "The MIFARE DESFire Card Master Key settings have to allow the MIFARE DESFire command GetApplicationIDs without authentication ( from datasheet )\n"
                   "\n"
                   "hf mfdes mad      -> shows MAD data\n"
                   "hf mfdes mad -v   -> shows MAD parsed and raw data\n"
@@ -2718,14 +2788,14 @@ static int CmdHF14aDesMAD(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>", "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>", "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID of issuer info file, (3 hex bytes, big endian),  (non-standard feature!)"),
-        arg_lit0(NULL, "auth",    "Authenticate to get info from GetApplicationIDs command (non-standard feature!)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID of issuer info file, ( 3 hex bytes, big endian ),  ( non-standard feature! )"),
+        arg_lit0(NULL, "auth",    "Authenticate to get info from GetApplicationIDs command ( non-standard feature! )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -2758,16 +2828,31 @@ static int CmdHF14aDesMAD(const char *Cmd) {
     AppListS AppList = {{0}};
     DesfireFillAppList(&dctx, &PICCInfo, AppList, false, false, false); // no deep scan, no scan files
 
-    PrintAndLogEx(SUCCESS, "# Applications.... " _GREEN_("%zu"), PICCInfo.appCount);
+    if (PICCInfo.appListRead) {
+        PrintAndLogEx(SUCCESS, "# Applications.... " _GREEN_("%zu"), PICCInfo.appCount);
+    } else {
+        PrintAndLogEx(SUCCESS, "# Applications.... " _YELLOW_("n/a"));
+    }
+
     if (PICCInfo.freemem == 0xffffffff) {
         PrintAndLogEx(SUCCESS, "Free memory...... " _YELLOW_("n/a"));
     } else {
         PrintAndLogEx(SUCCESS, "Free memory...... " _GREEN_("%d") " bytes", PICCInfo.freemem);
     }
 
-    if ((PICCInfo.keySettings & (1 << 1)) == 0) {
+    bool need_cmk = (PICCInfo.keySettingsRead && (PICCInfo.keySettings & (1 << 1)) == 0);
+    if (need_cmk) {
         PrintAndLogEx(WARNING, "Directory list access with CMK... ( " _RED_("Enabled") " )");
-        PrintAndLogEx(HINT, "Hint: Try to read MAD with Card Master Key (CMK)");
+    }
+
+    if (need_cmk || PICCInfo.appListStatus == MFDES_E_AUTHENTICATION_ERROR) {
+        PrintAndLogEx(HINT, "Hint: Try to read MAD with Card Master Key ( CMK )");
+    }
+
+    if (PICCInfo.appListRead == false) {
+        PrintAndLogEx(WARNING, "Can't get list of applications on tag, MAD not read");
+        DropField();
+        return PM3_ESOFT;
     }
 
     PrintAndLogEx(SUCCESS, "----------------------------------------- " _CYAN_("MAD") " ------------------------------------------");
@@ -2828,7 +2913,7 @@ static int CmdHF14aDesMAD(const char *Cmd) {
                 }
             }
         } else {
-            PrintAndLogEx(WARNING,  _RED_("Can't select") " issuer information app (0xffffff).");
+            PrintAndLogEx(WARNING,  _RED_("Can't select") " issuer information app ( 0xffffff ).");
         }
     } else {
         PrintAndLogEx(WARNING, "Issuer information " _RED_("not found") " on the card.");
@@ -2880,7 +2965,7 @@ static int CmdHF14ADesSelectApp(const char *Cmd) {
     CLIParserInit(&ctx, "hf mfdes selectapp",
                   "Select application on the card. It selects app if it is a valid one or returns an error.",
                   "hf mfdes selectapp --aid 123456       -> select application 123456\n"
-                  "hf mfdes selectapp --mf               -> select master file (PICC level)\n"
+                  "hf mfdes selectapp --mf               -> select master file ( PICC level )\n"
                   "hf mfdes selectapp --dfname aid123456 -> select application aid123456 by DF name\n"
                   "hf mfdes selectapp --isoid 1111       -> select application 1111 by ISO ID\n"
                   "hf mfdes selectapp --isoid 1111 --fileisoid 2222   -> select application 1111 file 2222 by ISO ID\n"
@@ -2892,17 +2977,17 @@ static int CmdHF14ADesSelectApp(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID of application for some parameters (3 hex bytes, big endian)"),
-        arg_str0(NULL, "dfname",  "<str>", "Application DF Name (string, max 16 chars). Selects application via ISO SELECT command"),
-        arg_lit0(NULL, "mf",      "Select MF (master file) via ISO channel"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "fileisoid", "<hex>", "Select file inside application by ISO ID (ISO DF ID) (2 hex bytes, big endian)."),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID of application for some parameters ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "dfname",  "<str>", "Application DF Name ( string, max 16 chars ). Selects application via ISO SELECT command"),
+        arg_lit0(NULL, "mf",      "Select MF ( master file ) via ISO channel"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "fileisoid", "<hex>", "Select file inside application by ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )."),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -3036,9 +3121,9 @@ static int CmdHF14ADesSelectISOFID(const char *Cmd) {
         arg_param_begin,
         arg_lit0("a",  "apdu",    "Show APDU requests and responses"),
         arg_lit0("v",  "verbose", "Verbose output"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (1-16 hex bytes, big endian)"),
-        arg_str0(NULL, "isofid",  "<hex>", "File ISO ID (ISO EF ID) (2 hex bytes, big endian)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 1-16 hex bytes, big endian )"),
+        arg_str0(NULL, "isofid",  "<hex>", "File ISO ID ( ISO EF ID ) ( 2 hex bytes, big endian )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -3270,7 +3355,7 @@ static int mfdesBruteAIDGeneratorDictionaryInit(mfdes_bruteaid_generator_diction
     }
 
     if (json_is_array(root) == false) {
-        PrintAndLogEx(ERR, "Invalid aid_desfire dictionary format (root must be array)");
+        PrintAndLogEx(ERR, "Invalid aid_desfire dictionary format ( root must be array )");
         json_decref(root);
         return PM3_ESOFT;
     }
@@ -3508,18 +3593,18 @@ static int CmdHF14ADesBruteApps(const char *Cmd) {
                   "Recover AIDs by bruteforce.\n"
                   "WARNING: This command takes a loooong time",
                   "hf mfdes bruteaid                    -> Search all apps\n"
-                  "hf mfdes bruteaid --preset mad            -> Search MAD range preset (default start F0000F, step 16; can override start)\n"
+                  "hf mfdes bruteaid --preset mad            -> Search MAD range preset ( default start F0000F, step 16; can override start )\n"
                   "hf mfdes bruteaid --preset ascii          -> Search with ASCII printable + whitespace bytes only\n"
-                  "hf mfdes bruteaid --preset numbers        -> Search with numeric bytes ('0'..'9') only\n"
-                  "hf mfdes bruteaid --preset letters        -> Search with letter bytes ('A'..'Z','a'..'z') only\n"
-                  "hf mfdes bruteaid --preset dictionary     -> Search AIDs from `aid_desfire` dictionary (direct + inverted byte order)");
+                  "hf mfdes bruteaid --preset numbers        -> Search with numeric bytes ( '0'..'9' ) only\n"
+                  "hf mfdes bruteaid --preset letters        -> Search with letter bytes ( 'A'..'Z','a'..'z' ) only\n"
+                  "hf mfdes bruteaid --preset dictionary     -> Search AIDs from `aid_desfire` dictionary ( direct + inverted byte order )");
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0(NULL, "start", "<hex>", "Starting App ID as hex bytes (3 bytes, big endian)"),
-        arg_str0(NULL, "end",   "<hex>", "Last App ID as hex bytes (3 bytes, big endian)"),
+        arg_str0(NULL, "start", "<hex>", "Starting App ID as hex bytes ( 3 bytes, big endian )"),
+        arg_str0(NULL, "end",   "<hex>", "Last App ID as hex bytes ( 3 bytes, big endian )"),
         arg_int0("i",  "step",  "<dec>", "Increment step when bruteforcing"),
-        arg_str0(NULL, "preset", "<full|ascii|numbers|letters|dictionary|mad>", "Bruteforce candidate preset (`full` default, `ascii` printable + whitespace, `numbers` = '0'..'9', `letters` = 'A'..'Z'+'a'..'z', `dictionary` = aid_desfire list with direct + inverted byte order, `mad` = step 16 with default start F0000F unless --start is provided)"),
+        arg_str0(NULL, "preset", "<full|ascii|numbers|letters|dictionary|mad>", "Bruteforce candidate preset ( `full` default, `ascii` printable + whitespace, `numbers` = '0'..'9', `letters` = 'A'..'Z'+'a'..'z', `dictionary` = aid_desfire list with direct + inverted byte order, `mad` = step 16 with default start F0000F unless --start is provided )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -3614,7 +3699,7 @@ static int CmdHF14ADesBruteApps(const char *Cmd) {
         PrintAndLogEx(INFO, "Enumerating through all AIDs manually, this will take a while!");
     }
     if (preset == MFDES_BRUTEAID_PRESET_DICTIONARY) {
-        PrintAndLogEx(INFO, "Dictionary source: `aid_desfire` (direct + inverted byte order)");
+        PrintAndLogEx(INFO, "Dictionary source: `aid_desfire` ( direct + inverted byte order )");
     }
 
     uint32_t id = 0;
@@ -3624,13 +3709,13 @@ static int CmdHF14ADesBruteApps(const char *Cmd) {
             break;
         }
 
-        PrintAndLogEx(INPLACE, "Brute DESFire AID Progress " _YELLOW_("%0.1f") " %%   current AID: %06X", progress, id);
+        PrintAndLogEx(INPLACE, "Brute DESFire AID Progress " _YELLOW_("%0.1f") "%%   current AID: %06X", progress, id);
 
         res = DesfireSelectAIDHexNoFieldOn(&dctx, id);
         if (res == PM3_ECARDEXCHANGE || res == PM3_ETIMEOUT || res == PM3_ERFTRANS) {
             for (int attempt = 1; attempt <= MFDES_BRUTEAID_RESELECT_ATTEMPTS; attempt++) {
                 PROMPT_CLEARLINE;
-                PrintAndLogEx(WARNING, "No card response while checking AID " _YELLOW_("%06X") ". Reselecting card (%d/%d)...",
+                PrintAndLogEx(WARNING, "No card response while checking AID " _YELLOW_("%06X") ". Reselecting card ( %d/%d )...",
                               id, attempt, MFDES_BRUTEAID_RESELECT_ATTEMPTS);
 
                 msleep(MFDES_BRUTEAID_RESELECT_WAIT_MS);
@@ -3684,11 +3769,11 @@ static int CmdHF14ADesBruteISOFIDs(const char *Cmd) {
         arg_param_begin,
         arg_lit0("a",  "apdu",    "Show APDU requests and responses"),
         arg_lit0("v",  "verbose", "Verbose output"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
-        arg_str0(NULL, "start",   "<hex>", "Starting File ISO ID (2 hex bytes, big endian)"),
-        arg_str0(NULL, "end",     "<hex>", "Last File ISO ID (2 hex bytes, big endian)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
+        arg_str0(NULL, "start",   "<hex>", "Starting File ISO ID ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "end",     "<hex>", "Last File ISO ID ( 2 hex bytes, big endian )"),
         arg_int0(NULL, "step",    "<dec>", "Increment step when bruteforcing"),
         arg_param_end
     };
@@ -3760,7 +3845,7 @@ static int CmdHF14ADesBruteISOFIDs(const char *Cmd) {
 
         tested++;
         float progress = (totalCount > 0) ? ((float)tested / (float)totalCount) * 100.0f : 100.0f;
-        PrintAndLogEx(INPLACE, "Brute DESFire ISO File ID Progress " _YELLOW_("%0.1f") " %%   current ID: %04X", progress, isofid);
+        PrintAndLogEx(INPLACE, "Brute DESFire ISO File ID Progress " _YELLOW_("%0.1f") "%%   current ID: %04X", progress, isofid);
 
         uint8_t resp[250] = {0};
         size_t resplen = 0;
@@ -3771,7 +3856,7 @@ static int CmdHF14ADesBruteISOFIDs(const char *Cmd) {
         if (res == PM3_ECARDEXCHANGE || res == PM3_ETIMEOUT || res == PM3_ERFTRANS) {
             for (int attempt = 1; attempt <= MFDES_BRUTEFID_RESELECT_ATTEMPTS; attempt++) {
                 PROMPT_CLEARLINE;
-                PrintAndLogEx(WARNING, "No card response while checking ISO ID " _YELLOW_("%04X") ". Reselecting card (%d/%d)...",
+                PrintAndLogEx(WARNING, "No card response while checking ISO ID " _YELLOW_("%04X") ". Reselecting card ( %d/%d )...",
                               isofid, attempt, MFDES_BRUTEFID_RESELECT_ATTEMPTS);
 
                 msleep(MFDES_BRUTEFID_RESELECT_WAIT_MS);
@@ -3833,16 +3918,16 @@ static int CmdHF14ADesBruteDAMSlots(const char *Cmd) {
         arg_param_begin,
         arg_lit0("a",  "apdu",    "Show APDU requests and responses"),
         arg_lit0("v",  "verbose", "Verbose output"),
-        arg_int0("n",  "keyno",   "<dec>", "Key number (default: 0 / PICC key)"),
+        arg_int0("n",  "keyno",   "<dec>", "Key number ( default: 0 / PICC key )"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "start",   "<hex>", "Starting DAM slot (2 hex bytes, little endian on card)"),
-        arg_str0(NULL, "end",     "<hex>", "Last DAM slot (2 hex bytes, little endian on card)"),
+        arg_str0(NULL, "start",   "<hex>", "Starting DAM slot ( 2 hex bytes, little endian on card )"),
+        arg_str0(NULL, "end",     "<hex>", "Last DAM slot ( 2 hex bytes, little endian on card )"),
         arg_int0(NULL, "step",    "<dec>", "Increment step when bruteforcing DAM slots"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_param_end
@@ -3919,7 +4004,7 @@ static int CmdHF14ADesBruteDAMSlots(const char *Cmd) {
 
         tested++;
         float progress = (totalCount > 0) ? ((float)tested / (float)totalCount) * 100.0f : 100.0f;
-        PrintAndLogEx(INPLACE, "Brute DESFire DAM slot Progress " _YELLOW_("%0.1f") " %%   current slot: %04X", progress, damslot);
+        PrintAndLogEx(INPLACE, "Brute DESFire DAM slot Progress " _YELLOW_("%0.1f") "%%   current slot: %04X", progress, damslot);
 
         uint8_t resp[16] = {0};
         size_t resplen = 0;
@@ -3928,7 +4013,7 @@ static int CmdHF14ADesBruteDAMSlots(const char *Cmd) {
         if (res == PM3_ECARDEXCHANGE || res == PM3_ETIMEOUT || res == PM3_ERFTRANS) {
             for (int attempt = 1; attempt <= MFDES_BRUTEDAMSLOT_RESELECT_ATTEMPTS; attempt++) {
                 PROMPT_CLEARLINE;
-                PrintAndLogEx(WARNING, "No card response while checking DAM slot " _YELLOW_("%04X") ". Reselecting card (%d/%d)...",
+                PrintAndLogEx(WARNING, "No card response while checking DAM slot " _YELLOW_("%04X") ". Reselecting card ( %d/%d )...",
                               damslot, attempt, MFDES_BRUTEDAMSLOT_RESELECT_ATTEMPTS);
 
                 msleep(MFDES_BRUTEDAMSLOT_RESELECT_WAIT_MS);
@@ -3968,7 +4053,7 @@ static int CmdHF14ADesBruteDAMSlots(const char *Cmd) {
 
             for (int attempt = 1; attempt <= MFDES_BRUTEDAMSLOT_RESELECT_ATTEMPTS && restored == false; attempt++) {
                 PROMPT_CLEARLINE;
-                PrintAndLogEx(WARNING, "Lost authentication after DAM slot " _YELLOW_("%04X") ". Reselecting card (%d/%d)...",
+                PrintAndLogEx(WARNING, "Lost authentication after DAM slot " _YELLOW_("%04X") ". Reselecting card ( %d/%d )...",
                               damslot, attempt, MFDES_BRUTEDAMSLOT_RESELECT_ATTEMPTS);
 
                 msleep(MFDES_BRUTEDAMSLOT_RESELECT_WAIT_MS);
@@ -3993,7 +4078,7 @@ static int CmdHF14ADesBruteDAMSlots(const char *Cmd) {
             uint32_t delegatedaid = MemLeToUint3byte(&resp[5]);
             PROMPT_CLEARLINE;
             if (delegatedaid == 0x000000) {
-                PrintAndLogEx(SUCCESS, "DAM slot 0x%04X ver 0x%02X AID " _YELLOW_("0x%06X (empty)"),
+                PrintAndLogEx(SUCCESS, "DAM slot 0x%04X ver 0x%02X AID " _YELLOW_("0x%06X") " ( " _YELLOW_("empty") " )",
                               damslot, resp[0], delegatedaid);
             } else {
                 PrintAndLogEx(SUCCESS, "DAM slot 0x%04X ver 0x%02X AID " _GREEN_("0x%06X"),
@@ -4041,15 +4126,15 @@ static int CmdHF14ADesAuth(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>", "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>", "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>", "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID of application for some parameters (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID of application for some parameters ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
         arg_lit0(NULL, "save",    "saves channels parameters to defaults if authentication succeeds"),
         arg_param_end
     };
@@ -4120,15 +4205,15 @@ static int CmdHF14ADesSetConfiguration(const char *Cmd) {
                   "  02h ATS update.\n"
                   "  03h SAK update\n"
                   "  04h Secure Messaging Configuration.\n"
-                  "  05h Capability data. (here change for LRP in the Desfire Light [enable 00000000010000000000])\n"
-                  "  06h DF Name renaming (one-time)\n"
-                  "  08h File renaming (one-time)\n"
-                  "  09h Value file configuration (one-time)\n"
+                  "  05h Capability data. ( here change for LRP in the Desfire Light [enable 00000000010000000000] )\n"
+                  "  06h DF Name renaming ( one-time )\n"
+                  "  08h File renaming ( one-time )\n"
+                  "  09h Value file configuration ( one-time )\n"
                   "  0Ah Failed authentication counter setting [disable 00ffffffff]\n"
                   "  0Bh HW configuration\n"
                   "\n"
                   "hf mfdes setconfig --param 03 --data 0428               -> set SAK\n"
-                  "hf mfdes setconfig --param 02 --data 0875778102637264   -> set ATS (first byte - length)\n"
+                  "hf mfdes setconfig --param 02 --data 0875778102637264   -> set ATS ( first byte - length )\n"
                   "hf mfdes setconfig --isoid df01 -t aes --schann ev2 --param 05 --data 00000000020000000000 -> set LRP mode enable for Desfire Light\n"
                   "hf mfdes setconfig --isoid df01 -t aes --schann ev2 --param 0a --data 00ffffffff           -> Disable failed auth counters for Desfire Light\n"
                   "hf mfdes setconfig --isoid df01 -t aes --schann lrp --param 0a --data 00ffffffff           -> Disable failed auth counters for Desfire Light via lrp");
@@ -4139,16 +4224,16 @@ static int CmdHF14ADesSetConfiguration(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>", "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>", "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>", "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID of application for some parameters (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)."),
-        arg_str0("p",  "param",   "<hex>", "Parameter id (1 hex byte)"),
-        arg_str0("d",  "data",    "<hex>", "Data for parameter (1..30 hex bytes)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID of application for some parameters ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )."),
+        arg_str0("p",  "param",   "<hex>", "Parameter id ( 1 hex byte )"),
+        arg_str0("d",  "data",    "<hex>", "Data for parameter ( 1..30 hex bytes )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -4227,7 +4312,7 @@ static int CmdHF14ADesSetConfiguration(const char *Cmd) {
 static int CmdHF14ADesChangeKey(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes changekey",
-                  "Change PICC/Application key. Needs to provide keynum/key for a valid authentication (may get from default parameters).",
+                  "Change PICC/Application key. Needs to provide keynum/key for a valid authentication ( may get from default parameters ).",
                   "Change crypto algorithm for PICC key is possible, \n"
                   "but for APP keys crypto algorithm is set by createapp command and can't be changed wo application delete\n"
                   "\n"
@@ -4244,20 +4329,20 @@ static int CmdHF14ADesChangeKey(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>", "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>", "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>", "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID of application (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)."),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID of application ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )."),
         arg_str0(NULL, "oldalgo", "<DES|2TDEA|3TDEA|AES>", "Old key crypto algorithm"),
-        arg_str0(NULL, "oldkey",  "<old key>", "Old key (HEX 8(DES), 16(2TDEA or AES) or 24(3TDEA) bytes)"),
+        arg_str0(NULL, "oldkey",  "<old key>", "Old key ( HEX 8(DES), 16(2TDEA or AES) or 24(3TDEA) bytes )"),
         arg_int0(NULL, "newkeyno", "<dec>", "Key number for change"),
         arg_str0(NULL, "newalgo", "<DES|2TDEA|3TDEA|AES>", "New key crypto algorithm"),
-        arg_str0(NULL, "newkey",  "<hex>", "New key (HEX 8(DES), 16(2TDEA or AES) or 24(3TDEA) bytes)"),
-        arg_str0(NULL, "newver",  "<hex>", "Version of new key (1 hex byte)"),
+        arg_str0(NULL, "newkey",  "<hex>", "New key ( HEX 8(DES), 16(2TDEA or AES) or 24(3TDEA) bytes )"),
+        arg_str0(NULL, "newver",  "<hex>", "Version of new key ( 1 hex byte )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -4337,7 +4422,7 @@ static int CmdHF14ADesChangeKey(const char *Cmd) {
     }
 
     PrintAndLogEx(INFO, "auth key %d: %s [%d] %s", dctx.keyNum, CLIGetOptionListStr(DesfireAlgoOpts, dctx.keyType), desfire_get_key_length(dctx.keyType), sprint_hex(dctx.key, desfire_get_key_length(dctx.keyType)));
-    PrintAndLogEx(INFO, "changing key number  " _YELLOW_("0x%02x") " (%d)", newkeynum, newkeynum);
+    PrintAndLogEx(INFO, "changing key number  " _YELLOW_("0x%02x") " ( %d )", newkeynum, newkeynum);
     PrintAndLogEx(INFO, "old key: %s [%d] %s", CLIGetOptionListStr(DesfireAlgoOpts, oldkeytype), desfire_get_key_length(oldkeytype), sprint_hex(oldkey, desfire_get_key_length(oldkeytype)));
     PrintAndLogEx(INFO, "new key: %s [%d] %s", CLIGetOptionListStr(DesfireAlgoOpts, newkeytype), desfire_get_key_length(newkeytype), sprint_hex(newkey, desfire_get_key_length(newkeytype)));
     if (newkeyver < 0x100 || newkeytype == T_AES)
@@ -4368,7 +4453,7 @@ static int CmdHF14ADesCreateApp(const char *Cmd) {
                   "Create application. Master key needs to be provided.",
                   "option rawdata have priority over the rest settings, and options ks1 and ks2 have priority over corresponded key settings\n"
                   "\n"\
-                  "KeySetting 1 (AMK Setting, ks1):\n"\
+                  "KeySetting 1 ( AMK Setting, ks1 ):\n"\
                   "  0:   Allow change master key. 1 - allow, 0 - frozen\n"\
                   "  1:   Free Directory list access without master key\n"\
                   "       0: AMK auth needed for GetFileSettings and GetKeySettings\n"\
@@ -4378,15 +4463,15 @@ static int CmdHF14ADesCreateApp(const char *Cmd) {
                   "       1:  CreateFile/DeleteFile always\n"\
                   "  3:   Configuration changeable\n"\
                   "       0: Configuration frozen\n"\
-                  "       1: Configuration changeable if authenticated with AMK (default)\n"\
+                  "       1: Configuration changeable if authenticated with AMK ( default )\n"\
                   "  4-7: ChangeKey Access Rights\n"\
-                  "       0: Application master key needed (default)\n"\
+                  "       0: Application master key needed ( default )\n"\
                   "       0x1..0xD: Auth with specific key needed to change any key\n"\
-                  "       0xE: Auth with the key to be changed (same KeyNo) is necessary to change a key\n"\
+                  "       0xE: Auth with the key to be changed ( same KeyNo ) is necessary to change a key\n"\
                   "       0xF: All Keys within this application are frozen\n"\
                   "\n"\
-                  "KeySetting 2 (ks2):\n"\
-                  "  0..3: Number of keys stored within the application (max. 14 keys)\n"\
+                  "KeySetting 2 ( ks2 ):\n"\
+                  "  0..3: Number of keys stored within the application ( max. 14 keys )\n"\
                   "  4:    ks3 is present\n"\
                   "  5:    Use of 2 byte ISO FID, 0: No, 1: Yes\n"\
                   "  6..7: Crypto Method 00: DES|2TDEA, 01: 3TDEA, 10: AES, 11: RFU\n"\
@@ -4405,21 +4490,21 @@ static int CmdHF14ADesCreateApp(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
         arg_str0(NULL, "rawdata", "<hex>", "Raw data that sends to command"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID for create. Mandatory. (3 hex bytes, big endian)"),
-        arg_str0(NULL, "fid",     "<hex>", "ISO file ID. Forbidden values: 0000 3F00, 3FFF, FFFF. (2 hex bytes, big endian)"),
-        arg_str0(NULL, "dfname",  "<str>", "ISO DF Name (1..16 chars)"),
-        arg_str0(NULL, "dfhex",   "<hex>", "ISO DF Name as hex (1..16 bytes)"),
-        arg_str0(NULL, "ks1",     "<hex>", "Key settings 1 (1 hex byte). Application Master Key Settings (def: 0x0F)"),
-        arg_str0(NULL, "ks2",     "<hex>", "Key settings 2 (1 hex byte). (def: 0x0E)"),
-        arg_str0(NULL, "dstalgo", "<DES|2TDEA|3TDEA|AES>",  "Application key crypt algo (def: DES)"),
-        arg_int0(NULL, "numkeys", "<dec>",  "Number of keys 0x00..0x0e (def: 0x0E)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID for create. Mandatory. ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "fid",     "<hex>", "ISO file ID. Forbidden values: 0000 3F00, 3FFF, FFFF. ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "dfname",  "<str>", "ISO DF Name ( 1..16 chars )"),
+        arg_str0(NULL, "dfhex",   "<hex>", "ISO DF Name as hex ( 1..16 bytes )"),
+        arg_str0(NULL, "ks1",     "<hex>", "Key settings 1 ( 1 hex byte ). Application Master Key Settings ( def: 0x0F )"),
+        arg_str0(NULL, "ks2",     "<hex>", "Key settings 2 ( 1 hex byte ). ( def: 0x0E )"),
+        arg_str0(NULL, "dstalgo", "<DES|2TDEA|3TDEA|AES>",  "Application key crypt algo ( def: DES )"),
+        arg_int0(NULL, "numkeys", "<dec>",  "Number of keys 0x00..0x0e ( def: 0x0E )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_param_end
     };
@@ -4483,7 +4568,7 @@ static int CmdHF14ADesCreateApp(const char *Cmd) {
     CLIParserFree(ctx);
 
     if (rawdatalen == 0 && appid == 0x000000) {
-        PrintAndLogEx(ERR, "Creating the root aid (0x000000) is " _RED_("forbidden"));
+        PrintAndLogEx(ERR, "Creating the root aid ( 0x000000 ) is " _RED_("forbidden"));
         return PM3_ESOFT;
     }
 
@@ -4568,7 +4653,7 @@ static int CmdHF14ADesCreateApp(const char *Cmd) {
 static int CmdHF14ADesCreateDelegateApp(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes createdelegateapp",
-                  "Create delegated application (CreateDelegatedApplication / 0xC9). Master key needs to be provided.",
+                  "Create delegated application ( CreateDelegatedApplication / 0xC9 ). Master key needs to be provided.",
                   "Command is built from fields and sends two frames: C9 + AF continuation.\n"
                   "Authentication is always performed with DAM key number 0x10.\n"
                   "EncK and DAMMAC are calculated from supplied key material.\n"
@@ -4582,29 +4667,29 @@ static int CmdHF14ADesCreateDelegateApp(const char *Cmd) {
         arg_lit0("a",  "apdu",    "Show APDU requests and responses"),
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID for create. Mandatory in structured mode. (3 hex bytes, big endian)"),
-        arg_str0(NULL, "damslot", "<hex>", "DAM slot number (2 hex bytes, little endian on card)"),
-        arg_str0(NULL, "damslotver", "<hex>", "DAM slot version (1 hex byte, def: 00)"),
-        arg_str0(NULL, "quota",   "<hex>", "Quota in blocks (2 hex bytes, little endian on card, def: 0000)"),
-        arg_str0(NULL, "ks1",     "<hex>", "Key settings 1 (1 hex byte, def: 0x0F)"),
-        arg_str0(NULL, "ks2",     "<hex>", "Key settings 2 (1 hex byte, def: 0x0E)"),
-        arg_str0(NULL, "ks3",     "<hex>", "Key settings 3 (1 hex byte, optional)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID for create. Mandatory in structured mode. ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "damslot", "<hex>", "DAM slot number ( 2 hex bytes, little endian on card )"),
+        arg_str0(NULL, "damslotver", "<hex>", "DAM slot version ( 1 hex byte, def: 00 )"),
+        arg_str0(NULL, "quota",   "<hex>", "Quota in blocks ( 2 hex bytes, little endian on card, def: 0000 )"),
+        arg_str0(NULL, "ks1",     "<hex>", "Key settings 1 ( 1 hex byte, def: 0x0F )"),
+        arg_str0(NULL, "ks2",     "<hex>", "Key settings 2 ( 1 hex byte, def: 0x0E )"),
+        arg_str0(NULL, "ks3",     "<hex>", "Key settings 3 ( 1 hex byte, optional )"),
 
-        arg_str0(NULL, "fid",     "<hex>", "ISO file ID (2 hex bytes, big endian), optional"),
-        arg_str0(NULL, "dfname",  "<hex>", "ISO DF Name (1..16 bytes, hex), optional"),
+        arg_str0(NULL, "fid",     "<hex>", "ISO file ID ( 2 hex bytes, big endian ), optional"),
+        arg_str0(NULL, "dfname",  "<hex>", "ISO DF Name ( 1..16 bytes, hex ), optional"),
 
-        arg_str0(NULL, "dstalgo", "<DES|2TDEA|3TDEA|AES>",  "Application key crypt algo (used when ks2 omitted, def: DES)"),
-        arg_int0(NULL, "numkeys", "<dec>",  "Number of keys 0x01..0x0e (used when ks2 omitted, def: 0x01)"),
-        arg_str0(NULL, "damenckey", "<hex>", "DAM ENC key (16 bytes for AES/2TDEA, 24 bytes for 3TDEA)"),
-        arg_str0(NULL, "dammackey", "<hex>", "DAM MAC key (16 bytes for AES/2TDEA, 24 bytes for 3TDEA)"),
-        arg_str0(NULL, "dstkey", "<hex>", "Initial delegated-app key (16 bytes for 2TDEA/AES, 24 bytes for 3TDEA)"),
-        arg_str0(NULL, "dstkeyver", "<hex>", "Initial delegated-app key version (1 hex byte, def: 00)"),
+        arg_str0(NULL, "dstalgo", "<DES|2TDEA|3TDEA|AES>",  "Application key crypt algo ( used when ks2 omitted, def: DES )"),
+        arg_int0(NULL, "numkeys", "<dec>",  "Number of keys 0x01..0x0e ( used when ks2 omitted, def: 0x01 )"),
+        arg_str0(NULL, "damenckey", "<hex>", "DAM ENC key ( 16 bytes for AES/2TDEA, 24 bytes for 3TDEA )"),
+        arg_str0(NULL, "dammackey", "<hex>", "DAM MAC key ( 16 bytes for AES/2TDEA, 24 bytes for 3TDEA )"),
+        arg_str0(NULL, "dstkey", "<hex>", "Initial delegated-app key ( 16 bytes for 2TDEA/AES, 24 bytes for 3TDEA )"),
+        arg_str0(NULL, "dstkeyver", "<hex>", "Initial delegated-app key version ( 1 hex byte, def: 00 )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_param_end
     };
@@ -4716,7 +4801,7 @@ static int CmdHF14ADesCreateDelegateApp(const char *Cmd) {
     size_t contdatalen = 0;
 
     if (appid == 0x000000) {
-        PrintAndLogEx(ERR, "Creating the root aid (0x000000) is " _RED_("forbidden"));
+        PrintAndLogEx(ERR, "Creating the root aid ( 0x000000 ) is " _RED_("forbidden"));
         return PM3_ESOFT;
     }
 
@@ -4790,7 +4875,7 @@ static int CmdHF14ADesCreateDelegateApp(const char *Cmd) {
     }
 
     if (datalen > DESFIRE_TX_FRAME_MAX_LEN) {
-        PrintAndLogEx(ERR, "First frame is too long (%zu > %d)", datalen, DESFIRE_TX_FRAME_MAX_LEN);
+        PrintAndLogEx(ERR, "First frame is too long ( %zu > %d )", datalen, DESFIRE_TX_FRAME_MAX_LEN);
         return PM3_EINVARG;
     }
 
@@ -4798,7 +4883,7 @@ static int CmdHF14ADesCreateDelegateApp(const char *Cmd) {
     int expecteddstkeylen = desfire_get_key_length(DesfireKeyTypeToAlgo(keytype));
 
     if (dstkeylen != expecteddstkeylen) {
-        PrintAndLogEx(ERR, "Initial delegated-app key length must be %d bytes for key type 0x%02x (got %d)", expecteddstkeylen, keytype, dstkeylen);
+        PrintAndLogEx(ERR, "Initial delegated-app key length must be %d bytes for key type 0x%02x ( got %d )", expecteddstkeylen, keytype, dstkeylen);
         return PM3_EINVARG;
     }
 
@@ -4841,7 +4926,7 @@ static int CmdHF14ADesCreateDelegateApp(const char *Cmd) {
     contdatalen = sizeof(cryptogram) + sizeof(mac);
 
     if (contdatalen > DESFIRE_TX_FRAME_MAX_LEN) {
-        PrintAndLogEx(ERR, "Continuation frame is too long (%zu > %d)", contdatalen, DESFIRE_TX_FRAME_MAX_LEN);
+        PrintAndLogEx(ERR, "Continuation frame is too long ( %zu > %d )", contdatalen, DESFIRE_TX_FRAME_MAX_LEN);
         return PM3_EINVARG;
     }
 
@@ -4853,7 +4938,7 @@ static int CmdHF14ADesCreateDelegateApp(const char *Cmd) {
         if (datalen >= 10) {
             PrintAndLogEx(INFO, "DAM slot        0x%04x", MemLeToUint2byte(&data[3]));
             PrintAndLogEx(INFO, "DAM slot ver    0x%02x", data[5]);
-            PrintAndLogEx(INFO, "Quota           0x%04x (%d units)", MemLeToUint2byte(&data[6]), MemLeToUint2byte(&data[6]));
+            PrintAndLogEx(INFO, "Quota           0x%04x ( %d units )", MemLeToUint2byte(&data[6]), MemLeToUint2byte(&data[6]));
             PrintAndLogEx(INFO, "Key Set 1       0x%02X", data[8]);
             PrintAndLogEx(INFO, "Key Set 2       0x%02X", data[9]);
             PrintKeySettings(data[8], data[9], true, true);
@@ -4887,7 +4972,7 @@ static int CmdHF14ADesCreateDelegateApp(const char *Cmd) {
 static int CmdHF14ADesGetDelegateAppInfo(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes getdelegateappinfo",
-                  "Get delegated application information for DAM slot (GetDelegatedInfo / 0x69).",
+                  "Get delegated application information for DAM slot ( GetDelegatedInfo / 0x69 ).",
                   "By default authentication is performed with PICC key number 0x00.\n"
                   "Use --keyno to pick another key number, or --no-auth to skip authentication.\n"
                   "hf mfdes getdelegateappinfo --damslot 0001 --algo 2TDEA --key 00000000000000000000000000000000\n"
@@ -4897,15 +4982,15 @@ static int CmdHF14ADesGetDelegateAppInfo(const char *Cmd) {
         arg_param_begin,
         arg_lit0("a",  "apdu",    "Show APDU requests and responses"),
         arg_lit0("v",  "verbose", "Verbose output"),
-        arg_int0("n",  "keyno",   "<dec>", "Key number (default: 0 / PICC key)"),
+        arg_int0("n",  "keyno",   "<dec>", "Key number ( default: 0 / PICC key )"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "damslot", "<hex>", "DAM slot number (2 hex bytes, little endian on card)"),
+        arg_str0(NULL, "damslot", "<hex>", "DAM slot number ( 2 hex bytes, little endian on card )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_param_end
     };
@@ -4971,8 +5056,8 @@ static int CmdHF14ADesGetDelegateAppInfo(const char *Cmd) {
 
     PrintAndLogEx(SUCCESS, "DAM slot....... 0x%04x", damslot & 0xffff);
     PrintAndLogEx(SUCCESS, "DAM slot ver... 0x%02x", resp[0]);
-    PrintAndLogEx(SUCCESS, "Quota limit.... 0x%04x (%u blocks)", quota, (unsigned int)quota);
-    PrintAndLogEx(SUCCESS, "Free blocks.... 0x%04x (%u blocks)", freeblocks, (unsigned int)freeblocks);
+    PrintAndLogEx(SUCCESS, "Quota limit.... 0x%04x ( %u blocks )", quota, (unsigned int)quota);
+    PrintAndLogEx(SUCCESS, "Free blocks.... 0x%04x ( %u blocks )", freeblocks, (unsigned int)freeblocks);
     PrintAndLogEx(SUCCESS, "Delegated AID.. 0x%06x", delegatedaid);
 
     DropField();
@@ -4991,13 +5076,13 @@ static int CmdHF14ADesDeleteApp(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID to delete (3 hex bytes, big endian)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID to delete ( 3 hex bytes, big endian )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -5018,7 +5103,7 @@ static int CmdHF14ADesDeleteApp(const char *Cmd) {
     CLIParserFree(ctx);
 
     if (appid == 0x000000) {
-        PrintAndLogEx(WARNING, "Deleting the root aid (0x000000) is " _RED_("forbidden"));
+        PrintAndLogEx(WARNING, "Deleting the root aid ( 0x000000 ) is " _RED_("forbidden"));
         return PM3_ESOFT;
     }
 
@@ -5055,15 +5140,15 @@ static int CmdHF14ADesGetUID(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -5112,7 +5197,7 @@ static int CmdHF14ADesGetUID(const char *Cmd) {
             } else if (buf[1] == 0x0a) {
                 PrintAndLogEx(SUCCESS, "Desfire UID10: " _GREEN_("%s"), sprint_hex(&buf[2], 10));
             } else {
-                PrintAndLogEx(WARNING, "Card returned wrong uid length: %d (0x%02x)", buf[1], buf[1]);
+                PrintAndLogEx(WARNING, "Card returned wrong uid length: %d ( 0x%02x )", buf[1], buf[1]);
             }
         }
     } else {
@@ -5130,7 +5215,7 @@ static int CmdHF14ADesSAM(const char *Cmd) {
 static int CmdHF14ADesPC(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes pc",
-                  "Perform DESFire proximity check flow (Prepare_PC -> Proximity_Check -> Verify_PC).\n"
+                  "Perform DESFire proximity check flow ( Prepare_PC -> Proximity_Check -> Verify_PC ).\n"
                   "This command uses plain communication with a dedicated 16-byte AES proximity key.",
                   "hf mfdes pc --key 00000000000000000000000000000000\n"
                   "hf mfdes pc --key 00112233445566778899aabbccddeeff --rounds 4\n"
@@ -5141,10 +5226,10 @@ static int CmdHF14ADesPC(const char *Cmd) {
         arg_param_begin,
         arg_lit0("a",  "apdu",   "Show APDU requests and responses"),
         arg_lit0("v",  "verbose", "Verbose output"),
-        arg_str1("k",  "key",    "<hex>", "Key (AES-128, exactly 16 bytes)"),
-        arg_int0("r",  "rounds", "<dec>", "Number of rounds (1..8), default 8"),
-        arg_str0("c",  "ccset",  "<native|niso>", "Communication command set (default from `hf mfdes default`)"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
+        arg_str1("k",  "key",    "<hex>", "Key ( AES-128, exactly 16 bytes )"),
+        arg_int0("r",  "rounds", "<dec>", "Number of rounds ( 1..8 ), default 8"),
+        arg_str0("c",  "ccset",  "<native|niso>", "Communication command set ( default from `hf mfdes default` )"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -5221,13 +5306,13 @@ static int CmdHF14ADesFormatPICC(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID of delegated application (3 hex bytes, big endian)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID of delegated application ( 3 hex bytes, big endian )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -5278,14 +5363,14 @@ static int CmdHF14ADesGetFreeMem(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -5343,14 +5428,14 @@ static int CmdHF14ADesChKeySettings(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0("d",  "data",    "<HEX>", "Key settings (1 hex byte)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0("d",  "data",    "<HEX>", "Key settings ( 1 hex byte )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -5418,17 +5503,17 @@ static int CmdHF14ADesGetKeyVersions(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number for authentication"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)."),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
-        arg_str0(NULL, "keynum",  "<hex>", "Key number (1 hex byte). (def: 0x00)"),
-        arg_str0(NULL, "keyset",  "<hex>", "Keyset number (1 hex byte), 80 for all keyset versions with --keynum 00"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )."),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
+        arg_str0(NULL, "keynum",  "<hex>", "Key number ( 1 hex byte ). ( def: 0x00 )"),
+        arg_str0(NULL, "keyset",  "<hex>", "Keyset number ( 1 hex byte ), 80 for all keyset versions with --keynum 00"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
 
         arg_param_end
@@ -5534,14 +5619,14 @@ static int CmdHF14ADesGetKeySettings(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -5614,9 +5699,9 @@ static int CmdHF14ADesGetAIDs(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
@@ -5686,9 +5771,9 @@ static int CmdHF14ADesGetAppNames(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
@@ -5760,15 +5845,15 @@ static int CmdHF14ADesGetFileIDs(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)."),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )."),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_param_end
     };
@@ -5836,15 +5921,15 @@ static int CmdHF14ADesGetFileISOIDs(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)."),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )."),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_param_end
     };
@@ -5898,7 +5983,7 @@ static int CmdHF14ADesGetFileISOIDs(const char *Cmd) {
 static int CmdHF14ADesGetFileSettings(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes getfilesettings",
-                  "Get File Settings from file from application. Master key needs to be provided or flag --no-auth set (depend on cards settings).",
+                  "Get File Settings from file from application. Master key needs to be provided or flag --no-auth set ( depend on cards settings ).",
                   "hf mfdes getfilesettings --aid 123456 --fid 01     -> execute with defaults from `default` command\n"
                   "hf mfdes getfilesettings --isoid df01 --fid 00 --no-auth     -> get file settings with select by iso id\n"
                   "hf mfdes getfilesettings -n 0 -t des -k 0000000000000000 --kdf none --aid 123456 --fid 01    -> execute with default factory setup\n"
@@ -5910,16 +5995,16 @@ static int CmdHF14ADesGetFileSettings(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
-        arg_str0(NULL, "fid",     "<hex>", "File ID (1 hex byte). (def: 1)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
+        arg_str0(NULL, "fid",     "<hex>", "File ID ( 1 hex byte ). ( def: 1 )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_param_end
     };
@@ -6068,7 +6153,7 @@ static int DesfireCreateFileParameters(
 static int CmdHF14ADesChFileSettings(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes chfilesettings",
-                  "Get File Settings from file from application. Master key needs to be provided or flag --no-auth set (depend on cards settings).",
+                  "Get File Settings from file from application. Master key needs to be provided or flag --no-auth set ( depend on cards settings ).",
                   "hf mfdes chfilesettings --aid 123456 --fid 01 --amode plain --rrights free --wrights free --rwrights free --chrights key0 -> change file settings app=123456, file=01 with defaults from `default` command\n"
                   "hf mfdes chfilesettings -n 0 -t des -k 0000000000000000 --kdf none --aid 123456 --fid 01 --rawdata 00EEEE -> execute with default factory setup\n"
                   "hf mfdes chfilesettings --aid 123456 --fid 01 --rawdata 810000021f112f22 -> change file settings with additional rights for keys 1 and 2\n"
@@ -6080,18 +6165,18 @@ static int CmdHF14ADesChFileSettings(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "fid",     "<hex>", "File ID (1 hex byte)"),
-        arg_str0(NULL, "rawdata", "<hex>", "File settings (HEX > 5 bytes). Have priority over the other settings"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "fid",     "<hex>", "File ID ( 1 hex byte )"),
+        arg_str0(NULL, "rawdata", "<hex>", "File settings ( HEX > 5 bytes ). Have priority over the other settings"),
         arg_str0(NULL, "amode",   "<plain|mac|encrypt>", "File access mode"),
-        arg_str0(NULL, "rawrights", "<hex>", "Access rights for file (2 hex bytes) R/W/RW/Chg, 0x0 - 0xD Key, 0xE Free, 0xF Denied"),
+        arg_str0(NULL, "rawrights", "<hex>", "Access rights for file ( 2 hex bytes ) R/W/RW/Chg, 0x0 - 0xD Key, 0xE Free, 0xF Denied"),
         arg_str0(NULL, "rrights",  "<key0..13|free|deny>", "Read file access mode: the specified key, free, deny"),
         arg_str0(NULL, "wrights",  "<key0..13|free|deny>", "Write file access mode: the specified key, free, deny"),
         arg_str0(NULL, "rwrights", "<key0..13|free|deny>", "Read/Write file access mode: the specified key, free, deny"),
@@ -6128,10 +6213,6 @@ static int CmdHF14ADesChFileSettings(const char *Cmd) {
     uint8_t sdata[250] = {0};
     int sdatalen = sizeof(sdata);
     CLIGetHexWithReturn(ctx, 14, sdata, &sdatalen);
-    if (res) {
-        CLIParserFree(ctx);
-        return PM3_EINVARG;
-    }
 
     if (sdatalen > 18) {
         PrintAndLogEx(ERR, "File settings length must be less than 18 instead of %d.", sdatalen);
@@ -6173,13 +6254,13 @@ static int CmdHF14ADesChFileSettings(const char *Cmd) {
             PrintAndLogEx(WARNING, "Change file settings disabled");
 
         if (chright == 0x0e && (!(commMode == DCMPlain || commMode == DCMMACed || noauth)))
-            PrintAndLogEx(WARNING, "File settings have free access for change. Change command must be sent via plain communications mode or without authentication (--no-auth option)");
+            PrintAndLogEx(WARNING, "File settings have free access for change. Change command must be sent via plain communications mode or without authentication ( --no-auth option )");
 
         if (chright < 0x0e && dctx.keyNum != chright)
             PrintAndLogEx(WARNING, "File settings must be changed with auth key=0x%02x but current auth with key 0x%02x", chright, dctx.keyNum);
 
         if (chright < 0x0e && commMode != DCMEncrypted)
-            PrintAndLogEx(WARNING, "File settings must be changed via encryted (full) communication mode");
+            PrintAndLogEx(WARNING, "File settings must be changed via encryted ( full ) communication mode");
     }
     DesfireSetCommMode(&dctx, commMode);
 
@@ -6207,7 +6288,7 @@ static int CmdHF14ADesChFileSettings(const char *Cmd) {
 static int CmdHF14ADesCreateFile(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes createfile",
-                  "Create Standard/Backup file in the application. Application master key needs to be provided or flag --no-auth set (depend on application settings).",
+                  "Create Standard/Backup file in the application. Application master key needs to be provided or flag --no-auth set ( depend on application settings ).",
                   "--rawtype/--rawdata have priority over the other settings. and with these parameters you can create any file. file id comes from parameters, all the rest data must be in the --rawdata parameter\n"
                   "--rawrights have priority over the separate rights settings.\n"
                   "Key/mode/etc of the authentication depends on application settings\n"
@@ -6222,25 +6303,25 @@ static int CmdHF14ADesCreateFile(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "fid",     "<hex>", "File ID (1 hex byte)"),
-        arg_str0(NULL, "isofid",  "<hex>", "ISO File ID (2 hex bytes)"),
-        arg_str0(NULL, "rawtype", "<hex>", "Raw file type (1 hex byte)"),
-        arg_str0(NULL, "rawdata", "<hex>", "Raw file settings (hex > 5 bytes)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "fid",     "<hex>", "File ID ( 1 hex byte )"),
+        arg_str0(NULL, "isofid",  "<hex>", "ISO File ID ( 2 hex bytes )"),
+        arg_str0(NULL, "rawtype", "<hex>", "Raw file type ( 1 hex byte )"),
+        arg_str0(NULL, "rawdata", "<hex>", "Raw file settings ( hex > 5 bytes )"),
         arg_str0(NULL, "amode",   "<plain|mac|encrypt>", "File access mode"),
-        arg_str0(NULL, "rawrights", "<hex>", "Access rights for file (2 hex bytes) R/W/RW/Chg, 0x0 - 0xD Key, 0xE Free, 0xF Denied"),
+        arg_str0(NULL, "rawrights", "<hex>", "Access rights for file ( 2 hex bytes ) R/W/RW/Chg, 0x0 - 0xD Key, 0xE Free, 0xF Denied"),
         arg_str0(NULL, "rrights",  "<key0..key13|free|deny>", "Read file access mode: the specified key, free, deny"),
         arg_str0(NULL, "wrights",  "<key0..key13|free|deny>", "Write file access mode: the specified key, free, deny"),
         arg_str0(NULL, "rwrights", "<key0..key13|free|deny>", "Read/Write file access mode: the specified key, free, deny"),
         arg_str0(NULL, "chrights", "<key0..key13|free|deny>", "Change file settings access mode: the specified key, free, deny"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
-        arg_str0(NULL, "size", "<hex>", "File size (3 hex bytes, big endian)"),
+        arg_str0(NULL, "size", "<hex>", "File size ( 3 hex bytes, big endian )"),
         arg_lit0(NULL, "backup", "Create backupfile instead of standard file"),
         arg_param_end
     };
@@ -6347,7 +6428,7 @@ static int CmdHF14ADesCreateFile(const char *Cmd) {
 static int CmdHF14ADesCreateValueFile(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes createvaluefile",
-                  "Create Value file in the application. Application master key needs to be provided or flag --no-auth set (depend on application settings).",
+                  "Create Value file in the application. Application master key needs to be provided or flag --no-auth set ( depend on application settings ).",
                   "--rawrights have priority over the separate rights settings.\n"
                   "Key/mode/etc of the authentication depends on application settings\n"
                   "hf mfdes createvaluefile --aid 123456 --fid 01 --lower 00000010 --upper 00010000 --value 00000100 -> create file with parameters. Rights from default. Authentication with defaults from `default` command\n"
@@ -6359,26 +6440,26 @@ static int CmdHF14ADesCreateValueFile(const char *Cmd) {
         arg_lit0("a",  "apdu",    "Show APDU requests and responses"),
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
-        arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo (deft: 2TDEA)"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo ( deft: 2TDEA )"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "fid",     "<hex>", "File ID (1 hex byte)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "fid",     "<hex>", "File ID ( 1 hex byte )"),
         arg_str0(NULL, "amode",   "<plain|mac|encrypt>", "File access mode"),
-        arg_str0(NULL, "rawrights", "<hex>", "Access rights for file (2 hex bytes) R/W/RW/Chg, 0x0 - 0xD Key, 0xE Free, 0xF Denied"),
+        arg_str0(NULL, "rawrights", "<hex>", "Access rights for file ( 2 hex bytes ) R/W/RW/Chg, 0x0 - 0xD Key, 0xE Free, 0xF Denied"),
         arg_str0(NULL, "rrights",  "<key0..key13|free|deny>", "Read file access mode: the specified key, free, deny"),
         arg_str0(NULL, "wrights",  "<key0..key13|free|deny>", "Write file access mode: the specified key, free, deny"),
         arg_str0(NULL, "rwrights", "<key0..key13|free|deny>", "Read/Write file access mode: the specified key, free, deny"),
         arg_str0(NULL, "chrights", "<key0..key13|free|deny>", "Change file settings access mode: the specified key, free, deny"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
-        arg_str0(NULL, "lower",   "<hex>", "Lower limit (4 hex bytes, big endian)"),
-        arg_str0(NULL, "upper",   "<hex>", "Upper limit (4 hex bytes, big endian)"),
-        arg_str0(NULL, "value",   "<hex>", "Value (4 hex bytes, big endian)"),
-        arg_int0(NULL, "lcredit", "<dec>", "Limited Credit enabled (Bit 0 = Limited Credit, 1 = FreeValue)"),
+        arg_str0(NULL, "lower",   "<hex>", "Lower limit ( 4 hex bytes, big endian )"),
+        arg_str0(NULL, "upper",   "<hex>", "Upper limit ( 4 hex bytes, big endian )"),
+        arg_str0(NULL, "value",   "<hex>", "Value ( 4 hex bytes, big endian )"),
+        arg_int0(NULL, "lcredit", "<dec>", "Limited Credit enabled ( Bit 0 = Limited Credit, 1 = FreeValue )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -6473,7 +6554,7 @@ static int CmdHF14ADesCreateValueFile(const char *Cmd) {
 static int CmdHF14ADesCreateRecordFile(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes createrecordfile",
-                  "Create Linear/Cyclic Record file in the application. Application master key needs to be provided or flag --no-auth set (depend on application settings).",
+                  "Create Linear/Cyclic Record file in the application. Application master key needs to be provided or flag --no-auth set ( depend on application settings ).",
                   "--rawrights have priority over the separate rights settings.\n"
                   "Key/mode/etc of the authentication depends on application settings\n"
                   "hf mfdes createrecordfile --aid 123456 --fid 01 --size 000010 --maxrecord 000010 --cyclic -> create cyclic record file with parameters. Rights from default. Authentication with defaults from `default` command\n"
@@ -6486,24 +6567,24 @@ static int CmdHF14ADesCreateRecordFile(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "fid",     "<hex>", "File ID (1 hex byte)"),
-        arg_str0(NULL, "isofid",  "<hex>", "ISO File ID (2 hex bytes)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "fid",     "<hex>", "File ID ( 1 hex byte )"),
+        arg_str0(NULL, "isofid",  "<hex>", "ISO File ID ( 2 hex bytes )"),
         arg_str0(NULL, "amode",   "<plain|mac|encrypt>", "File access mode"),
-        arg_str0(NULL, "rawrights", "<hex>", "Access rights for file (2 hex bytes) R/W/RW/Chg, 0x0 - 0xD Key, 0xE Free, 0xF Denied"),
+        arg_str0(NULL, "rawrights", "<hex>", "Access rights for file ( 2 hex bytes ) R/W/RW/Chg, 0x0 - 0xD Key, 0xE Free, 0xF Denied"),
         arg_str0(NULL, "rrights",  "<key0..key13|free|deny>", "Read file access mode: the specified key, free, deny"),
         arg_str0(NULL, "wrights",  "<key0..key13|free|deny>", "Write file access mode: the specified key, free, deny"),
         arg_str0(NULL, "rwrights", "<key0..key13|free|deny>", "Read/Write file access mode: the specified key, free, deny"),
         arg_str0(NULL, "chrights", "<key0..key13|free|deny>", "Change file settings access mode: the specified key, free, deny"),
         arg_lit0(NULL, "no-auth",   "Execute without authentication"),
-        arg_str0(NULL, "size",      "<hex>", "Record size (3 hex bytes, big endian, 000001 to FFFFFF)"),
-        arg_str0(NULL, "maxrecord", "<hex>", "Max. Number of Records (3 hex bytes, big endian)"),
+        arg_str0(NULL, "size",      "<hex>", "Record size ( 3 hex bytes, big endian, 000001 to FFFFFF )"),
+        arg_str0(NULL, "maxrecord", "<hex>", "Max. Number of Records ( 3 hex bytes, big endian )"),
         arg_lit0(NULL, "cyclic", "Create cyclic record file instead of linear record file"),
         arg_param_end
     };
@@ -6588,7 +6669,7 @@ static int CmdHF14ADesCreateRecordFile(const char *Cmd) {
 static int CmdHF14ADesCreateTrMACFile(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes createmacfile",
-                  "Create Transaction MAC file in the application. Application master key needs to be provided or flag --no-auth set (depend on application settings).",
+                  "Create Transaction MAC file in the application. Application master key needs to be provided or flag --no-auth set ( depend on application settings ).",
                   "--rawrights have priority over the separate rights settings.\n"
                   "Key/mode/etc of the authentication depends on application settings\n"
                   "Write right should be always 0xF. Read-write right should be 0xF if you not need to submit CommitReaderID command each time transaction starts\n"
@@ -6605,24 +6686,24 @@ static int CmdHF14ADesCreateTrMACFile(const char *Cmd) {
         arg_lit0("v",  "verbose",   "Verbose output"),
         arg_int0("n",  "keyno",     "<dec>", "Key number"),
         arg_str0("t",  "algo",      "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",       "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",      "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",       "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",      "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",     "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",     "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",    "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",       "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",     "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "fid",       "<hex>", "File ID (1 hex byte)"),
+        arg_str0(NULL, "aid",       "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",     "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "fid",       "<hex>", "File ID ( 1 hex byte )"),
         arg_str0(NULL, "amode",     "<plain|mac|encrypt>", "File access mode"),
-        arg_str0(NULL, "rawrights", "<hex>", "Access rights for file (2 hex bytes) R/W/RW/Chg, 0x0 - 0xD Key, 0xE Free, 0xF Denied"),
+        arg_str0(NULL, "rawrights", "<hex>", "Access rights for file ( 2 hex bytes ) R/W/RW/Chg, 0x0 - 0xD Key, 0xE Free, 0xF Denied"),
         arg_str0(NULL, "rrights",   "<key0..key13|free|deny>", "Read file access mode: the specified key, free, deny"),
         arg_str0(NULL, "wrights",   "<key0..key13|free|deny>", "Write file access mode: the specified key, free, deny"),
         arg_str0(NULL, "rwrights",  "<key0..key13|free|deny>", "Read/Write file access mode: the specified key, free, deny"),
         arg_str0(NULL, "chrights",  "<key0..key13|free|deny>", "Change file settings access mode: the specified key, free, deny"),
         arg_lit0(NULL, "no-auth",   "Execute without authentication"),
-        arg_str0(NULL, "mackey",    "<hex>", "AES-128 key for MAC (16 hex bytes, big endian). (def: all zeros)"),
-        arg_str0(NULL, "mackeyver", "<hex>", "AES key version for MAC (1 hex byte). (def: 0x0)"),
+        arg_str0(NULL, "mackey",    "<hex>", "AES-128 key for MAC ( 16 hex bytes, big endian ). ( def: all zeros )"),
+        arg_str0(NULL, "mackeyver", "<hex>", "AES key version for MAC ( 1 hex byte ). ( def: 0x0 )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -6711,7 +6792,7 @@ static int CmdHF14ADesCreateTrMACFile(const char *Cmd) {
 static int CmdHF14ADesDeleteFile(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes deletefile",
-                  "Delete file from application. Master key needs to be provided or flag --no-auth set (depend on cards settings).",
+                  "Delete file from application. Master key needs to be provided or flag --no-auth set ( depend on cards settings ).",
                   "hf mfdes deletefile --aid 123456 --fid 01 -> delete file for: app=123456, file=01 with defaults from `default` command\n"
                   "hf mfdes deletefile --isoid df01 --fid 0f --schann lrp -t aes -> delete file for lrp channel");
 
@@ -6721,15 +6802,15 @@ static int CmdHF14ADesDeleteFile(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "fid",     "<hex>", "File ID (1 hex byte)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "fid",     "<hex>", "File ID ( 1 hex byte )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_param_end
     };
@@ -6759,7 +6840,7 @@ static int CmdHF14ADesDeleteFile(const char *Cmd) {
     CLIParserFree(ctx);
 
     if (fnum > 0x1F) {
-        PrintAndLogEx(ERR, "File number range is invalid (exp 0x00 - 0x1f), got 0x%02x", fnum);
+        PrintAndLogEx(ERR, "File number range is invalid ( exp 0x00 - 0x1f ), got 0x%02x", fnum);
         return PM3_EINVARG;
     }
 
@@ -6787,7 +6868,7 @@ static int CmdHF14ADesDeleteFile(const char *Cmd) {
 // option bit makes GetValue free whatever the rights say.
 // Measured on DESFire EV2 hw, `ev1` and `ev2` secure channels.
 static DesfireCommunicationMode DesfireValueOpCommMode(DesfireContext_t *dctx, const FileSettings_t *fsettings, uint8_t vop) {
-    if (vop == MFDES_GET_VALUE && (fsettings->limitedCredit & 0x02) != 0)
+    if (vop == MFDES_GET_VALUE && (fsettings->limitedCredit & MFDES_VALUE_OPT_FREE_GETVALUE) != 0)
         return DCMPlain;
 
     if (vop == MFDES_CREDIT) {
@@ -6802,30 +6883,30 @@ static DesfireCommunicationMode DesfireValueOpCommMode(DesfireContext_t *dctx, c
 static int CmdHF14ADesValueOperations(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes value",
-                  "Get File Settings from file from application. Master key needs to be provided or flag --no-auth set (depend on cards settings).",
+                  "Get File Settings from file from application. Master key needs to be provided or flag --no-auth set ( depend on cards settings ).",
                   "hf mfdes value --aid 123456 --fid 01  -> get value app=123456, file=01 with defaults from `default` command\n"
                   "hf mfdes value --aid 123456 --fid 01 --op credit -d 00000001 -> credit value app=123456, file=01 with defaults from `default` command\n"
                   "hf mfdes value -n 0 -t des -k 0000000000000000 --kdf none --aid 123456 --fid 01 -> get value with default factory setup\n"
                   "hf mfdes val --isoid df01 --fid 03 --schann lrp -t aes -n 1 --op credit --d 00000001 -m encrypt -> credit value in the lrp encrypted mode\n"
-                  "hf mfdes val --isoid df01 --fid 03 --schann lrp -t aes -n 1 --op get -m plain -> get value in plain (nevertheless of mode) works for desfire light (look SetConfiguration option 0x09)");
+                  "hf mfdes val --isoid df01 --fid 03 --schann lrp -t aes -n 1 --op get -m plain -> get value in plain ( nevertheless of mode ) works for desfire light ( look SetConfiguration option 0x09 )");
 
     void *argtable[] = {
         arg_param_begin,
         arg_lit0("a",  "apdu",    "Show APDU requests and responses"),
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
-        arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo (deft: 2TDEA)"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo ( deft: 2TDEA )"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "fid",     "<hex>", "File ID (1 hex byte)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "fid",     "<hex>", "File ID ( 1 hex byte )"),
         arg_str0("o",  "op",      "<get/credit/limcredit/debit/clear>", "Operation: get(default)/credit/limcredit(limited credit)/debit/clear. Additional operation clear: get-getopt-debit to min value"),
-        arg_str0("d",  "data",    "<hex>", "Value for operation (HEX 4 bytes)"),
+        arg_str0("d",  "data",    "<hex>", "Value for operation ( HEX 4 bytes )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_param_end
     };
@@ -6911,7 +6992,7 @@ static int CmdHF14ADesValueOperations(const char *Cmd) {
 
         res = DesfireValueFileOperations(&dctx, fileid, op, &value);
         if (res != PM3_SUCCESS) {
-            PrintAndLogEx(ERR, "Desfire ValueFileOperations (0x%02x) command ( " _RED_("error") " ) Result: %d", op, res);
+            PrintAndLogEx(ERR, "Desfire ValueFileOperations ( 0x%02x ) command ( " _RED_("error") " ) Result: %d", op, res);
             DropField();
             return PM3_ESOFT;
         }
@@ -6921,13 +7002,13 @@ static int CmdHF14ADesValueOperations(const char *Cmd) {
         }
 
         if (op == MFDES_GET_VALUE) {
-            PrintAndLogEx(SUCCESS, "Value: " _GREEN_("%d (0x%08x)"), value, value);
+            PrintAndLogEx(SUCCESS, "Value: " _GREEN_("%d") " ( " _GREEN_("0x%08x") " )", value, value);
         } else {
 
             DesfireSetCommMode(&dctx, DCMMACed);
             res = DesfireCommitTransaction(&dctx, false, 0);
             if (res != PM3_SUCCESS) {
-                PrintAndLogEx(ERR, "Desfire CommitTransaction command ( " _RED_("error") ") Result: %d", res);
+                PrintAndLogEx(ERR, "Desfire CommitTransaction command ( " _RED_("error") " ) Result: %d", res);
                 DropField();
                 return PM3_ESOFT;
             }
@@ -6948,7 +7029,7 @@ static int CmdHF14ADesValueOperations(const char *Cmd) {
         DesfireSetCommMode(&dctx, DesfireValueOpCommMode(&dctx, &fsettings, MFDES_GET_VALUE));
         res = DesfireValueFileOperations(&dctx, fileid, MFDES_GET_VALUE, &value);
         if (res != PM3_SUCCESS) {
-            PrintAndLogEx(ERR, "Desfire GetValue command ( " _RED_("error") ") Result: %d", res);
+            PrintAndLogEx(ERR, "Desfire GetValue command ( " _RED_("error") " ) Result: %d", res);
             DropField();
             return PM3_ESOFT;
         }
@@ -6959,9 +7040,9 @@ static int CmdHF14ADesValueOperations(const char *Cmd) {
         int32_t minvalue = (int)fsettings.lowerLimit;
         uint32_t delta = ((int64_t)value > minvalue) ? value - minvalue : 0;
         if (verbose) {
-            PrintAndLogEx(INFO, "value: 0x%08x (%d)", value, value);
-            PrintAndLogEx(INFO, "minimum value: 0x%08x (%d)", minvalue, minvalue);
-            PrintAndLogEx(INFO, "delta value  : 0x%08x (%d)", delta, delta);
+            PrintAndLogEx(INFO, "value: 0x%08x ( %d )", value, value);
+            PrintAndLogEx(INFO, "minimum value: 0x%08x ( %d )", minvalue, minvalue);
+            PrintAndLogEx(INFO, "delta value  : 0x%08x ( %d )", delta, delta);
         }
 
         if (delta > 0) {
@@ -6980,7 +7061,7 @@ static int CmdHF14ADesValueOperations(const char *Cmd) {
                 delta -= maxdelta;
                 if (verbose) {
                     PrintAndLogEx(INFO, "Value maxdelta debited " _GREEN_("ok"));
-                    PrintAndLogEx(INFO, "delta value  : 0x%08x (%d)", delta, delta);
+                    PrintAndLogEx(INFO, "delta value  : 0x%08x ( %d )", delta, delta);
                 }
             }
 
@@ -7022,7 +7103,7 @@ static int CmdHF14ADesValueOperations(const char *Cmd) {
 static int CmdHF14ADesClearRecordFile(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes clearrecfile",
-                  "Clear record file. Master key needs to be provided or flag --no-auth set (depend on cards settings).",
+                  "Clear record file. Master key needs to be provided or flag --no-auth set ( depend on cards settings ).",
                   "hf mfdes clearrecfile --aid 123456 --fid 01                          -> clear record file for: app=123456, file=01 with defaults from `default` command\n"
                   "hf mfdes clearrecfile --isoid df01 --fid 01 --schann lrp -t aes -n 3 -> clear record file for lrp channel with key number 3");
 
@@ -7032,15 +7113,15 @@ static int CmdHF14ADesClearRecordFile(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "fid",     "<hex>", "File ID for clearing (1 hex byte)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "fid",     "<hex>", "File ID for clearing ( 1 hex byte )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_param_end
     };
@@ -7070,7 +7151,7 @@ static int CmdHF14ADesClearRecordFile(const char *Cmd) {
     CLIParserFree(ctx);
 
     if (fnum > 0x1F) {
-        PrintAndLogEx(ERR, "File number range is invalid (exp 0x00 - 0x1f), got 0x%02x", fnum);
+        PrintAndLogEx(ERR, "File number range is invalid ( exp 0x00 - 0x1f ), got 0x%02x", fnum);
         return PM3_EINVARG;
     }
 
@@ -7191,9 +7272,9 @@ static int CmdHF14ADesMakeMFCLicense(const char *Cmd) {
                   "\n"
                   "The permissions are a bitwise-or combination of:\n"
                   "    0x01: allow mapping block\n"
-                  "    0x02: allow updating key B (only for trailers)\n"
-                  "    0x04: allow updating ACs (only for trailers)\n"
-                  "    0x08: allow updating key A (only for trailers)\n"
+                  "    0x02: allow updating key B ( only for trailers )\n"
+                  "    0x04: allow updating ACs ( only for trailers )\n"
+                  "    0x08: allow updating key A ( only for trailers )\n"
                   "    0x10: allow the DESFire RestrictMFCUpdate command",
                   "hf mfdes makemfclicense -b 4,5,6,8,9,10 --mfc-keys FFFFFFFFFFFF111111111111222222222222\n"
                   "        -> Create a license for blocks 4, 5, 6, 8, 9, 10 where sector 1 has key A = FFFFFFFFFFFF and key B readable,\n"
@@ -7202,15 +7283,15 @@ static int CmdHF14ADesMakeMFCLicense(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_lit0("v", "verbose",                     "Show more output"),
-        arg_str0("k",  "key", "<hex>",               "Key for computing the MAC (16 hex bytes)"),
-        arg_str0("b",  "blk", "<num>[,<num>[,...]]", "The MFC blocks to map, must be given in ascending order (use the special value 'all' for all blocks)"),
+        arg_str0("k",  "key", "<hex>",               "Key for computing the MAC ( 16 hex bytes )"),
+        arg_str0("b",  "blk", "<num>[,<num>[,...]]", "The MFC blocks to map, must be given in ascending order ( use the special value 'all' for all blocks )"),
         arg_lit0(NULL, "ka",                         "Allow updating key A from inside sector trailers mapped to DESFire files"),
         arg_lit0(NULL, "kb",                         "Allow updating key B from inside sector trailers mapped to DESFire files"),
         arg_lit0(NULL, "restrict",                   "Allow the restriction of data updates by the MFC side"),
         arg_lit0(NULL, "map",                        "Allow mapping the blocks to DESFire files"),
         arg_lit0(NULL, "access-conditions",          "Allow updating the access conditions from inside sector trailers mapped to DESFire files"),
         arg_str0("r",  "raw", "<hex>",               "Raw license in case not all blocks should have the same permissions, of the form num_blocks||block1nr||block1perm||block2nr||block2perm||..."),
-        arg_str0(NULL, "mfc-keys", "<hex>",          "The concatenated MFC sector keys, one (if key B is readable) or two per sector"),
+        arg_str0(NULL, "mfc-keys", "<hex>",          "The concatenated MFC sector keys, one ( if key B is readable ) or two per sector"),
         arg_lit0("s",  "save",                       "Save the license and license MAC for the next commands in this session"),
         arg_param_end
     };
@@ -7388,7 +7469,7 @@ static int CmdHF14ADesMakeMFCLicense(const char *Cmd) {
         }
         // Quick sanity check: do we have more or less the right number of keys for the number of sectors?
         if (mfc_keys_len / 6 < num_sectors || (mfc_keys_len / 6) > 2 * num_sectors) {
-            PrintAndLogEx(ERR, "Not enough or too many keys for the number of sectors (expecting 1 or 2 keys per sector)");
+            PrintAndLogEx(ERR, "Not enough or too many keys for the number of sectors ( expecting 1 or 2 keys per sector )");
             goto mfclicense_parsing_error;
         }
     }
@@ -7426,7 +7507,7 @@ mfclicense_parsing_error:
 static int CmdHF14ADesCreateMFCMapping(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes createmfcmapping",
-                  "Create a Mifare Classic mapping on a DESFire EV3C. The MFC License MAC key (AES only) must have been set previously as PICC key number 50.",
+                  "Create a Mifare Classic mapping on a DESFire EV3C. The MFC License MAC key ( AES only ) must have been set previously as PICC key number 50.",
                   "hf mfdes createmfcmapping --aid 123456 --fid 01 -b 4,5,6,8\n"
                   "                    -> Map blocks 4, 5, 6, 8 to file 01 of application 123456\n");
 
@@ -7436,19 +7517,19 @@ static int CmdHF14ADesCreateMFCMapping(const char *Cmd) {
         arg_lit0("v",  "verbose",                         "Verbose output"),
         arg_int0("n",  "keyno", "<dec>",                  "Key number"),
         arg_str0("t",  "algo", "<DES|2TDEA|3TDEA|AES>",   "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf", "<none|AN10922|gallagher>", "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi", "<hex>",                   "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf", "<none|AN10922|gallagher>", "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi", "<hex>",                   "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode", "<plain|mac|encrypt>",    "Communicaton mode"),
         arg_str0("c",  "ccset", "<native|niso|iso>",      "Communicaton command set"),
         arg_str0(NULL, "schann", "<d40|ev1|ev2|lrp>",     "Secure channel"),
-        arg_str0(NULL, "aid", "<hex>",                    "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid", "<hex>",                  "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "fid", "<hex>",                    "File ID to map (1 hex byte)"),
-        arg_str0(NULL, "restore-fid", "<hex>",            "Restore source when mapping value files to value blocks (1 hex byte)"),
-        arg_str0("b",  "blk", "<num>[,<num>[,...]]",      "The MFC blocks to map, must be unique (use -b data for all data blocks, and -b trailer for all trailer blocks)"),
-        arg_str0(NULL, "mfc-license", "<hex>",            "The MFC license (omit to use saved license and license MAC)"),
-        arg_str0(NULL, "mfc-license-mac", "<hex>",        "The MFC license MAC (omit to use saved license and license MAC)"),
+        arg_str0(NULL, "aid", "<hex>",                    "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid", "<hex>",                  "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "fid", "<hex>",                    "File ID to map ( 1 hex byte )"),
+        arg_str0(NULL, "restore-fid", "<hex>",            "Restore source when mapping value files to value blocks ( 1 hex byte )"),
+        arg_str0("b",  "blk", "<num>[,<num>[,...]]",      "The MFC blocks to map, must be unique ( use -b data for all data blocks, and -b trailer for all trailer blocks )"),
+        arg_str0(NULL, "mfc-license", "<hex>",            "The MFC license ( omit to use saved license and license MAC )"),
+        arg_str0(NULL, "mfc-license-mac", "<hex>",        "The MFC license MAC ( omit to use saved license and license MAC )"),
         arg_lit0(NULL, "ka",                              "Allow updating key A from inside sector trailers mapped to DESFire files"),
         arg_lit0(NULL, "kb",                              "Allow updating key B from inside sector trailers mapped to DESFire files"),
         arg_lit0(NULL, "access-conditions",               "Allow updating the access conditions from inside sector trailers mapped to DESFire files"),
@@ -7678,7 +7759,7 @@ static int DesfileReadISOFileAndPrint(DesfireContext_t *dctx,
         size_t reclen = 0;
         res = DesfireISOReadRecords(dctx, offset, false, (select_current_file) ? 0x00 : fnum, 0, resp, &resplen);
         if (res != PM3_SUCCESS) {
-            PrintAndLogEx(ERR, "Desfire ISOReadRecords (one record) command " _RED_("error") ". Result: %d", res);
+            PrintAndLogEx(ERR, "Desfire ISOReadRecords ( one record ) command " _RED_("error") ". Result: %d", res);
             DropField();
             return PM3_ESOFT;
         }
@@ -7690,7 +7771,7 @@ static int DesfileReadISOFileAndPrint(DesfireContext_t *dctx,
         if (length != 1) {
             res = DesfireISOReadRecords(dctx, offset, true, (select_current_file) ? 0x00 : fnum, 0, resp, &resplen);
             if (res != PM3_SUCCESS) {
-                PrintAndLogEx(ERR, "Desfire ISOReadRecords (one record) command " _RED_("error") ". Result: %d", res);
+                PrintAndLogEx(ERR, "Desfire ISOReadRecords ( one record ) command " _RED_("error") ". Result: %d", res);
                 DropField();
                 return PM3_ESOFT;
             }
@@ -7846,7 +7927,7 @@ static int DesfileReadFileAndPrint(DesfireContext_t *dctx,
             free(resp);
             return PM3_ESOFT;
         }
-        PrintAndLogEx(SUCCESS, "Read file 0x%02x value: %d (0x%08x)", fnum, value, value);
+        PrintAndLogEx(SUCCESS, "Read file 0x%02x value: %d ( 0x%08x )", fnum, value, value);
     }
 
     if (filetype == RFTRecord) {
@@ -7854,7 +7935,7 @@ static int DesfileReadFileAndPrint(DesfireContext_t *dctx,
         if (reclen == 0) {
             res = DesfireReadRecords(dctx, fnum, offset, 1, resp, &resplen);
             if (res != PM3_SUCCESS) {
-                PrintAndLogEx(ERR, "Desfire ReadRecords (len=1) command " _RED_("error") ". Result: %d", res);
+                PrintAndLogEx(ERR, "Desfire ReadRecords ( len=1 ) command " _RED_("error") ". Result: %d", res);
                 DropField();
                 free(resp);
                 return PM3_ESOFT;
@@ -7911,14 +7992,14 @@ static int DesfileReadFileAndPrint(DesfireContext_t *dctx,
                 uint32_t cnt = MemLeToUint4byte(&resp[0]);
                 transactionCounter = cnt;
                 if (dctx->secureChannel != DACLRP) {
-                    PrintAndLogEx(SUCCESS, "Transaction counter: %d (0x%08x)", cnt, cnt);
+                    PrintAndLogEx(SUCCESS, "Transaction counter: %d ( 0x%08x )", cnt, cnt);
                 } else {
                     // For composing TMC the two subparts are concatenated as follows: actTMC || sesTMC. Both subparts are represented LSB first.
                     // MF2DLHX0.pdf, 10.3.2.1 Transaction MAC Counter, page 41
                     uint32_t actTMC = MemLeToUint2byte(&resp[0]);
                     uint32_t sessTMC = MemLeToUint2byte(&resp[2]);
-                    PrintAndLogEx(SUCCESS, "Session tr counter : %d (0x%04x)", sessTMC, sessTMC);
-                    PrintAndLogEx(SUCCESS, "Actual tr counter  : %d (0x%04x)", actTMC, actTMC);
+                    PrintAndLogEx(SUCCESS, "Session tr counter : %d ( 0x%04x )", sessTMC, sessTMC);
+                    PrintAndLogEx(SUCCESS, "Actual tr counter  : %d ( 0x%04x )", actTMC, actTMC);
                 }
                 PrintAndLogEx(SUCCESS, "Transaction MAC    : %s", sprint_hex(&resp[4], 8));
             }
@@ -7934,10 +8015,10 @@ static int DesfileReadFileAndPrint(DesfireContext_t *dctx,
 static int CmdHF14ADesReadData(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes read",
-                  "Read data from file. Key needs to be provided or flag --no-auth set (depend on file settings).",
+                  "Read data from file. Key needs to be provided or flag --no-auth set ( depend on file settings ).",
                   "It reads file via all command sets. \n"
-                  "For ISO command set it can be read by specifying full 2-byte iso id or 1-byte short iso id (first byte of the full iso id). ISO id lays in the data in BIG ENDIAN format.\n"
-                  "ISO record commands: offset - record number (0-current, 1..ff-number, 1-lastest), length - if 0 - all records, if 1 - one\n"
+                  "For ISO command set it can be read by specifying full 2-byte iso id or 1-byte short iso id ( first byte of the full iso id ). ISO id lays in the data in BIG ENDIAN format.\n"
+                  "ISO record commands: offset - record number ( 0-current, 1..ff-number, 1-lastest ), length - if 0 - all records, if 1 - one\n"
                   "\n"
                   "hf mfdes read --aid 123456 --fid 01 -> read file: app=123456, file=01, offset=0, all the data. use default channel settings from `default` command\n"
                   "hf mfdes read --aid 123456 --fid 01 --type record --offset 000000 --length 000001 -> read one last record from record file. use default channel settings from `default` command\n"
@@ -7945,8 +8026,8 @@ static int CmdHF14ADesReadData(const char *Cmd) {
                   "hf mfdes read --aid 123456 --fileisoid 1000 --type data -c iso -> read file via ISO channel: app=123456, iso id=1000, offset=0. Select via native ISO wrapper\n"
                   "hf mfdes read --isoid 0102 --fileisoid 1000 --type data -c iso -> read file via ISO channel: app iso id=0102, iso id=1000, offset=0. Select via ISO commands\n"
                   "hf mfdes read --dfname D2760000850100 --fid 01 -> select DF by name and read file 01\n"
-                  "hf mfdes read --isoid 0102 --fileisoid 1100 --type record -c iso --offset 000005 --length 000001 -> get one record (number 5) from file 1100 via iso commands\n"
-                  "hf mfdes read --isoid 0102 --fileisoid 1100 --type record -c iso --offset 000005 --length 000000 -> get all record (from 5 to 1) from file 1100 via iso commands\n"
+                  "hf mfdes read --isoid 0102 --fileisoid 1100 --type record -c iso --offset 000005 --length 000001 -> get one record ( number 5 ) from file 1100 via iso commands\n"
+                  "hf mfdes read --isoid 0102 --fileisoid 1100 --type record -c iso --offset 000005 --length 000000 -> get all record ( from 5 to 1 ) from file 1100 via iso commands\n"
                   "hf mfdes read --isoid df01 --fid 00 --schann lrp -t aes --length 000010 -> read via lrp channel\n"
                   "hf mfdes read --isoid df01 --fid 00 --schann ev2 -t aes --length 000010 --isochain -> read Desfire Light via ev2 channel");
 
@@ -7956,21 +8037,21 @@ static int CmdHF14ADesReadData(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL,  "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "fid",     "<hex>", "File ID (1 hex byte)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "fid",     "<hex>", "File ID ( 1 hex byte )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
-        arg_str0(NULL, "type",    "<auto|data|value|record|mac>", "File Type, Auto - check file settings and then read. (def: auto)"),
-        arg_str0("o", "offset",   "<hex>", "File Offset (3 hex bytes, big endian). For records - record number (0 - lastest record). (def: 0)"),
-        arg_str0("l", "length",   "<hex>", "Length to read (3 hex bytes, big endian -> 000000 = Read all data). For records - records count (0 - all). (def: 0)"),
-        arg_str0(NULL, "isoid",     "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "dfname",    "<hex>", "Application ISO DF Name (1-16 hex bytes, big endian)"),
-        arg_str0(NULL, "fileisoid", "<hex>", "File ISO ID (ISO DF ID) (2 hex bytes, big endian). Works only for ISO read commands"),
+        arg_str0(NULL, "type",    "<auto|data|value|record|mac>", "File Type, Auto - check file settings and then read. ( def: auto )"),
+        arg_str0("o", "offset",   "<hex>", "File Offset ( 3 hex bytes, big endian ). For records - record number ( 0 - lastest record ). ( def: 0 )"),
+        arg_str0("l", "length",   "<hex>", "Length to read ( 3 hex bytes, big endian -> 000000 = Read all data ). For records - records count ( 0 - all ). ( def: 0 )"),
+        arg_str0(NULL, "isoid",     "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "dfname",    "<hex>", "Application ISO DF Name ( 1-16 hex bytes, big endian )"),
+        arg_str0(NULL, "fileisoid", "<hex>", "File ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian ). Works only for ISO read commands"),
         arg_lit0(NULL, "isochain", "use iso chaining commands. Switched on by default if secure channel = lrp"),
         arg_param_end
     };
@@ -8027,7 +8108,7 @@ static int CmdHF14ADesReadData(const char *Cmd) {
     CLIParserFree(ctx);
 
     if (fnum > 0x1F) {
-        PrintAndLogEx(ERR, "File number range is invalid (exp 0x00 - 0x1f), got 0x%02x", fnum);
+        PrintAndLogEx(ERR, "File number range is invalid ( exp 0x00 - 0x1f ), got 0x%02x", fnum);
         return PM3_EINVARG;
     }
 
@@ -8104,7 +8185,7 @@ static int DesfileWriteISOFile(DesfireContext_t *dctx,
 static int CmdHF14ADesWriteData(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes write",
-                  "Write data from file. Key needs to be provided or flag --no-auth set (depend on file settings).",
+                  "Write data from file. Key needs to be provided or flag --no-auth set ( depend on file settings ).",
                   "In the mode with CommitReaderID to decode previous reader id command needs to read transaction counter via dump/read command and specify --trkey\n"
                   "\n"
                   "hf mfdes write --aid 123456 --fid 01 -d 01020304 -> AID 123456, file=01, offset=0, get file type from card. use default channel settings from `default` command\n"
@@ -8127,23 +8208,23 @@ static int CmdHF14ADesWriteData(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "fid",     "<hex>", "File ID (1 hex byte)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "fid",     "<hex>", "File ID ( 1 hex byte )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
-        arg_str0(NULL, "type",    "<auto|data|value|record|mac>", "File Type, Auto - check file settings and then write. (def: auto)"),
-        arg_str0("o",  "offset",  "<hex>", "File Offset (3 hex bytes, big endian). For records - record number (0 - lastest record). (def: 0)"),
-        arg_str0("d",  "data",    "<hex>", "data for write (data/record file), credit/debit(value file)"),
+        arg_str0(NULL, "type",    "<auto|data|value|record|mac>", "File Type, Auto - check file settings and then write. ( def: auto )"),
+        arg_str0("o",  "offset",  "<hex>", "File Offset ( 3 hex bytes, big endian ). For records - record number ( 0 - lastest record ). ( def: 0 )"),
+        arg_str0("d",  "data",    "<hex>", "data for write ( data/record file ), credit/debit(value file)"),
         arg_lit0(NULL, "debit",   "use for value file debit operation instead of credit"),
         arg_lit0(NULL, "commit",  "commit needs for backup file only. For the other file types and in the `auto` mode - command set it automatically"),
         arg_int0(NULL, "updaterec", "<dec>", "Record number for update record command. Updates record instead of write. Lastest record - 0"),
-        arg_str0(NULL, "isoid",  "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "fileisoid", "<hex>", "File ISO ID (ISO DF ID) (2 hex bytes, big endian). Works only for ISO write commands"),
+        arg_str0(NULL, "isoid",  "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "fileisoid", "<hex>", "File ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian ). Works only for ISO write commands"),
         arg_str0(NULL, "readerid",  "<hex>", "reader id for CommitReaderID command. If present - the command issued before write command"),
         arg_str0(NULL, "trkey",     "<hex>", "key for decode previous reader id"),
         arg_param_end
@@ -8225,7 +8306,7 @@ static int CmdHF14ADesWriteData(const char *Cmd) {
     CLIParserFree(ctx);
 
     if (fnum > 0x1F) {
-        PrintAndLogEx(ERR, "File number range is invalid (exp 0x00 - 0x1f), got 0x%02x", fnum);
+        PrintAndLogEx(ERR, "File number range is invalid ( exp 0x00 - 0x1f ), got 0x%02x", fnum);
         return PM3_EINVARG;
     }
 
@@ -8282,7 +8363,7 @@ static int CmdHF14ADesWriteData(const char *Cmd) {
                         op = RFTRecord;
                         commit = true;
                         if (datalen > fsettings.recordSize)
-                            PrintAndLogEx(WARNING, "Record size (%d) " _RED_("is less") " than data length (%d)", fsettings.recordSize, datalen);
+                            PrintAndLogEx(WARNING, "Record size ( %d ) " _RED_("is less") " than data length ( %d )", fsettings.recordSize, datalen);
                         break;
                     }
                     case 0x05: {
@@ -8384,7 +8465,7 @@ static int CmdHF14ADesWriteData(const char *Cmd) {
         }
 
         if (verbose)
-            PrintAndLogEx(INFO, "%s value file %02x (%s)  " _GREEN_("success"), (debit) ? "Debit" : "Credit", fnum, CLIGetOptionListStr(DesfireValueFileOperOpts, vop));
+            PrintAndLogEx(INFO, "%s value file %02x ( %s )  " _GREEN_("success"), (debit) ? "Debit" : "Credit", fnum, CLIGetOptionListStr(DesfireValueFileOperOpts, vop));
         commit = true;
     }
 
@@ -8433,7 +8514,11 @@ static int CmdHF14ADesWriteData(const char *Cmd) {
         if (verbose) {
             if (readeridpushed)
                 PrintAndLogEx(INFO, "TMC and TMV[%zu]: %s", resplen, sprint_hex(resp, resplen));
-            PrintAndLogEx(INFO, "Commit ( " _GREEN_("ok") " )");
+
+            if (dctx.lastRespCode == MFDES_S_NO_CHANGES)
+                PrintAndLogEx(INFO, "Commit ( " _YELLOW_("nothing to commit") " )");
+            else
+                PrintAndLogEx(INFO, "Commit ( " _GREEN_("ok") " )");
         }
 
         if (resplen == 4 + 8) {
@@ -8441,14 +8526,14 @@ static int CmdHF14ADesWriteData(const char *Cmd) {
             uint32_t cnt = MemLeToUint4byte(&resp[0]);
             transactionCounter = cnt;
             if (dctx.secureChannel != DACLRP) {
-                PrintAndLogEx(SUCCESS, "Transaction counter: %d (0x%08x)", cnt, cnt);
+                PrintAndLogEx(SUCCESS, "Transaction counter: %d ( 0x%08x )", cnt, cnt);
             } else {
                 // For composing TMC the two subparts are concatenated as follows: actTMC || sesTMC. Both subparts are represented LSB first.
                 // MF2DLHX0.pdf, 10.3.2.1 Transaction MAC Counter, page 41
                 uint32_t actTMC = MemLeToUint2byte(&resp[0]);
                 uint32_t sessTMC = MemLeToUint2byte(&resp[2]);
-                PrintAndLogEx(SUCCESS, "Session tr counter : %d (0x%04x)", sessTMC, sessTMC);
-                PrintAndLogEx(SUCCESS, "Actual tr counter  : %d (0x%04x)", actTMC, actTMC);
+                PrintAndLogEx(SUCCESS, "Session tr counter : %d ( 0x%04x )", sessTMC, sessTMC);
+                PrintAndLogEx(SUCCESS, "Actual tr counter  : %d ( 0x%04x )", actTMC, actTMC);
             }
             PrintAndLogEx(SUCCESS, "Transaction MAC    : %s", sprint_hex(&resp[4], 8));
         }
@@ -8464,7 +8549,7 @@ static int CmdHF14ADesLsFiles(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes lsfiles",
                   "This commands List files inside application AID / ISOID.\n"
-                  "Master key needs to be provided or flag --no-auth set (depend on cards settings).",
+                  "Master key needs to be provided or flag --no-auth set ( depend on cards settings ).",
                   "hf mfdes lsfiles --aid 123456            -> AID 123456, list files using `default` command creds\n"
                   "hf mfdes lsfiles --isoid df01 --no-auth  -> list files for DESFire light\n"
                   "hf mfdes lsfiles --dfname D2760000850100 -> select DF by name and list files");
@@ -8475,15 +8560,15 @@ static int CmdHF14ADesLsFiles(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_param_end
     };
@@ -8543,7 +8628,7 @@ static int CmdHF14ADesLsFiles(const char *Cmd) {
 static int CmdHF14ADesLsApp(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes lsapp",
-                  "Show application list. Master key needs to be provided or flag --no-auth set (depend on cards settings).",
+                  "Show application list. Master key needs to be provided or flag --no-auth set ( depend on cards settings ).",
                   "hf mfdes lsapp           -> show application list with defaults from `default` command\n"
                   "hf mfdes lsapp --files   -> show application list and show each file type/settings/etc\n"
                   "hf mfdes lsapp --dfname D2760000850100 -> list apps after selecting DF by name");
@@ -8554,16 +8639,16 @@ static int CmdHF14ADesLsApp(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_lit0(NULL, "no-deep", "not to check authentication commands that avail for any application"),
         arg_lit0(NULL, "files",   "scan files and print file settings"),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -8798,7 +8883,7 @@ static int DesfireDumpReadFile(DesfireContext_t *dctx, const FileSettings_t *fs,
 
     if (fs->rAccess == 0x0f && fs->rwAccess == 0x0f) {
         if (verbose) {
-            PrintAndLogEx(INFO, "File 0x%02x read access is denied (0x0F), skipping contents", f->num);
+            PrintAndLogEx(INFO, "File 0x%02x read access is denied ( 0x0F ), skipping contents", f->num);
         }
         // nothing was sent, the session is still good
         return PM3_EINVARG;
@@ -8892,7 +8977,7 @@ static void DesfireDumpPrintFile(const desfire_dump_file_t *f, bool isopresent) 
     }
 
     if (f->type == 0x02) {
-        PrintAndLogEx(SUCCESS, "Value           : %u (0x%08x)", f->value, f->value);
+        PrintAndLogEx(SUCCESS, "Value           : %u ( 0x%08x )", f->value, f->value);
         return;
     }
 
@@ -8992,7 +9077,7 @@ static int CmdHF14ADesDump(const char *Cmd) {
     CLIParserInit(&ctx, "hf mfdes dump",
                   "Dump a DESFire card to a json file. Walks every application and every file\n"
                   "unless an application is named with --aid / --isoid / --dfname.\n"
-                  "Key needs to be provided for authentication or flag --no-auth set (depend on cards settings).",
+                  "Key needs to be provided for authentication or flag --no-auth set ( depend on cards settings ).",
                   "hf mfdes dump                  -> dump the whole PICC with channel defaults from `default` command\n"
                   "hf mfdes dump --aid 123456     -> dump only application 123456\n"
                   "hf mfdes dump --keys hf-mfdes-0102030405-keys.json  -> use recovered keys per application\n"
@@ -9004,16 +9089,16 @@ static int CmdHF14ADesDump(const char *Cmd) {
         arg_lit0("v",  "verbose", "Verbose output"),
         arg_int0("n",  "keyno",   "<dec>", "Key number"),
         arg_str0("t",  "algo",    "<DES|2TDEA|3TDEA|AES>",  "Crypt algo"),
-        arg_str0("k",  "key",     "<hex>",   "Key for authenticate (8|16|24 hex bytes)"),
-        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function (KDF)"),
-        arg_str0("i",  "kdfi",    "<hex>",  "KDF input (1-31 hex bytes)"),
+        arg_str0("k",  "key",     "<hex>",   "Key for authenticate ( 8|16|24 hex bytes )"),
+        arg_str0(NULL, "kdf",     "<none|AN10922|gallagher>",   "Key Derivation Function ( KDF )"),
+        arg_str0("i",  "kdfi",    "<hex>",  "KDF input ( 1-31 hex bytes )"),
         arg_str0("m",  "cmode",   "<plain|mac|encrypt>", "Communicaton mode"),
         arg_str0("c",  "ccset",   "<native|niso|iso>", "Communicaton command set"),
         arg_str0(NULL, "schann",  "<d40|ev1|ev2|lrp>", "Secure channel"),
-        arg_str0(NULL, "aid",     "<hex>", "Application ID (3 hex bytes, big endian)"),
-        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID (ISO DF ID) (2 hex bytes, big endian)"),
-        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name (5-16 hex bytes, big endian)"),
-        arg_str0("l", "length",   "<hex>", "Maximum length for read data files (3 hex bytes, big endian)"),
+        arg_str0(NULL, "aid",     "<hex>", "Application ID ( 3 hex bytes, big endian )"),
+        arg_str0(NULL, "isoid",   "<hex>", "Application ISO ID ( ISO DF ID ) ( 2 hex bytes, big endian )"),
+        arg_str0(NULL, "dfname",  "<hex>", "Application ISO DF Name ( 5-16 hex bytes, big endian )"),
+        arg_str0("l", "length",   "<hex>", "Maximum length for read data files ( 3 hex bytes, big endian )"),
         arg_lit0(NULL, "no-auth", "Execute without authentication"),
         arg_str0("f",  "file",    "<fn>", "Save dump to file, if no <fn> UID will be used as filename"),
         arg_str0(NULL, "keys",    "<fn>", "Load application keys from a `hf mfdes chk` key file"),
@@ -9179,6 +9264,15 @@ static int CmdHF14ADesDump(const char *Cmd) {
     AppListS AppList = {{0}};
     DesfireFillAppList(&dctx, &PICCInfo, AppList, false, false, true);
 
+    // no answer, don't save it as an empty card
+    if (PICCInfo.appListRead == false && PICCInfo.appListRefused == false) {
+        PrintAndLogEx(ERR, "Lost the card while reading the application list, nothing saved");
+        DropField();
+        free(keyfile);
+        free(dump);
+        return PM3_ECARDEXCHANGE;
+    }
+
     // DesfireFillPICCInfo() reports a refused GetFreeMem as 0xffffffff
     dump->freemem_ok = (PICCInfo.freemem != 0xffffffff);
     if (dump->freemem_ok) {
@@ -9188,11 +9282,12 @@ static int CmdHF14ADesDump(const char *Cmd) {
     dump->picc.keysettings = PICCInfo.keySettings;
     dump->picc.numkeysraw = PICCInfo.numKeysRaw;
     dump->picc.numkeys = PICCInfo.numberOfKeys;
-    dump->picc.settings_ok = true;
+    dump->picc.settings_ok = PICCInfo.keySettingsRead;
+    dump->applist_refused = PICCInfo.appListRefused;
 
     // the PICC only hands out the version of key 0
     dump->picc.keys.version[0] = PICCInfo.keyVersion0;
-    dump->picc.keys.versionknown[0] = 1;
+    dump->picc.keys.versionknown[0] = PICCInfo.keyVersion0Read;
 
     PrintAndLogEx(NORMAL, "");
     DesfirePrintPICCInfo(&dctx, &PICCInfo);
@@ -9240,7 +9335,9 @@ static int CmdHF14ADesDump(const char *Cmd) {
 
         dump->appcount = appcount;
 
-        if (appcount == 0) {
+        if (PICCInfo.appListRead == false) {
+            PrintAndLogEx(WARNING, "Can't get list of applications on tag, only PICC level data to dump");
+        } else if (appcount == 0) {
             PrintAndLogEx(INFO, "No applications on the card, only PICC level data to dump");
         }
 
@@ -9337,13 +9434,13 @@ static void DesfireViewPrintKeys(const desfire_dump_app_t *app) {
         }
 
         if (keys->present[keyno]) {
-            PrintAndLogEx(SUCCESS, "    Key %02u (ver %s). " _GREEN_("%s")
+            PrintAndLogEx(SUCCESS, "    Key %02u ( ver %s ). " _GREEN_("%s")
                           , keyno
                           , ver
                           , sprint_hex_inrow(keys->key[keyno], desfire_get_key_length(app->keytype))
                          );
         } else {
-            PrintAndLogEx(SUCCESS, "    Key %02u (ver %s). " _YELLOW_("not recovered"), keyno, ver);
+            PrintAndLogEx(SUCCESS, "    Key %02u ( ver %s ). " _YELLOW_("not recovered"), keyno, ver);
         }
     }
 }
@@ -9426,7 +9523,7 @@ static void DesfireViewPrintApp(const desfire_dump_app_t *app) {
         }
 
         if (f->type == 0x02) {
-            PrintAndLogEx(SUCCESS, "    Value........ " _GREEN_("%u") " (0x%08X)", f->value, f->value);
+            PrintAndLogEx(SUCCESS, "    Value........ " _GREEN_("%u") " ( 0x%08X )", f->value, f->value);
             continue;
         }
 
@@ -9465,7 +9562,7 @@ static int CmdHF14ADesSim(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0(NULL, "probe", "<hex>", "Candidate-key probe payload (33 bytes)"),
+        arg_str0(NULL, "probe", "<hex>", "Candidate-key probe payload ( 33 bytes )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -9504,7 +9601,7 @@ static int CmdHF14ADesSim(const char *Cmd) {
         }
 
         if (resp.status != PM3_SUCCESS) {
-            PrintAndLogEx(WARNING, "Simulation stopped (status %d)", resp.status);
+            PrintAndLogEx(WARNING, "Simulation stopped ( status %d )", resp.status);
             if (resp.status == PM3_EINVARG) {
                 PrintAndLogEx(HINT, "Hint: Check tag image and probe payload");
             }
@@ -9589,7 +9686,7 @@ static int desfire_etest_probe_result(const PacketResponseNG *resp, bool json,
                  result.outcome, result.flags, result.aid[2], result.aid[1], result.aid[0],
                  result.keyno, result.candidate_id, rndb, continuation);
     } else {
-        PrintAndLogEx(SUCCESS, "Probe outcome..... %s (%u)", outcome_names[result.outcome], result.outcome);
+        PrintAndLogEx(SUCCESS, "Probe outcome..... %s ( %u )", outcome_names[result.outcome], result.outcome);
         PrintAndLogEx(SUCCESS, "Evidence flags..... 0x%02X", result.flags);
         PrintAndLogEx(SUCCESS, "AID/key............ %02X%02X%02X / %u",
                       result.aid[2], result.aid[1], result.aid[0], result.keyno);
@@ -9612,8 +9709,8 @@ static int CmdHF14ADesETest(const char *Cmd) {
                   "Drive the DESFire simulation from the host over USB, no RF involved.\n"
                   "The card image in emulator memory answers each --apdu, native or ISO 7816\n"
                   "wrapped, as `hf mfdes sim` would over the air. Bytes given with --random are\n"
-                  "drawn in order by the next random UID (3, at --scan on a random-id image) and\n"
-                  "RndB (8 or 16, at the next authentication), so a recorded session can be replayed.\n"
+                  "drawn in order by the next random UID ( 3, at --scan on a random-id image ) and\n"
+                  "RndB ( 8 or 16, at the next authentication ), so a recorded session can be replayed.\n"
                   "\n"
                   "One action per call. Load an image first with `hf mfdes eload`",
                   "hf mfdes etest --begin\n"
@@ -9764,7 +9861,7 @@ static int CmdHF14ADesETest(const char *Cmd) {
         if (json) {
             snprintf(fields, sizeof(fields), ",\"data\":\"%s\"", hex);
         } else {
-            PrintAndLogEx(INFO, "<- %s", resp.length ? hex : "(no answer)");
+            PrintAndLogEx(INFO, "<- %s", resp.length ? hex : "( no answer )");
         }
     }
 
@@ -10073,7 +10170,7 @@ static int CmdHF14ADesEView(const char *Cmd) {
 static int CmdHF14ADesView(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes view",
-                  "Print a DESFire card dump file (json)",
+                  "Print a DESFire card dump file ( json )",
                   "hf mfdes view -f hf-mfdes-01020304050607-dump.json\n"
                   "hf mfdes view --selftest");
 
@@ -10167,7 +10264,13 @@ static int CmdHF14ADesView(const char *Cmd) {
 
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "--- " _CYAN_("Applications") " ------------------------------");
-    PrintAndLogEx(SUCCESS, "%u application(s) plus the PICC level", dump->appcount);
+
+    if (dump->applist_refused) {
+        PrintAndLogEx(SUCCESS, _YELLOW_("n/a") " application(s) plus the PICC level");
+        PrintAndLogEx(WARNING, "The card did not give its application list, there may be more");
+    } else {
+        PrintAndLogEx(SUCCESS, "%u application(s) plus the PICC level", dump->appcount);
+    }
 
     DesfireViewPrintApp(&dump->picc);
 
@@ -10404,7 +10507,7 @@ static int duox_intauth_exchange(bool apdu_logging, bool verbose, uint8_t keynum
     int resplen = 0;
     int res = ExchangeAPDU14a(encoded, encoded_len, false, true, response, sizeof(response), &resplen);
     if (res != PM3_SUCCESS) {
-        PrintAndLogEx(ERR, "APDU exchange " _RED_("failed") " (%d)", res);
+        PrintAndLogEx(ERR, "APDU exchange " _RED_("failed") " ( %d )", res);
         return res;
     }
 
@@ -10419,13 +10522,13 @@ static int duox_intauth_exchange(bool apdu_logging, bool verbose, uint8_t keynum
 
     uint16_t sw = get_sw(response, resplen);
     if (sw != ISO7816_OK) {
-        PrintAndLogEx(ERR, "Internal Authenticate " _RED_("failed") " (SW=%04X)", sw);
+        PrintAndLogEx(ERR, "Internal Authenticate " _RED_("failed") " ( SW=%04X )", sw);
         return PM3_ESOFT;
     }
 
     // Strip SW from response data
     int resp_data_len = resplen - 2;
-    PrintAndLogEx(SUCCESS, "Internal Authenticate " _GREEN_("ok") " (SW=%04X)", sw);
+    PrintAndLogEx(SUCCESS, "Internal Authenticate " _GREEN_("ok") " ( SW=%04X )", sw);
 
     if (verbose)
         PrintAndLogEx(INFO, "Response data: %s", sprint_hex(response, resp_data_len));
@@ -10470,11 +10573,11 @@ static int duox_intauth_exchange(bool apdu_logging, bool verbose, uint8_t keynum
         idx += tlen;
     }
     if (!card_random_found) {
-        PrintAndLogEx(ERR, "Failed to parse card random (tag 0x81) from response");
+        PrintAndLogEx(ERR, "Failed to parse card random ( tag 0x81 ) from response");
         return PM3_ESOFT;
     }
     if (!signature_found) {
-        PrintAndLogEx(ERR, "Failed to parse signature (tag 0x82) from response");
+        PrintAndLogEx(ERR, "Failed to parse signature ( tag 0x82 ) from response");
         return PM3_ESOFT;
     }
 
@@ -10515,27 +10618,27 @@ static int duox_intauth_verify_sig(bool verbose, const uint8_t *pubkey_point,
 static int CmdHF14ADesIntAuth(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes intauth",
-                  "Perform ISO Internal Authenticate (ECDSA challenge-response) on MIFARE DUOX.\n"
+                  "Perform ISO Internal Authenticate ( ECDSA challenge-response ) on MIFARE DUOX.\n"
                   "Card signs a fresh challenge to prove it possesses its private key.\n"
                   "Optionally verifies the card's ECDSA-P256 signature with a given public key.",
-                  "hf mfdes intauth                                    -> authenticate with default AID (000000), random challenge\n"
+                  "hf mfdes intauth                                    -> authenticate with default AID ( 000000 ), random challenge\n"
                   "hf mfdes intauth --aid D61CF5                       -> explicit AID\n"
                   "hf mfdes intauth --isoid DF01                       -> select by ISO DF FID\n"
                   "hf mfdes intauth --dfname D2760000850100            -> select by DF name\n"
                   "hf mfdes intauth -d 00112233445566778899AABBCCDDEEFF -> explicit 16-byte challenge\n"
-                  "hf mfdes intauth -p 04AABB...                       -> verify signature with given EC public key (hex, PEM, DER, file path)\n"
+                  "hf mfdes intauth -p 04AABB...                       -> verify signature with given EC public key ( hex, PEM, DER, file path )\n"
                   "hf mfdes intauth -n 1                               -> use key number 1\n");
 
     void *argtable[] = {
         arg_param_begin,
         arg_lit0("a",  "apdu",      "Show APDU requests and responses"),            // 1
         arg_lit0("v",  "verbose",   "Verbose output"),                              // 2
-        arg_str0("d",  "challenge", "<hex>", "Challenge / RndA (16 bytes, random if omitted)"), // 3
+        arg_str0("d",  "challenge", "<hex>", "Challenge / RndA ( 16 bytes, random if omitted )"), // 3
         arg_str0("p",  "pubkey",    "<hex|pem|der|path>", "EC public key for signature verification"), // 4
-        arg_str0(NULL, "aid",       "<hex>", "Application ID (3 bytes, default 000000)"), // 5
-        arg_int0("n",  "keynum",   "<dec>", "Key number (P2, default 0)"),          // 6
-        arg_str0(NULL, "dfname",   "<hex>", "Application ISO DF Name (1-16 hex bytes)"), // 7
-        arg_str0(NULL, "isoid",    "<hex>", "Application ISO ID / ISO DF FID (2 bytes)"), // 8
+        arg_str0(NULL, "aid",       "<hex>", "Application ID ( 3 bytes, default 000000 )"), // 5
+        arg_int0("n",  "keynum",   "<dec>", "Key number ( P2, default 0 )"),          // 6
+        arg_str0(NULL, "dfname",   "<hex>", "Application ISO DF Name ( 1-16 hex bytes )"), // 7
+        arg_str0(NULL, "isoid",    "<hex>", "Application ISO ID / ISO DF FID ( 2 bytes )"), // 8
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -10584,7 +10687,7 @@ static int CmdHF14ADesIntAuth(const char *Cmd) {
         int pk_res = ensure_ec_public_key(pubkey_input, MBEDTLS_ECP_DP_SECP256R1, pubkey_point, sizeof(pubkey_point));
         if (pk_res != PM3_SUCCESS) {
             PrintAndLogEx(ERR, "Failed to load EC public key");
-            PrintAndLogEx(INFO, "Accepted formats: raw hex (64/65/33 bytes), PEM, DER, base64, or file path");
+            PrintAndLogEx(INFO, "Accepted formats: raw hex ( 64/65/33 bytes ), PEM, DER, base64, or file path");
             return pk_res;
         }
     }
@@ -10642,24 +10745,24 @@ static int CmdHF14ADesVdeSign(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mfdes vdesign",
                   "Perform VDE_ECDSASign on MIFARE DUOX EV charging application.\n"
-                  "Card signs a 32-byte challenge with the EV charging key (KeyNo 0x00).\n"
+                  "Card signs a 32-byte challenge with the EV charging key ( KeyNo 0x00 ).\n"
                   "Optionally verifies the returned ECDSA signature with a BrainpoolP256r1 public key.",
                   "hf mfdes vdesign                                             -> sign random 32-byte challenge using default EV DF name\n"
                   "hf mfdes vdesign --aid 1010F6                                -> select EV app by native AID\n"
                   "hf mfdes vdesign --isoid 00DF                               -> select EV app by ISO DF FID\n"
                   "hf mfdes vdesign --dfname A0000008450000000000000000000001   -> select EV app by ISO DF name\n"
                   "hf mfdes vdesign -d 00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF -> explicit 32-byte challenge\n"
-                  "hf mfdes vdesign -p 04A7C6...                                -> verify signature with given EC public key (hex, PEM, DER, file path)\n");
+                  "hf mfdes vdesign -p 04A7C6...                                -> verify signature with given EC public key ( hex, PEM, DER, file path )\n");
 
     void *argtable[] = {
         arg_param_begin,
         arg_lit0("a",  "apdu",      "Show APDU requests and responses"),            // 1
         arg_lit0("v",  "verbose",   "Verbose output"),                              // 2
-        arg_str0("d",  "challenge", "<hex>", "Challenge to sign (32 bytes, random if omitted)"), // 3
+        arg_str0("d",  "challenge", "<hex>", "Challenge to sign ( 32 bytes, random if omitted )"), // 3
         arg_str0("p",  "pubkey",    "<hex|pem|der|path>", "BrainpoolP256r1 public key for signature verification"), // 4
-        arg_str0(NULL, "aid",       "<hex>", "Application ID (3 bytes, native DESFire select)"), // 5
-        arg_str0(NULL, "isoid",     "<hex>", "Application ISO ID / ISO DF FID (2 bytes)"), // 6
-        arg_str0(NULL, "dfname",    "<hex>", "Application ISO DF Name (1-16 hex bytes, default EV DF name)"), // 7
+        arg_str0(NULL, "aid",       "<hex>", "Application ID ( 3 bytes, native DESFire select )"), // 5
+        arg_str0(NULL, "isoid",     "<hex>", "Application ISO ID / ISO DF FID ( 2 bytes )"), // 6
+        arg_str0(NULL, "dfname",    "<hex>", "Application ISO DF Name ( 1-16 hex bytes, default EV DF name )"), // 7
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -10696,7 +10799,7 @@ static int CmdHF14ADesVdeSign(const char *Cmd) {
         int pk_res = ensure_ec_public_key(pubkey_input, MBEDTLS_ECP_DP_BP256R1, pubkey_point, sizeof(pubkey_point));
         if (pk_res != PM3_SUCCESS) {
             PrintAndLogEx(ERR, "Failed to load BrainpoolP256r1 public key");
-            PrintAndLogEx(INFO, "Accepted formats: raw hex (64/65/33 bytes), PEM, DER, base64, or file path");
+            PrintAndLogEx(INFO, "Accepted formats: raw hex ( 64/65/33 bytes ), PEM, DER, base64, or file path");
             return pk_res;
         }
     }
@@ -10740,7 +10843,7 @@ static int CmdHF14ADesVdeSign(const char *Cmd) {
     int resplen = 0;
     int res = ExchangeAPDU14a(encoded, encoded_len, false, true, response, sizeof(response), &resplen);
     if (res != PM3_SUCCESS) {
-        PrintAndLogEx(ERR, "APDU exchange " _RED_("failed") " (%d)", res);
+        PrintAndLogEx(ERR, "APDU exchange " _RED_("failed") " ( %d )", res);
         DropField();
         return res;
     }
@@ -10757,7 +10860,7 @@ static int CmdHF14ADesVdeSign(const char *Cmd) {
 
     uint16_t sw = get_sw(response, resplen);
     if (sw != ISO7816_OK) {
-        PrintAndLogEx(ERR, "VDE_ECDSASign " _RED_("failed") " (%04X - %s)", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
+        PrintAndLogEx(ERR, "VDE_ECDSASign " _RED_("failed") " ( %04X - %s )", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
         return PM3_ESOFT;
     }
 
@@ -10770,7 +10873,7 @@ static int CmdHF14ADesVdeSign(const char *Cmd) {
     uint8_t signature_rs[DUOX_VDE_SIG_LEN] = {0};
     memcpy(signature_rs, response, sizeof(signature_rs));
 
-    PrintAndLogEx(SUCCESS, "VDE_ECDSASign " _GREEN_("ok") " (SW=%04X)", sw);
+    PrintAndLogEx(SUCCESS, "VDE_ECDSASign " _GREEN_("ok") " ( SW=%04X )", sw);
     if (verbose)
         PrintAndLogEx(INFO, "Signature.... %s", sprint_hex_inrow(signature_rs, sizeof(signature_rs)));
     PrintAndLogEx(INFO, "Signature r.. " _YELLOW_("%s"), sprint_hex_inrow(signature_rs, DUOX_VDE_SIG_LEN / 2));
@@ -10997,7 +11100,7 @@ static int mfdes_read_cert_file_desfire(const DesfireContext_t *base_dctx, Desfi
         if (auth_needed) {
             PrintAndLogEx(INFO, "File settings indicate authentication is needed; retrying with authentication");
         } else {
-            PrintAndLogEx(WARNING, "Unauthenticated ReadFile failed (%d); retrying with authentication", res);
+            PrintAndLogEx(WARNING, "Unauthenticated ReadFile failed ( %d ); retrying with authentication", res);
         }
     }
 
@@ -11162,7 +11265,7 @@ static int duox_vde_sign_exchange(bool apdu_logging, bool verbose,
     int resplen = 0;
     int res = ExchangeAPDU14a(encoded, encoded_len, false, true, response, sizeof(response), &resplen);
     if (res != PM3_SUCCESS) {
-        PrintAndLogEx(ERR, "APDU exchange " _RED_("failed") " (%d)", res);
+        PrintAndLogEx(ERR, "APDU exchange " _RED_("failed") " ( %d )", res);
         return res;
     }
 
@@ -11177,7 +11280,7 @@ static int duox_vde_sign_exchange(bool apdu_logging, bool verbose,
 
     uint16_t sw = get_sw(response, resplen);
     if (sw != ISO7816_OK) {
-        PrintAndLogEx(ERR, "VDE_ECDSASign " _RED_("failed") " (%04X - %s)", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
+        PrintAndLogEx(ERR, "VDE_ECDSASign " _RED_("failed") " ( %04X - %s )", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
         return PM3_ESOFT;
     }
 
@@ -11188,7 +11291,7 @@ static int duox_vde_sign_exchange(bool apdu_logging, bool verbose,
     }
 
     memcpy(signature_rs, response, DUOX_VDE_SIG_LEN);
-    PrintAndLogEx(SUCCESS, "VDE_ECDSASign " _GREEN_("ok") " (SW=%04X)", sw);
+    PrintAndLogEx(SUCCESS, "VDE_ECDSASign " _GREEN_("ok") " ( SW=%04X )", sw);
     if (verbose) {
         PrintAndLogEx(INFO, "Signature.... %s", sprint_hex_inrow(signature_rs, DUOX_VDE_SIG_LEN));
     }
@@ -11437,7 +11540,7 @@ static int CmdHF14ADesVerifyCert(const char *Cmd) {
                   "hf mfdes verifycert orig --ca nxp-orig-e200\n"
                   "hf mfdes verifycert vde --ca skip\n"
                   "hf mfdes verifycert --fid 01 --ca ./rootca.pem --ca ./backup_root.der\n"
-                  "hf mfdes verifycert --fid 01 --ca 04AABB... (public key)\n"
+                  "hf mfdes verifycert --fid 01 --ca 04AABB... ( public key )\n"
                   "hf mfdes verifycert --fid 01 --keyaid 123456 --keyidx 2");
 
     void *argtable[] = {
@@ -11447,24 +11550,24 @@ static int CmdHF14ADesVerifyCert(const char *Cmd) {
         arg_lit0("v",  "verbose",   "Verbose output"), // 3
         arg_int0("n",  "keyno",     "<dec>", "Key number for DESFire authentication"), // 4
         arg_str0("t",  "algo",      "<DES|2TDEA|3TDEA|AES>",  "DESFire auth crypt algo"), // 5
-        arg_str0("k",  "key",       "<hex>", "Key for authenticate (8|16|24 hex bytes)"), // 6
-        arg_str0(NULL, "kdf",       "<none|AN10922|gallagher>", "Key Derivation Function (KDF)"), // 7
-        arg_str0("i",  "kdfi",      "<hex>", "KDF input (1-31 hex bytes)"), // 8
+        arg_str0("k",  "key",       "<hex>", "Key for authenticate ( 8|16|24 hex bytes )"), // 6
+        arg_str0(NULL, "kdf",       "<none|AN10922|gallagher>", "Key Derivation Function ( KDF )"), // 7
+        arg_str0("i",  "kdfi",      "<hex>", "KDF input ( 1-31 hex bytes )"), // 8
         arg_str0("m",  "cmode",     "<plain|mac|encrypt>", "Communication mode"), // 9
         arg_str0("c",  "ccset",     "<native|niso|iso>", "Communication command set"), // 10
-        arg_str0(NULL, "schann",    "<ev2>", "Secure channel (verifycert supports only ev2 for auth)"), // 11
-        arg_str0(NULL, "aid",       "<hex>", "Certificate application ID (3 bytes)"), // 12
-        arg_str0(NULL, "isoid",     "<hex>", "Certificate application ISO DF ID (2 bytes)"), // 13
-        arg_str0(NULL, "dfname",    "<hex>", "Certificate application DF name (1-16 bytes)"), // 14
-        arg_str0(NULL, "fid",       "<hex>", "Certificate file ID (1 byte)"), // 15
+        arg_str0(NULL, "schann",    "<ev2>", "Secure channel ( verifycert supports only ev2 for auth )"), // 11
+        arg_str0(NULL, "aid",       "<hex>", "Certificate application ID ( 3 bytes )"), // 12
+        arg_str0(NULL, "isoid",     "<hex>", "Certificate application ISO DF ID ( 2 bytes )"), // 13
+        arg_str0(NULL, "dfname",    "<hex>", "Certificate application DF name ( 1-16 bytes )"), // 14
+        arg_str0(NULL, "fid",       "<hex>", "Certificate file ID ( 1 byte )"), // 15
         arg_lit0(NULL, "no-auth",   "Read certificate file without authentication"), // 16
         arg_strn(NULL, "ca", "<name|cert|pubkey|path|skip>", 0, MFDES_VERIFYCERT_MAX_CAS, "CA input, or `skip` to skip validation"), // 17
-        arg_str0(NULL, "keyaid",    "<hex>", "Key application ID (default: cert app)"), // 18
-        arg_str0(NULL, "keyisoid",  "<hex>", "Key application ISO DF ID (2 bytes)"), // 19
-        arg_str0(NULL, "keydfname", "<hex>", "Key application DF name (default: cert app)"), // 20
-        arg_int0(NULL, "keyidx",    "<dec>", "Key index for possession verification (profile default)"), // 21
-        arg_str0(NULL, "validatemethod", "<auto|intauth|vde|skip>", "Key possession verification method (default: profile/auto)"), // 22
-        arg_str0(NULL, "readmethod", "<auto|desfire>", "Certificate read method (reserved for future methods)"), // 23
+        arg_str0(NULL, "keyaid",    "<hex>", "Key application ID ( default: cert app )"), // 18
+        arg_str0(NULL, "keyisoid",  "<hex>", "Key application ISO DF ID ( 2 bytes )"), // 19
+        arg_str0(NULL, "keydfname", "<hex>", "Key application DF name ( default: cert app )"), // 20
+        arg_int0(NULL, "keyidx",    "<dec>", "Key index for possession verification ( profile default )"), // 21
+        arg_str0(NULL, "validatemethod", "<auto|intauth|vde|skip>", "Key possession verification method ( default: profile/auto )"), // 22
+        arg_str0(NULL, "readmethod", "<auto|desfire>", "Certificate read method ( reserved for future methods )"), // 23
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -11531,7 +11634,7 @@ static int CmdHF14ADesVerifyCert(const char *Cmd) {
         return PM3_EINVARG;
     }
     if (cert_fid == MFDES_VERIFYCERT_NO_FID || cert_fid > 0x1F) {
-        PrintAndLogEx(ERR, "File number range is invalid (exp 0x00 - 0x1f), got 0x%02x", cert_fid);
+        PrintAndLogEx(ERR, "File number range is invalid ( exp 0x00 - 0x1f ), got 0x%02x", cert_fid);
         CLIParserFree(ctx);
         return PM3_EINVARG;
     }
@@ -11569,7 +11672,7 @@ static int CmdHF14ADesVerifyCert(const char *Cmd) {
     int ca_input_count = arg_get_str(ctx, 17)->count;
     bool ca_validation_skipped = false;
     if (ca_input_count > MFDES_VERIFYCERT_MAX_CAS) {
-        PrintAndLogEx(ERR, "Too many --ca options (%d), max %d", ca_input_count, MFDES_VERIFYCERT_MAX_CAS);
+        PrintAndLogEx(ERR, "Too many --ca options ( %d ), max %d", ca_input_count, MFDES_VERIFYCERT_MAX_CAS);
         CLIParserFree(ctx);
         return PM3_EINVARG;
     }
@@ -11723,7 +11826,7 @@ static int CmdHF14ADesVerifyCert(const char *Cmd) {
                                                     !ca_validation_skipped,
                                                     verbose, &cert_info, &matched_ca_index);
         } else if (verbose) {
-            PrintAndLogEx(INFO, "Default AES authenticated retry did not return certificate data (%d)", read_res);
+            PrintAndLogEx(INFO, "Default AES authenticated retry did not return certificate data ( %d )", read_res);
         }
     }
 
@@ -11740,14 +11843,14 @@ static int CmdHF14ADesVerifyCert(const char *Cmd) {
                           ? "Certificate parsed, but public key extraction failed"
                           : "Certificate parsed, but signature validation failed with CA entries");
         } else {
-            PrintAndLogEx(ERR, "Certificate validation failed (%d)", res);
+            PrintAndLogEx(ERR, "Certificate validation failed ( %d )", res);
         }
         retval = res;
         goto out;
     }
 
     if (ca_validation_skipped) {
-        PrintAndLogEx(WARNING, "Certificate signature validation skipped (--ca skip)");
+        PrintAndLogEx(WARNING, "Certificate signature validation skipped ( --ca skip )");
     } else {
         const duox_certificate_anchor_t *matched_ca = &ca_list[matched_ca_index];
         const char *verified_ca_name = duox_certificate_anchor_display_name(matched_ca);
@@ -11807,7 +11910,7 @@ static int CmdHF14ADesTest(const char *Cmd) {
 
 static command_t CommandTable[] = {
     {"help",             CmdHelp,                     AlwaysAvailable, "This help"},
-    {"list",             CmdHF14ADesList,             AlwaysAvailable, "List DESFire (ISO 14443A) history"},
+    {"list",             CmdHF14ADesList,             AlwaysAvailable, "List DESFire ( ISO 14443A ) history"},
     {"-----------",      CmdHelp,                     IfPm3Iso14443a,  "---------------------- " _CYAN_("General") " ----------------------"},
     {"auth",             CmdHF14ADesAuth,             IfPm3Iso14443a,  "MIFARE DesFire Authentication"},
     {"chk",              CmdHF14aDesChk,              IfPm3Iso14443a,  "Check keys"},
@@ -11860,14 +11963,14 @@ static command_t CommandTable[] = {
     {"chfilesettings",   CmdHF14ADesChFileSettings,   IfPm3Iso14443a,  "Change file settings"},
     {"read",             CmdHF14ADesReadData,         IfPm3Iso14443a,  "Read data from standard/backup/record/value/mac file"},
     {"write",            CmdHF14ADesWriteData,        IfPm3Iso14443a,  "Write data to standard/backup/record/value file"},
-    {"value",            CmdHF14ADesValueOperations,  IfPm3Iso14443a,  "Operations with value file (get/credit/limited credit/debit/clear)"},
+    {"value",            CmdHF14ADesValueOperations,  IfPm3Iso14443a,  "Operations with value file ( get/credit/limited credit/debit/clear )"},
     {"clearrecfile",     CmdHF14ADesClearRecordFile,  IfPm3Iso14443a,  "Clear record File"},
     {"makemfclicense",   CmdHF14ADesMakeMFCLicense,   AlwaysAvailable, "Generate a Mifare Classic license for DESFire EV3C"},
     {"createmfcmapping", CmdHF14ADesCreateMFCMapping, IfPm3Iso14443a,  "Create a Mifare Classic mapping on a DESFire EV3C"},
     {"-----------",      CmdHelp,                     IfPm3Iso14443a,  "----------------------- " _CYAN_("DUOX") " ------------------------"},
     {"verifycert",       CmdHF14ADesVerifyCert,       IfPm3Iso14443a,  "Validate cert from file and verify key possession"},
-    {"intauth",          CmdHF14ADesIntAuth,          IfPm3Iso14443a,  "ISO Internal Authenticate (ECDSA challenge-response)"},
-    {"vdesign",          CmdHF14ADesVdeSign,          IfPm3Iso14443a,  "VDE ECDSASign (EV charging signature over 32-byte challenge)"},
+    {"intauth",          CmdHF14ADesIntAuth,          IfPm3Iso14443a,  "ISO Internal Authenticate ( ECDSA challenge-response )"},
+    {"vdesign",          CmdHF14ADesVdeSign,          IfPm3Iso14443a,  "VDE ECDSASign ( EV charging signature over 32-byte challenge )"},
     {"-----------",      CmdHelp,                     IfPm3Iso14443a,  "----------------------- " _CYAN_("System") " -----------------------"},
     {"test",             CmdHF14ADesTest,             AlwaysAvailable, "Regression crypto tests"},
     {NULL, NULL, NULL, NULL}

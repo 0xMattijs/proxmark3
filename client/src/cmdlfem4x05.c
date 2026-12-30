@@ -17,6 +17,7 @@
 //-----------------------------------------------------------------------------
 
 #include "cmdlfem4x05.h"
+#include "cmdlfem.h"         // em_print_no_tag
 
 #include <stdio.h>
 #include <string.h>
@@ -71,6 +72,7 @@ static int CmdEM4x05CloneHelp(const char *Cmd) {
     CLIExecWithReturn(ctx, Cmd, argtable, true);
     CLIParserFree(ctx);
     PrintAndLogEx(NORMAL, "For cloning specific techs on EM4305/4469 tags, see commands available in corresponding LF sub-menus, e.g.:");
+    PrintAndLogEx(NORMAL, _GREEN_("lf avid clone --em"));
     PrintAndLogEx(NORMAL, _GREEN_("lf awid clone --em"));
     PrintAndLogEx(NORMAL, _GREEN_("lf destron clone --em"));
     PrintAndLogEx(NORMAL, _GREEN_("lf em 410x clone --em"));
@@ -171,7 +173,7 @@ static bool em4x05_download_samples(void) {
     // 8 bit preamble + 32 bit word response (max clock (128) * 40bits = 5120 samples)
     uint8_t got[6000];
     if (!GetFromDevice(BIG_BUF, got, sizeof(got), 0, NULL, 0, NULL, 2500, false)) {
-        PrintAndLogEx(WARNING, "(em_download_samples) command execution time out");
+        PrintAndLogEx(WARNING, "( em_download_samples ) command execution time out");
         return false;
     }
 
@@ -334,6 +336,25 @@ static int em4x05_setdemod_buffer(uint32_t *word, size_t idx) {
 // FSK, PSK, ASK/MANCHESTER, ASK/BIPHASE, ASK/DIPHASE, NRZ
 // should cover 90% of known used configs
 // the rest will need to be manually demoded for now...
+// a T55xx in EM410x mode restarts its read after the command, its header
+// demodulated as biphase looks like the EM4x05 error preamble
+static bool em4x05_demod_is_em410x(void) {
+    if (g_DemodBufferLen < 64) {
+        return false;
+    }
+
+    // the capture is shorter than two frames, the last 64 bits twice hold a whole one
+    uint8_t bits[128];
+    memcpy(bits, g_DemodBuffer + g_DemodBufferLen - 64, 64);
+    memcpy(bits + 64, bits, 64);
+
+    size_t size = sizeof(bits);
+    size_t idx = 0;
+    uint32_t hi = 0;
+    uint64_t lo = 0;
+    return (Em410xDecode(bits, &size, &idx, &hi, &lo) > 0);
+}
+
 static int em4x05_demod_resp(uint32_t *word, bool onlyPreamble) {
     *word = 0;
     int res;
@@ -347,6 +368,10 @@ static int em4x05_demod_resp(uint32_t *word, bool onlyPreamble) {
             if (res == PM3_EFAILED)
                 // go on, maybe it's false positive and another modulation will work
                 found_err = true;
+            else if (em4x05_demod_is_em410x()) {
+                PrintAndLogEx(DEBUG, "DEBUG: EM410x data, not an EM4x05 answer");
+                return PM3_ESOFT;
+            }
         }
         if (detectASK_BI()) {
             res = doPreambleSearch(&idx);
@@ -440,22 +465,25 @@ int em4x05_clone_tag(uint32_t *blockdata, uint8_t numblocks, uint32_t pwd, bool 
 
         res = em4x05_write_word_ext(4 + i, pwd, use_pwd, blockdata[i]);
         if (res != PM3_SUCCESS) {
-            PrintAndLogEx(FAILED, "(em4x05_clone_tag) Time out writing to tag");
+            PrintAndLogEx(FAILED, "( em4x05_clone_tag ) Time out writing to tag");
             return res;
         }
     }
 
     res = 0;
     for (int8_t i = 0; i < numblocks; i++) {
-        if (em4x05_verify_write(4 + i, use_pwd, pwd, blockdata[i]) == false) {
+        if (em4x05_verify_write(4 + i, pwd, use_pwd, blockdata[i]) == false) {
             res++;
         }
     }
 
-    if (res == 0)
+    if (res == 0) {
         PrintAndLogEx(SUCCESS, "Data written and verified");
+        return PM3_SUCCESS;
+    }
 
-    return PM3_SUCCESS;
+    PrintAndLogEx(FAILED, "Cloning ( " _RED_("fail") " )");
+    return PM3_ESOFT;
 }
 
 static int em4x05_login_ext(uint32_t pwd) {
@@ -468,7 +496,7 @@ static int em4x05_login_ext(uint32_t pwd) {
     SendCommandNG(CMD_LF_EM4X_LOGIN, (uint8_t *)&payload, sizeof(payload));
     PacketResponseNG resp;
     if (WaitForResponseTimeout(CMD_LF_EM4X_LOGIN, &resp, 10000) == false) {
-        PrintAndLogEx(WARNING, "(em4x05_login_ext) timeout while waiting for reply");
+        PrintAndLogEx(WARNING, "( em4x05_login_ext ) timeout while waiting for reply");
         return PM3_ETIMEOUT;
     }
 
@@ -491,7 +519,7 @@ int em4x05_read_word_ext(uint8_t addr, uint32_t pwd, bool use_pwd, uint32_t *wor
     SendCommandNG(CMD_LF_EM4X_READWORD, (uint8_t *)&payload, sizeof(payload));
     PacketResponseNG resp;
     if (WaitForResponseTimeout(CMD_LF_EM4X_READWORD, &resp, 10000) == false) {
-        PrintAndLogEx(WARNING, "(em4x05_read_word_ext) timeout while waiting for reply");
+        PrintAndLogEx(WARNING, "( em4x05_read_word_ext ) timeout while waiting for reply");
         return PM3_ETIMEOUT;
     }
 
@@ -1133,8 +1161,8 @@ int CmdEM4x05Dump(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("p", "pwd", "<hex>", "password (00000000)"),
-        arg_str0("f", "file", "<fn>", "override filename prefix (optional).  Default is based on UID/Serial"),
+        arg_str0("p", "pwd", "<hex>", "password ( 00000000 )"),
+        arg_str0("f", "file", "<fn>", "override filename prefix ( optional ).  Default is based on UID/Serial"),
         arg_lit0(NULL, "ns", "no save to file"),
         arg_param_end
     };
@@ -1152,6 +1180,7 @@ int CmdEM4x05Dump(const char *Cmd) {
     // read word 0 (chip info)
     // block 0 can be read even without a password.
     if (em4x05_isblock0(&block0) == false) {
+        em_print_no_tag();
         return PM3_ESOFT;
     }
 
@@ -1181,10 +1210,10 @@ int CmdEM4x05Dump(const char *Cmd) {
         if (res == PM3_SUCCESS) {
             PrintAndLogEx(SUCCESS, "Password ( " _GREEN_("ok") " )");
         } else if (res == PM3_EFAILED) {
-            PrintAndLogEx(WARNING, "Password ( " _RED_("fail") "), will try without password");
+            PrintAndLogEx(WARNING, "Password ( " _RED_("fail") " ), will try without password");
             usePwd = false;
         } else {
-            PrintAndLogEx(WARNING, "Login attempt: no answer from tag");
+            em_print_no_tag();
             return res;
         }
     }
@@ -1326,7 +1355,7 @@ int CmdEM4x05Read(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_int1("a", "addr", "<dec>", "memory address to read. (0-15)"),
+        arg_int1("a", "addr", "<dec>", "memory address to read. ( 0-15 )"),
         arg_str0("p", "pwd", "<hex>", "optional - password, 4 bytes hex"),
         arg_param_end
     };
@@ -1358,7 +1387,7 @@ int CmdEM4x05Read(const char *Cmd) {
     else if (status == PM3_EFAILED)
         PrintAndLogEx(ERR, "Tag denied Read operation");
     else
-        PrintAndLogEx(WARNING, "No answer from tag");
+        em_print_no_tag();
     return status;
 }
 
@@ -1373,9 +1402,9 @@ int CmdEM4x05Write(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_int0("a", "addr", "<dec>", "memory address to write to. (0-13)"),
-        arg_str1("d", "data", "<hex>", "data to write (4 hex bytes)"),
-        arg_str0("p", "pwd", "<hex>", "password (4 hex bytes)"),
+        arg_int0("a", "addr", "<dec>", "memory address to write to. ( 0-13 )"),
+        arg_str1("d", "data", "<hex>", "data to write ( 4 hex bytes )"),
+        arg_str0("p", "pwd", "<hex>", "password ( 4 hex bytes )"),
         arg_lit0(NULL, "po", "protect operation"),
         arg_param_end
     };
@@ -1449,8 +1478,10 @@ int CmdEM4x05Write(const char *Cmd) {
         PrintAndLogEx(SUCCESS, "Data written and verified");
     else if (status == PM3_EFAILED)
         PrintAndLogEx(ERR, "Tag denied " _RED_("%s") " operation", protect_operation ? "Protect" : "Write");
-    else
-        PrintAndLogEx(DEBUG, "No answer from tag");
+    else {
+        em_print_no_tag();
+        return status;
+    }
 
     PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("lf em 4x05 read") "` to verify");
     return status;
@@ -1469,7 +1500,7 @@ int CmdEM4x05Wipe(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_lit0(NULL, "4205", "target chip type EM 4205"),
-        arg_lit0(NULL, "4305", "target chip type EM 4305 (default)"),
+        arg_lit0(NULL, "4305", "target chip type EM 4305 ( default )"),
         arg_lit0(NULL, "4369", "target chip type EM 4369"),
         arg_lit0(NULL, "4469", "target chip type EM 4469"),
         arg_str0("p", "pwd", "<hex>", "optional - password, 4 bytes hex"),
@@ -1489,6 +1520,13 @@ int CmdEM4x05Wipe(const char *Cmd) {
     if (foo > 1) {
         PrintAndLogEx(ERR, "Can't target multiple chip types at the same time");
         return PM3_EINVARG;
+    }
+
+    // block 0 can be read even without a password
+    uint32_t block0 = 0;
+    if (em4x05_isblock0(&block0) == false) {
+        em_print_no_tag();
+        return PM3_ESOFT;
     }
 
     uint8_t addr = 0;
@@ -1555,6 +1593,146 @@ int CmdEM4x05Wipe(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+// write a word and check the tag acknowledged it
+static int em4x05_write_word_ack(uint8_t addr, uint32_t pwd, bool use_pwd, uint32_t data) {
+    int res = em4x05_write_word_ext(addr, pwd, use_pwd, data);
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    if (em4x05_download_samples() == false) {
+        return PM3_ENODATA;
+    }
+
+    uint32_t dummy = 0;
+    return em4x05_demod_resp(&dummy, true);
+}
+
+static int CmdEM4x05Restore(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "lf em 4x05 restore",
+                  "Restore a EM4205/4305/4369/4469 dump file onto a tag. Tag must be on antenna.\n"
+                  "Writes the user blocks, then password, then config.\n"
+                  "Info, UID/Serial and protection words are not written.",
+                  "lf em 4x05 restore -f lf-4x05-01020304-dump.json\n"
+                  "lf em 4x05 restore -f lf-4x05-01020304-dump.bin -p 11223344   -> tag currently has password 11223344"
+                 );
+
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str1("f", "file", "<fn>", "Specify a filename for dump file"),
+        arg_str0("p", "pwd", "<hex>", "current tag password ( 4 hex bytes )"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    int fnlen = 0;
+    char filename[FILE_PATH_SIZE] = {0};
+    CLIParamStrToBuf(arg_get_str(ctx, 1), (uint8_t *)filename, FILE_PATH_SIZE, &fnlen);
+
+    uint32_t pwd = 0;
+    int res = arg_get_u32_hexstr_def_nlen(ctx, 2, 0, &pwd, 4, true);
+    CLIParserFree(ctx);
+
+    if (res == 0 || res == 2) {
+        PrintAndLogEx(WARNING, "Password must be 4 hex bytes");
+        return PM3_EINVARG;
+    }
+    bool use_pwd = (res == 1);
+
+    // read dump file
+    uint32_t data[16] = {0};
+    uint8_t *dump = NULL;
+    size_t bytes_read = 0;
+    res = pm3_load_dump(filename, (void **)&dump, &bytes_read, sizeof(data));
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    if (bytes_read != sizeof(data)) {
+        PrintAndLogEx(FAILED, "Dump must be %zu bytes, got %zu", sizeof(data), bytes_read);
+        free(dump);
+        return PM3_EFILE;
+    }
+
+    // file words are MSB first
+    for (uint8_t i = 0; i < ARRAYLEN(data); i++) {
+        data[i] = bytes_to_num(dump + (i * EM4X05_BLOCK_SIZE), EM4X05_BLOCK_SIZE);
+    }
+    free(dump);
+
+    uint32_t block0 = 0;
+    if (em4x05_isblock0(&block0) == false) {
+        em_print_no_tag();
+        return PM3_ESOFT;
+    }
+
+    PrintAndLogEx(INFO, "Found a " _GREEN_("%s") " tag", em_get_card_str(block0));
+    PrintAndLogEx(INFO, "Dump is from a " _YELLOW_("%s") " tag", em_get_card_str(data[0]));
+
+    // EM4x05 and EM4x69 have different memory layouts
+    em_tech_type_t card_type = em_get_card_type(block0);
+    em_tech_type_t dump_type = em_get_card_type(data[0]);
+    bool card_4x69 = (card_type == EM_4369 || card_type == EM_4469);
+    bool dump_4x69 = (dump_type == EM_4369 || dump_type == EM_4469);
+    if (card_4x69 != dump_4x69) {
+        PrintAndLogEx(FAILED, "Dump and tag memory layouts differ, aborting");
+        return PM3_EINVARG;
+    }
+
+    if (use_pwd) {
+        res = em4x05_login_ext(pwd);
+        if (res == PM3_EFAILED) {
+            PrintAndLogEx(FAILED, "Password ( " _RED_("fail") " )");
+            return res;
+        } else if (res != PM3_SUCCESS) {
+            em_print_no_tag();
+            return res;
+        }
+        PrintAndLogEx(SUCCESS, "Password ( " _GREEN_("ok") " )");
+    }
+
+    // config last, it may turn on login
+    uint8_t blocks[16] = {0};
+    uint8_t n = 0;
+    if (card_4x69) {
+        for (uint8_t addr = 5; addr < 16; addr++) {
+            blocks[n++] = addr;
+        }
+    } else {
+        blocks[n++] = 3;
+        for (uint8_t addr = 5; addr < EM4305_PROT1_BLOCK; addr++) {
+            blocks[n++] = addr;
+        }
+    }
+    blocks[n++] = EM_PWD_BLOCK;
+    blocks[n++] = EM_CONFIG_BLOCK;
+
+    if (data[EM_PWD_BLOCK] == 0) {
+        PrintAndLogEx(INFO, "Password block is all zeros, might be filler data");
+    }
+
+    for (uint8_t i = 0; i < n; i++) {
+        uint8_t addr = blocks[i];
+        res = em4x05_write_word_ack(addr, pwd, use_pwd, data[addr]);
+        if (res != PM3_SUCCESS) {
+            PrintAndLogEx(FAILED, "Block %02u... %08X ( " _RED_("fail") " )", addr, data[addr]);
+            return res;
+        }
+        PrintAndLogEx(SUCCESS, "Block %02u... %08X ( " _GREEN_("ok") " )", addr, data[addr]);
+
+        // later writes log in with the new password
+        if (addr == EM_PWD_BLOCK) {
+            pwd = data[addr];
+        }
+    }
+
+    PrintAndLogEx(SUCCESS, "Restore ( " _GREEN_("ok") " )");
+    PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("lf em 4x05 dump") "` to verify");
+    PrintAndLogEx(NORMAL, "");
+    return PM3_SUCCESS;
+}
+
 int CmdEM4x05Info(const char *Cmd) {
 
     CLIParserContext *ctx;
@@ -1587,6 +1765,7 @@ int CmdEM4x05Info(const char *Cmd) {
     // read word 0 (chip info)
     // block 0 can be read even without a password.
     if (em4x05_isblock0(&block0) == false) {
+        em_print_no_tag();
         return PM3_ESOFT;
     }
 
@@ -1603,7 +1782,7 @@ int CmdEM4x05Info(const char *Cmd) {
     // read word 4 (config block)
     // needs password if one is set
     if (em4x05_read_word_ext(EM_CONFIG_BLOCK, pwd, use_pwd, &word) != PM3_SUCCESS) {
-        PrintAndLogEx(DEBUG, "(CmdEM4x05Info) failed to read CONFIG BLOCK");
+        PrintAndLogEx(DEBUG, "( CmdEM4x05Info ) failed to read CONFIG BLOCK");
         return PM3_ESOFT;
     }
 
@@ -1703,7 +1882,8 @@ int CmdEM4x05Chk(const char *Cmd) {
             PrintAndLogEx(SUCCESS, "found valid password [ " _GREEN_("%08"PRIX32) " ]", pwd);
             found = true;
         } else if (status != PM3_EFAILED) {
-            PrintAndLogEx(WARNING, "no answer from tag");
+            em_print_no_tag();
+            return status;
         }
     }
 
@@ -1747,7 +1927,9 @@ int CmdEM4x05Chk(const char *Cmd) {
                 found = true;
                 break;
             } else if (status != PM3_EFAILED) {
-                PrintAndLogEx(WARNING, "no answer from tag");
+                em_print_no_tag();
+                free(keyBlock);
+                return status;
             }
         }
     }
@@ -1776,7 +1958,7 @@ int CmdEM4x05Brute(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_str0("s", "start", "<hex>", "Start bruteforce enumeration from this password value"),
-        arg_u64_0("n", NULL, "<dec>", "Stop after having found n candidates. Default: 0 (infinite)"),
+        arg_u64_0("n", NULL, "<dec>", "Stop after having found n candidates. Default: 0 ( infinite )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -1802,7 +1984,7 @@ int CmdEM4x05Brute(const char *Cmd) {
     SendCommandNG(CMD_LF_EM4X_BF, (uint8_t *)&payload, sizeof(payload));
     PacketResponseNG resp;
     if (WaitForResponseTimeout(CMD_LF_EM4X_BF, &resp, 1000) == false) {
-        PrintAndLogEx(WARNING, "(EM4x05 Bruteforce) timeout while waiting for reply");
+        PrintAndLogEx(WARNING, "( EM4x05 Bruteforce ) timeout while waiting for reply");
         return PM3_ETIMEOUT;
     }
     PrintAndLogEx(INFO, "Bruteforce is running on device side, press button to interrupt");
@@ -1878,9 +2060,9 @@ int CmdEM4x05Unlock(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_int0("n", NULL, NULL, "steps to skip"),
-        arg_int0("s", "start", "<us>", "start scan from delay (us)"),
-        arg_int0("e", "end", "<us>", "end scan at delay (us)"),
-        arg_str0("p", "pwd", "<hex>", "password (def 00000000)"),
+        arg_int0("s", "start", "<us>", "start scan from delay ( us )"),
+        arg_int0("e", "end", "<us>", "end scan at delay ( us )"),
+        arg_str0("p", "pwd", "<hex>", "password ( def 00000000 )"),
         arg_lit0("v", "verbose", "verbose output"),
         arg_param_end
     };
@@ -1917,8 +2099,11 @@ int CmdEM4x05Unlock(const char *Cmd) {
     // read word 14
     uint32_t init_14 = 0;
     int res = em4x05_read_word_ext(14, pwd, use_pwd, &init_14);
-    if (res != PM3_SUCCESS) {
+    if (res == PM3_EFAILED) {
         PrintAndLogEx(FAILED, "failed to read word 14\n");
+        return PM3_ENODATA;
+    } else if (res != PM3_SUCCESS) {
+        em_print_no_tag();
         return PM3_ENODATA;
     }
 
@@ -2610,6 +2795,7 @@ static command_t CommandTable[] = {
     {"dump",        CmdEM4x05Dump,      IfPm3Lf,         "Dump EM4x05/EM4x69 tag"},
     {"info",        CmdEM4x05Info,      IfPm3Lf,         "Tag information"},
     {"read",        CmdEM4x05Read,      IfPm3Lf,         "Read word data from EM4x05/EM4x69"},
+    {"restore",     CmdEM4x05Restore,   IfPm3Lf,         "Restore EM4x05/EM4x69 dump file to tag"},
     {"sniff",       CmdEM4x05Sniff,     AlwaysAvailable, "Attempt to recover em4x05 commands from sample buffer"},
     {"unlock",      CmdEM4x05Unlock,    IfPm3Lf,         "Execute tear off against EM4x05/EM4x69"},
     {"view",        CmdEM4x05View,      AlwaysAvailable, "Display content from tag dump file"},

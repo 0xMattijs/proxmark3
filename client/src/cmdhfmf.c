@@ -28,6 +28,7 @@
 #include "mifare/mifaredefault.h"  // mifare default key array
 #include "cliparser.h"             // argtable
 #include "hardnested_bf_core.h"    // SetSIMDInstr
+#include "hardnested_opencl.h"    // GPU/OpenCL backend (opt-in)
 #include "mifare/mad.h"
 #include "nfc/ndef.h"
 #include "protocols.h"
@@ -74,9 +75,11 @@ typedef struct {
 
 static int CmdHelp(const char *Cmd);
 
-static int HFMFAutoPwnSEN(sector_t *e_sector, size_t sector_cnt, const char *suffix, bool no_save) {
+// dict_checked, true when the autopwn dictionary stage has already run on this card
+// dictfile, the user -f dictionary to also try, or NULL
+static int HFMFAutoPwnSEN(sector_t *e_sector, size_t sector_cnt, const char *suffix, bool no_save, bool dict_checked, const char *dictfile) {
     DropField();
-    return HFMFSENRecover(false, false, false, false, 0, 0x1, true, e_sector, sector_cnt, suffix, no_save);
+    return HFMFSENRecover(false, false, false, false, 0, 0x1, dict_checked, e_sector, sector_cnt, suffix, no_save, dictfile);
 }
 
 // look for a known backdoor key which can read block 0
@@ -347,7 +350,7 @@ static void ParseAndPrintSaflokData(const sector_t *sector0_info, const sector_t
         }
 
     } else if (expire_month != 0) { // Allow 0 if it signifies no expiration or error
-        PrintAndLogEx(WARNING, "Saflok: Invalid expiration month (%u) before day rollover", expire_month);
+        PrintAndLogEx(WARNING, "Saflok: Invalid expiration month ( %u ) before day rollover", expire_month);
     }
 
     uint8_t checksum = decodedBA[16];
@@ -356,15 +359,15 @@ static void ParseAndPrintSaflokData(const sector_t *sector0_info, const sector_t
 
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "--- " _CYAN_("Saflok details"));
-    PrintAndLogEx(SUCCESS, "Key Level............. %u (%s)", saflok_key_levels[key_level].level_num, saflok_key_levels[key_level].level_name);
+    PrintAndLogEx(SUCCESS, "Key Level............. %u ( %s )", saflok_key_levels[key_level].level_num, saflok_key_levels[key_level].level_name);
     PrintAndLogEx(SUCCESS, "LED Warning........... %s", led_warning ? "Yes" : "No");
-    PrintAndLogEx(SUCCESS, "Key ID................ %u (0x%02X)", key_id, key_id);
-    PrintAndLogEx(SUCCESS, "Key Record............ %u (0x%04X)", key_record, key_record);
+    PrintAndLogEx(SUCCESS, "Key ID................ %u ( 0x%02X )", key_id, key_id);
+    PrintAndLogEx(SUCCESS, "Key Record............ %u ( 0x%04X )", key_record, key_record);
     PrintAndLogEx(SUCCESS, "Opening Key........... %s", opening_key ? "Yes" : "No");
-    PrintAndLogEx(SUCCESS, "Sequence & Combination: %u (0x%02X)", sequence_combination_number, sequence_combination_number);
+    PrintAndLogEx(SUCCESS, "Sequence & Combination: %u ( 0x%02X )", sequence_combination_number, sequence_combination_number);
     PrintAndLogEx(SUCCESS, "Override Deadbolt..... %s", override_deadbolt ? "Yes" : "No");
     PrintAndLogEx(SUCCESS, "Restricted Weekdays... %s", restricted_weekday_string);
-    PrintAndLogEx(SUCCESS, "Property ID........... %u (0x%04X)", property_id, property_id);
+    PrintAndLogEx(SUCCESS, "Property ID........... %u ( 0x%04X )", property_id, property_id);
     PrintAndLogEx(SUCCESS, "Creation Date......... %04u-%02u-%02u %02u:%02u", creation_year, creation_month, creation_day, creation_hour, creation_minute);
     PrintAndLogEx(SUCCESS, "Expiration Date....... %04u-%02u-%02u %02u:%02u", expire_year, expire_month, expire_day, expiry_hour, expiry_minute);
     PrintAndLogEx(SUCCESS, "Checksum Valid........ ( %s )", checksum_valid ? _GREEN_("ok") : _RED_("fail"));
@@ -390,6 +393,8 @@ static int usage_hf14_keybrute(void) {
 
 int mfc_ev1_print_signature(uint8_t *uid, uint8_t uidlen, uint8_t *signature, int signature_len) {
     int index = originality_check_verify(uid, uidlen, signature, signature_len, PK_MFC);
+    PrintAndLogEx(NORMAL, "");
+    PrintAndLogEx(INFO, "--- " _CYAN_("Tag Signature"));
     return originality_check_print(signature, signature_len, index);
 }
 
@@ -451,6 +456,8 @@ int mf_read_uid(uint8_t *uid, int *uidlen, int *nxptype) {
                                    , select_status
                                    , card.ats_len - ats_hist_pos
                                    , card.ats + ats_hist_pos
+                                   , card.ats_len
+                                   , card.ats
                                    , version_hw_available
                                    , &version_hw
                                   );
@@ -749,12 +756,15 @@ int mf_print_keys(uint16_t n, uint8_t *d) {
         case MIFARE_4K_MAXBLOCK:
             sectors = MIFARE_4K_MAXSECTOR;
             break;
+        case MIFARE_1K_EV1_MAXBLOCK:
+            sectors = MIFARE_1K_EV1_MAXSECTOR;
+            break;
         case MIFARE_1K_MAXBLOCK:
             sectors = MIFARE_1K_MAXSECTOR;
             break;
         default:
             sectors = MIFARE_1K_MAXSECTOR;
-            n = MIFARE_1K_MAXBLOCK;
+            n = MIN(n, MIFARE_1K_MAXBLOCK);
             break;
     }
 
@@ -783,6 +793,12 @@ int mf_print_keys(uint16_t n, uint8_t *d) {
 // MFC dump ,  extract and save the keys to key file
 // assumes n is in number of blocks 0..255
 static int mf_save_keys_from_arr(uint16_t n, uint8_t *d) {
+    // UID for the file name is in block 0
+    if (n == 0) {
+        PrintAndLogEx(WARNING, "No blocks to extract keys from");
+        return PM3_EINVARG;
+    }
+
     uint8_t sectors = 0;
     switch (n) {
         case MIFARE_MINI_MAXBLOCK:
@@ -794,9 +810,13 @@ static int mf_save_keys_from_arr(uint16_t n, uint8_t *d) {
         case MIFARE_4K_MAXBLOCK:
             sectors = MIFARE_4K_MAXSECTOR;
             break;
+        case MIFARE_1K_EV1_MAXBLOCK:
+            sectors = MIFARE_1K_EV1_MAXSECTOR;
+            break;
         case MIFARE_1K_MAXBLOCK:
         default:
             sectors = MIFARE_1K_MAXSECTOR;
+            n = MIN(n, MIFARE_1K_MAXBLOCK);
             break;
     }
 
@@ -934,7 +954,7 @@ static int mf_analyse_st_block(uint8_t blockno, uint8_t *block, bool force) {
         return PM3_SUCCESS;
     }
 
-    PrintAndLogEx(INFO, "Sector trailer (ST) write detected");
+    PrintAndLogEx(INFO, "Sector trailer ( ST ) write detected");
 
     // ensure access right isn't messed up.
     if (mfValidateAccessConditions(&block[6]) == false) {
@@ -971,13 +991,103 @@ static int mf_analyse_st_block(uint8_t blockno, uint8_t *block, bool force) {
     return PM3_SUCCESS;
 }
 
+// key file keys into a read sector trailer, key B only where the card hides it
+static void mfc_dump_trailer_keys(uint8_t *data, const uint8_t *keya, const uint8_t *keyb) {
+    memcpy(data, keya, MIFARE_KEY_SIZE);
+    uint8_t trailer_acl = mf_get_accesscondition(3, &data[6]);
+    if (trailer_acl != 0 && trailer_acl != 1 && trailer_acl != 2) {
+        memcpy(data + 10, keyb, MIFARE_KEY_SIZE);
+    }
+}
+
+// whole card read on the device, same rules as the loop in mfc_read_tag
+static int mfc_read_tag_device(uint8_t *carddata, uint8_t numSectors, uint8_t *keyA, uint8_t *keyB) {
+
+    mf_dump_t payload = {
+        .sectorcnt = numSectors,
+        .retries = MIFARE_SECTOR_RETRY,
+    };
+    memcpy(payload.keya, keyA, numSectors * MIFARE_KEY_SIZE);
+    memcpy(payload.keyb, keyB, numSectors * MIFARE_KEY_SIZE);
+
+    PrintAndLogEx(INFO, "Dumping all blocks from card...");
+
+    clearCommandBuffer();
+    SendCommandNG(CMD_HF_MIFARE_DUMP, (uint8_t *)&payload, sizeof(payload));
+
+    // the device sends WTX while it works
+    PacketResponseNG resp;
+    if (WaitForResponseTimeout(CMD_HF_MIFARE_DUMP, &resp, 2500) == false) {
+        return PM3_ETIMEOUT;
+    }
+
+    if (resp.status != PM3_SUCCESS) {
+        return resp.status;
+    }
+
+    const mf_dump_resp_t *r = (const mf_dump_resp_t *)resp.data.asBytes;
+    uint16_t blocks = mfFirstBlockOfSector(numSectors - 1) + mfNumBlocksPerSector(numSectors - 1);
+    if ((resp.length != sizeof(mf_dump_resp_t)) || (r->blocks != blocks)) {
+        return PM3_ESOFT;
+    }
+
+    uint8_t *data = calloc(blocks * MFBLOCK_SIZE, sizeof(uint8_t));
+    if (data == NULL) {
+        return PM3_EMALLOC;
+    }
+
+    if (GetFromDevice(BIG_BUF, data, blocks * MFBLOCK_SIZE, r->startidx, NULL, 0, NULL, 2500, false) == false) {
+        free(data);
+        return PM3_ETIMEOUT;
+    }
+
+    for (uint8_t sectorNo = 0; sectorNo < numSectors; sectorNo++) {
+
+        if (r->sector_status[sectorNo] & MFDUMP_SECTOR_ACL_FAILED) {
+            PrintAndLogEx(FAILED, "Failed to read access rights for sector %2d  ( fallback to default )", sectorNo);
+        }
+
+        // as the client side loop, a failing key A is not put into the trailer
+        if (r->sector_status[sectorNo] & MFDUMP_SECTOR_KEYA_FAILED) {
+            memset(keyA + (sectorNo * MIFARE_KEY_SIZE), 0x00, MIFARE_KEY_SIZE);
+        }
+
+        for (uint8_t blockNo = 0; blockNo < mfNumBlocksPerSector(sectorNo); blockNo++) {
+
+            uint16_t b = mfFirstBlockOfSector(sectorNo) + blockNo;
+            uint8_t *bd = data + (b * MFBLOCK_SIZE);
+
+            if (r->block_status[b] & MFDUMP_BLOCK_DENIED) {
+                PrintAndLogEx(WARNING, "Access rights prevent reading sector... " _YELLOW_("%2d") " block... " _YELLOW_("%3d") " ( skip )", sectorNo, blockNo);
+                continue;
+            }
+
+            if ((r->block_status[b] & MFDUMP_BLOCK_OK) == 0) {
+                PrintAndLogEx(FAILED, "Sector... %2d Block... %2d ( " _RED_("fail") " )", sectorNo, blockNo);
+                continue;
+            }
+
+            if (mfIsSectorTrailerBasedOnBlocks(sectorNo, blockNo)) {
+                mfc_dump_trailer_keys(bd, keyA + (sectorNo * MIFARE_KEY_SIZE), keyB + (sectorNo * MIFARE_KEY_SIZE));
+            }
+
+            memcpy(carddata + (b * MFBLOCK_SIZE), bd, MFBLOCK_SIZE);
+        }
+    }
+
+    free(data);
+    PrintAndLogEx(SUCCESS, "Succeeded in dumping all blocks");
+    return PM3_SUCCESS;
+}
+
 /* Reads data from tag
  * @param card: (output) card info
  * @param carddata: (output) card data
  * @param numSectors: size of the card
  * @param keyFileName: filename containing keys or NULL.
+ * @param legacy: read block by block from the client
 */
-static int mfc_read_tag(iso14a_card_select_t *card, uint8_t *carddata, uint8_t numSectors, char *keyfn) {
+static int mfc_read_tag(iso14a_card_select_t *card, uint8_t *carddata, uint8_t numSectors, char *keyfn, bool legacy) {
 
     // Select card to get UID/UIDLEN/ATQA/SAK information
     clearCommandBuffer();
@@ -1018,7 +1128,23 @@ static int mfc_read_tag(iso14a_card_select_t *card, uint8_t *carddata, uint8_t n
 
     if ((alen < (numSectors * MIFARE_KEY_SIZE)) || (blen < (numSectors * MIFARE_KEY_SIZE))) {
         PrintAndLogEx(WARNING, "Key file is too small for selected card type");
+        free(keyA);
+        free(keyB);
         return PM3_ELENGTH;
+    }
+
+    if (legacy == false) {
+        int res = mfc_read_tag_device(carddata, numSectors, keyA, keyB);
+        if (res == PM3_EOPABORTED) {
+            PrintAndLogEx(WARNING, "Button pressed. Aborted\n");
+        }
+
+        if ((res == PM3_SUCCESS) || (res == PM3_EOPABORTED)) {
+            free(keyA);
+            free(keyB);
+            return res;
+        }
+        PrintAndLogEx(INFO, "Device side dump failed ( %d ), reading block by block", res);
     }
 
     PrintAndLogEx(INFO, "Reading sector access bits...");
@@ -1154,11 +1280,7 @@ static int mfc_read_tag(iso14a_card_select_t *card, uint8_t *carddata, uint8_t n
 
                     if (mfIsSectorTrailerBasedOnBlocks(sectorNo, blockNo)) {
                         // sector trailer. Key A is never readable; preserve Key B when ACL allows it.
-                        memcpy(data, keyA + (sectorNo * MIFARE_KEY_SIZE), MIFARE_KEY_SIZE);
-                        uint8_t trailer_acl = mf_get_accesscondition(3, &data[6]);
-                        if (trailer_acl != 0 && trailer_acl != 1 && trailer_acl != 2) {
-                            memcpy(data + 10, keyB + (sectorNo * MIFARE_KEY_SIZE), MIFARE_KEY_SIZE);
-                        }
+                        mfc_dump_trailer_keys(data, keyA + (sectorNo * MIFARE_KEY_SIZE), keyB + (sectorNo * MIFARE_KEY_SIZE));
                     }
 
                     memcpy(carddata + (MFBLOCK_SIZE * (mfFirstBlockOfSector(sectorNo) + blockNo)), data, MFBLOCK_SIZE);
@@ -1180,7 +1302,7 @@ static int mfc_read_tag(iso14a_card_select_t *card, uint8_t *carddata, uint8_t n
     return PM3_SUCCESS ;
 }
 
-static int mf_load_keys(uint8_t **pkeyBlock, uint32_t *pkeycnt, uint8_t *userkey, int userkeylen, const char *filename, int fnlen, bool load_default) {
+static int mf_load_keys(uint8_t **pkeyBlock, uint32_t *pkeycnt, uint8_t *userkey, int userkeylen, const char *filename, int fnlen, bool load_default, bool verbose) {
     // Handle Keys
     *pkeycnt = 0;
     *pkeyBlock = NULL;
@@ -1203,7 +1325,9 @@ static int mf_load_keys(uint8_t **pkeyBlock, uint32_t *pkeycnt, uint8_t *userkey
             PrintAndLogEx(DEBUG, _YELLOW_("%2d") " - %s", i, sprint_hex(*pkeyBlock + i * MIFARE_KEY_SIZE, MIFARE_KEY_SIZE));
         }
         *pkeycnt += numKeys;
-        PrintAndLogEx(SUCCESS, "loaded " _GREEN_("%d") " user keys", numKeys);
+        if (verbose) {
+            PrintAndLogEx(SUCCESS, "loaded " _GREEN_("%d") " user keys", numKeys);
+        }
     }
 
     if (load_default) {
@@ -1221,7 +1345,9 @@ static int mf_load_keys(uint8_t **pkeyBlock, uint32_t *pkeycnt, uint8_t *userkey
             PrintAndLogEx(DEBUG, _YELLOW_("%2u") " - %s", *pkeycnt + i, sprint_hex(*pkeyBlock + (*pkeycnt + i) * MIFARE_KEY_SIZE, MIFARE_KEY_SIZE));
         }
         *pkeycnt += ARRAYLEN(g_mifare_default_keys);
-        PrintAndLogEx(SUCCESS, "loaded " _GREEN_("%zu") " hardcoded keys", ARRAYLEN(g_mifare_default_keys));
+        if (verbose) {
+            PrintAndLogEx(SUCCESS, "loaded " _GREEN_("%zu") " hardcoded keys", ARRAYLEN(g_mifare_default_keys));
+        }
     }
 
     // Handle user supplied dictionary file
@@ -1254,7 +1380,7 @@ static int mf_load_keys(uint8_t **pkeyBlock, uint32_t *pkeycnt, uint8_t *userkey
 static int CmdHF14AMfAcl(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf acl",
-                  "Print decoded MIFARE access rights (ACL), \n"
+                  "Print decoded MIFARE access rights ( ACL ), \n"
                   "  A = key A\n"
                   "  B = key B\n"
                   "  AB = both key A and B\n"
@@ -1283,11 +1409,11 @@ static int CmdHF14AMfAcl(const char *Cmd) {
 
     // look up common default ACL bytes and print a fingerprint line about it.
     if (memcmp(acl, "\xFF\x07\x80", 3) == 0) {
-        PrintAndLogEx(INFO, "ACL... " _GREEN_("%s") " (transport configuration)", sprint_hex(acl, sizeof(acl)));
+        PrintAndLogEx(INFO, "ACL... " _GREEN_("%s") " ( transport configuration )", sprint_hex(acl, sizeof(acl)));
     } else if (memcmp(acl, "\x7F\x07\x88", 3) == 0) {
-        PrintAndLogEx(INFO, "ACL... " _GREEN_("%s") " (key B enabler configuration)", sprint_hex(acl, sizeof(acl)));
+        PrintAndLogEx(INFO, "ACL... " _GREEN_("%s") " ( key B enabler configuration )", sprint_hex(acl, sizeof(acl)));
     } else if (memcmp(acl, "\x78\x77\x88", 3) == 0) {
-        PrintAndLogEx(INFO, "ACL... " _GREEN_("%s") " (no value-commands configuration)", sprint_hex(acl, sizeof(acl)));
+        PrintAndLogEx(INFO, "ACL... " _GREEN_("%s") " ( no value-commands configuration )", sprint_hex(acl, sizeof(acl)));
     } else {
         PrintAndLogEx(INFO, "ACL... " _GREEN_("%s"), sprint_hex(acl, sizeof(acl)));
     }
@@ -1302,6 +1428,32 @@ static int CmdHF14AMfAcl(const char *Cmd) {
     }
     PrintAndLogEx(NORMAL, "");
     return PM3_SUCCESS;
+}
+
+// block / sector number from the command line, 4K is the largest card
+static bool mfc_valid_blockno(int64_t b) {
+    if ((b < 0) || (b >= MIFARE_4K_MAXBLOCK)) {
+        PrintAndLogEx(WARNING, "Block number must be 0 - %d, got %" PRId64, MIFARE_4K_MAXBLOCK - 1, b);
+        return false;
+    }
+    return true;
+}
+
+static bool mfc_valid_sectorno(int64_t s) {
+    if ((s < 0) || (s >= MIFARE_4K_MAXSECTOR)) {
+        PrintAndLogEx(WARNING, "Sector number must be 0 - %d, got %" PRId64, MIFARE_4K_MAXSECTOR - 1, s);
+        return false;
+    }
+    return true;
+}
+
+// single key option, a wrong length is dropped as if not given
+static void mfc_check_cli_key(const char *name, uint8_t *key, int *keylen) {
+    if ((*keylen != 0) && (*keylen != MIFARE_KEY_SIZE)) {
+        PrintAndLogEx(WARNING, "%s invalid length, skipping...", name);
+        memset(key, 0x00, MIFARE_KEY_SIZE);
+        *keylen = 0;
+    }
 }
 
 static int CmdHF14AMfDarkside(const char *Cmd) {
@@ -1321,7 +1473,12 @@ static int CmdHF14AMfDarkside(const char *Cmd) {
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
 
-    uint8_t blockno = arg_get_u32_def(ctx, 1, 0) & 0xFF;
+    int blk = arg_get_int_def(ctx, 1, 0);
+    if (mfc_valid_blockno(blk) == false) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
+    uint8_t blockno = blk;
     uint8_t key_type = MF_KEY_A;
 
     if (arg_get_lit(ctx, 2)) {
@@ -1362,7 +1519,7 @@ static int CmdHF14AMfWrBl(const char *Cmd) {
                   "Write MIFARE Classic block with 16 hex bytes of data\n"
                   " \n"
                   "Sector 0 / Block 0 - Manufacturer block\n"
-                  "When writing to block 0 you must use a VALID block 0 data (UID, BCC, SAK, ATQA)\n"
+                  "When writing to block 0 you must use a VALID block 0 data ( UID, BCC, SAK, ATQA )\n"
                   "Writing an invalid block 0 means rendering your Magic GEN2 card undetectable. \n"
                   "Look in the magic_cards_notes.md file for help to resolve it.\n"
                   " \n"
@@ -1374,7 +1531,7 @@ static int CmdHF14AMfWrBl(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_int1(NULL, "blk", "<dec>", "block number"),
-        arg_lit0("a", NULL, "input key type is key A (def)"),
+        arg_lit0("a", NULL, "input key type is key A ( def )"),
         arg_lit0("b", NULL, "input key type is key B"),
         arg_int0("c", NULL, "<dec>", "input key type is key A + offset"),
         arg_lit0(NULL, "force", "override warnings"),
@@ -1422,7 +1579,7 @@ static int CmdHF14AMfWrBl(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    if (b > 255) {
+    if (mfc_valid_blockno(b) == false) {
         return PM3_EINVARG;
     }
 
@@ -1496,7 +1653,7 @@ static int CmdHF14AMfRdBl(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_int1(NULL, "blk", "<dec>", "block number"),
-        arg_lit0("a", NULL, "input key type is key A (def)"),
+        arg_lit0("a", NULL, "input key type is key A ( def )"),
         arg_lit0("b", NULL, "input key type is key B"),
         arg_int0("c", NULL, "<dec>", "input key type is key A + offset"),
         arg_str0("k", "key", "<hex>", "key, 6 hex bytes"),
@@ -1514,7 +1671,6 @@ static int CmdHF14AMfRdBl(const char *Cmd) {
     } else if (arg_get_lit(ctx, 3)) {
         keytype = MF_KEY_B;
     }
-    keytype = arg_get_int_def(ctx, 4, keytype);
     uint8_t prev_keytype = keytype;
     keytype = arg_get_int_def(ctx, 4, keytype);
     if ((arg_get_lit(ctx, 2) || arg_get_lit(ctx, 3)) && (keytype != prev_keytype)) {
@@ -1534,7 +1690,7 @@ static int CmdHF14AMfRdBl(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    if (b > 255) {
+    if (mfc_valid_blockno(b) == false) {
         return PM3_EINVARG;
     }
     uint8_t blockno = (uint8_t)b;
@@ -1564,7 +1720,7 @@ static int CmdHF14AMfRdSc(const char *Cmd) {
                  );
     void *argtable[] = {
         arg_param_begin,
-        arg_lit0("a", NULL, "input key specified is A key (def)"),
+        arg_lit0("a", NULL, "input key specified is A key ( def )"),
         arg_lit0("b", NULL, "input key specified is B key"),
         arg_int0("c", NULL, "<dec>", "input key type is key A + offset"),
         arg_str0("k", "key", "<hex>", "key specified as 6 hex bytes"),
@@ -1602,8 +1758,7 @@ static int CmdHF14AMfRdSc(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    if (s >= MIFARE_4K_MAXSECTOR) {
-        PrintAndLogEx(WARNING, "Sector number must be less than 40");
+    if (mfc_valid_sectorno(s) == false) {
         return PM3_EINVARG;
     }
 
@@ -1798,25 +1953,27 @@ uint8_t mfp_find_aes_sectors(uint8_t sector_cnt, uint8_t *aes_sectors) {
 static int CmdHF14AMfDump(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf dump",
-                  "Dump MIFARE Classic tag to file (bin/json)\n"
+                  "Dump MIFARE Classic tag to file ( bin/json )\n"
                   "If no <name> given, UID will be used as filename",
                   "hf mf dump --mini                        --> MIFARE Mini\n"
                   "hf mf dump --1k                          --> MIFARE Classic 1k\n"
                   "hf mf dump --2k                          --> MIFARE 2k\n"
                   "hf mf dump --4k                          --> MIFARE 4k\n"
-                  "hf mf dump --keys hf-mf-066C8B78-key.bin --> MIFARE 1k with keys from specified file\n");
+                  "hf mf dump --keys hf-mf-066C8B78-key.bin --> MIFARE 1k with keys from specified file\n"
+                  "hf mf dump --legacy                      --> MIFARE 1k, read block by block from the client\n");
 
     void *argtable[] = {
         arg_param_begin,
         arg_str0("f", "file", "<fn>", "Specify a filename for dump file"),
         arg_str0("k", "keys", "<fn>", "filename of keys"),
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_lit0(NULL, "ns", "no save to file"),
         arg_lit0("v", "verbose", "verbose output"),
         arg_lit0(NULL, "sk", "Save extracted keys to binary file"),
+        arg_lit0(NULL, "legacy", "read block by block from the client ( slower )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -1836,6 +1993,7 @@ static int CmdHF14AMfDump(const char *Cmd) {
     bool nosave = arg_get_lit(ctx, 7);
     bool verbose = arg_get_lit(ctx, 8);
     bool save_keys = arg_get_lit(ctx, 9);
+    bool legacy = arg_get_lit(ctx, 10);
     CLIParserFree(ctx);
 
     uint64_t t1 = msclock();
@@ -1880,7 +2038,7 @@ static int CmdHF14AMfDump(const char *Cmd) {
         PrintAndLogEx(WARNING, "Failed to allocate memory");
         return PM3_EMALLOC;
     }
-    int res = mfc_read_tag(&card, mem, numSectors, keyFilename);
+    int res = mfc_read_tag(&card, mem, numSectors, keyFilename, legacy);
     if (res != PM3_SUCCESS) {
         free(mem);
         return res;
@@ -1939,10 +2097,10 @@ static int CmdHF14AMfRestore(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
-        arg_str0("u", "uid",  "<hex>", "uid, (4|7|10 hex bytes)"),
+        arg_str0("u", "uid",  "<hex>", "uid, ( 4|7|10 hex bytes )"),
         arg_str0("f", "file", "<fn>", "specify a filename for dump file"),
         arg_str0("k", "kfn",  "<fn>", "key filename"),
         arg_lit0(NULL, "ka",  "use specified keyfile to authenticate"),
@@ -2027,6 +2185,13 @@ static int CmdHF14AMfRestore(const char *Cmd) {
         return PM3_ESOFT;
     }
 
+    if ((alen < (sectors * MIFARE_KEY_SIZE)) || (blen < (sectors * MIFARE_KEY_SIZE))) {
+        PrintAndLogEx(WARNING, "Key file is too small for selected card type");
+        free(keyA);
+        free(keyB);
+        return PM3_ELENGTH;
+    }
+
     // try reading card uid and create filename
     if (datafnlen == 0) {
         char *fptr = GenerateFilename("hf-mf-", "-dump.bin");
@@ -2068,6 +2233,11 @@ static int CmdHF14AMfRestore(const char *Cmd) {
     uint8_t *ref_dump = dump;
     for (uint8_t s = 0; s < sectors; s++) {
         for (uint8_t b = 0; b < mfNumBlocksPerSector(s); b++) {
+
+            if (bytes_read < MFBLOCK_SIZE) {
+                PrintAndLogEx(WARNING, "Dump file ends before block " _YELLOW_("%u"), mfFirstBlockOfSector(s) + b);
+                goto out;
+            }
 
             uint8_t bldata[MFBLOCK_SIZE] = {0x00};
             memcpy(bldata, dump, MFBLOCK_SIZE);
@@ -2186,7 +2356,7 @@ static int CmdHF14AMfNested(const char *Cmd) { //TODO: single mode broken? can't
     int eml_res = PM3_SUCCESS;
     CLIParserInit(&ctx, "hf mf nested",
                   "Execute Nested attack against MIFARE Classic card for key recovery",
-                  "hf mf nested --blk 0 -a -k FFFFFFFFFFFF --tblk 4 --ta           --> Use block 0 Key A to find block 4 Key A (single sector key recovery)\n"
+                  "hf mf nested --blk 0 -a -k FFFFFFFFFFFF --tblk 4 --ta           --> Use block 0 Key A to find block 4 Key A ( single sector key recovery )\n"
                   "hf mf nested --mini --blk 0 -a -k FFFFFFFFFFFF                  --> Key recovery against MIFARE Mini\n"
                   "hf mf nested --1k --blk 0 -a -k FFFFFFFFFFFF                    --> Key recovery against MIFARE Classic 1k\n"
                   "hf mf nested --2k --blk 0 -a -k FFFFFFFFFFFF                    --> Key recovery against MIFARE 2k\n"
@@ -2200,13 +2370,13 @@ static int CmdHF14AMfNested(const char *Cmd) { //TODO: single mode broken? can't
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_int0(NULL, "blk", "<dec>", "Input block number"),
-        arg_lit0("a", NULL, "Input key specified is A key (default)"),
+        arg_lit0("a", NULL, "Input key specified is A key ( default )"),
         arg_lit0("b", NULL, "Input key specified is B key"),
         arg_int0("c", NULL, "<dec>", "input key type is key A + offset"),
         arg_int0(NULL, "tblk", "<dec>", "Target block number"),
-        arg_lit0(NULL, "ta", "Target A key (default)"),
+        arg_lit0(NULL, "ta", "Target A key ( default )"),
         arg_lit0(NULL, "tb", "Target B key"),
-        arg_int0(NULL, "tc", "<dec>", "Nested input key type is key A + offset (you must specify a single block as well!)"),
+        arg_int0(NULL, "tc", "<dec>", "Nested input key type is key A + offset ( you must specify a single block as well! )"),
         arg_lit0(NULL, "emu", "Fill simulator keys from found keys"),
         arg_lit0(NULL, "dump", "Dump found keys to file"),
         arg_lit0(NULL, "mem", "Use dictionary from flashmemory"),
@@ -2224,7 +2394,12 @@ static int CmdHF14AMfNested(const char *Cmd) { //TODO: single mode broken? can't
     bool m2 = arg_get_lit(ctx, 4);
     bool m4 = arg_get_lit(ctx, 5);
 
-    uint8_t blockNo = arg_get_u32_def(ctx, 6, 0);
+    int blk = arg_get_int_def(ctx, 6, 0);
+    if (mfc_valid_blockno(blk) == false) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
+    uint8_t blockNo = blk;
 
     uint8_t keyType = MF_KEY_A;
 
@@ -2245,6 +2420,10 @@ static int CmdHF14AMfNested(const char *Cmd) { //TODO: single mode broken? can't
     }
 
     int trgBlockNo = arg_get_int_def(ctx, 10, -1);
+    if ((trgBlockNo != -1) && (mfc_valid_blockno(trgBlockNo) == false)) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
 
     uint8_t trgKeyType = MF_KEY_A;
 
@@ -2349,7 +2528,7 @@ static int CmdHF14AMfNested(const char *Cmd) { //TODO: single mode broken? can't
         int16_t isOK = mf_nested(blockNo, keyType, key, trgBlockNo, trgKeyType, foundkey, !ignore_static_encrypted);
         // a run that picked a wrong nonce finds no key, try again as autopwn does
         for (int retries = 1; isOK == PM3_ESOFT && retries <= MIFARE_SECTOR_RETRY; retries++) {
-            PrintAndLogEx(FAILED, "Nested attack failed, trying again (%i/%i)", retries, MIFARE_SECTOR_RETRY);
+            PrintAndLogEx(FAILED, "Nested attack failed, trying again ( %i/%i )", retries, MIFARE_SECTOR_RETRY);
             isOK = mf_nested(blockNo, keyType, key, trgBlockNo, trgKeyType, foundkey, false);
         }
         switch (isOK) {
@@ -2360,7 +2539,7 @@ static int CmdHF14AMfNested(const char *Cmd) { //TODO: single mode broken? can't
                 PrintAndLogEx(WARNING, "Button pressed. Aborted\n");
                 break;
             case PM3_EFAILED:
-                PrintAndLogEx(FAILED, "Tag isn't vulnerable to Nested Attack (PRNG is not predictable).\n");
+                PrintAndLogEx(FAILED, "Tag isn't vulnerable to Nested Attack ( PRNG is not predictable ).\n");
                 break;
             case PM3_EWRONGANSWER:
                 PrintAndLogEx(FAILED, "Tag refused the nested authentication for block " _YELLOW_("%u") "\n", trgBlockNo);
@@ -2470,7 +2649,7 @@ static int CmdHF14AMfNested(const char *Cmd) { //TODO: single mode broken? can't
                             PrintAndLogEx(WARNING, "button pressed. Aborted\n");
                             break;
                         case PM3_EFAILED :
-                            PrintAndLogEx(FAILED, "Tag isn't vulnerable to Nested Attack (PRNG is not predictable)\n");
+                            PrintAndLogEx(FAILED, "Tag isn't vulnerable to Nested Attack ( PRNG is not predictable )\n");
                             break;
                         case PM3_EWRONGANSWER:
                             // tag refused this block,  nothing to gain by retrying it
@@ -2610,13 +2789,13 @@ static int CmdHF14AMfNestedStatic(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("k", "key", "<hex>", "Known key (12 hex symbols)"),
+        arg_str0("k", "key", "<hex>", "Known key ( 12 hex symbols )"),
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
         arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_int0(NULL, "blk", "<dec>", "Input block number"),
-        arg_lit0("a", NULL, "Input key specified is keyA (def)"),
+        arg_lit0("a", NULL, "Input key specified is keyA ( def )"),
         arg_lit0("b", NULL, "Input key specified is keyB"),
         arg_lit0("e", "emukeys", "Fill simulator keys from found keys"),
         arg_lit0(NULL, "dumpkeys", "Dump found keys to file"),
@@ -2633,7 +2812,12 @@ static int CmdHF14AMfNestedStatic(const char *Cmd) {
     bool m2 = arg_get_lit(ctx, 4);
     bool m4 = arg_get_lit(ctx, 5);
 
-    uint8_t blockNo = arg_get_u32_def(ctx, 6, 0);
+    int blk = arg_get_int_def(ctx, 6, 0);
+    if (mfc_valid_blockno(blk) == false) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
+    uint8_t blockNo = blk;
 
     uint8_t keyType = MF_KEY_A;
 
@@ -2947,7 +3131,7 @@ static int CmdHF14AMfNestedHard(const char *Cmd) {
         arg_param_begin,
         arg_str0("k",  "key",   "<hex>", "Key, 12 hex bytes"),      // 1
         arg_int0(NULL, "blk",   "<dec>", "Input block number"),     // 2
-        arg_lit0("a",   NULL,            "Input key A (def)"),      // 3
+        arg_lit0("a",   NULL,            "Input key A ( def )"),      // 3
         arg_lit0("b",   NULL,            "Input key B"),
         arg_int0(NULL, "tblk",  "<dec>", "Target block number"),
         arg_lit0(NULL, "ta",             "Target key A"),
@@ -2956,17 +3140,18 @@ static int CmdHF14AMfNestedHard(const char *Cmd) {
         arg_str0("u",  "uid",   "<hex>", "R/W `hf-mf-<UID>-nonces.bin` instead of default name"),
         arg_str0("f",  "file",  "<fn>",  "R/W <name> instead of default name"),
         arg_lit0("r",  "read",           "Read `hf-mf-<UID>-nonces.bin` if tag present, otherwise `nonces.bin`, and start attack"),
-        arg_lit0("s",  "slow",           "Slower acquisition (required by some non standard cards)"),
+        arg_lit0("s",  "slow",           "Slower acquisition ( required by some non standard cards )"),
         arg_lit0("t",  "tests",          "Run tests"),
         arg_lit0("w",  "wr",             "Acquire nonces and UID, and write them to file `hf-mf-<UID>-nonces.bin`"),
 
-        arg_lit0(NULL, "in", "None (use CPU regular instruction set)"),
+        arg_lit0(NULL, "in", "None ( use CPU regular instruction set )"),
         arg_lit0(NULL, "im", "MMX"),
         arg_lit0(NULL, "is", "SSE2"),
         arg_lit0(NULL, "ia", "AVX"),
         arg_lit0(NULL, "i2", "AVX2"),
         arg_lit0(NULL, "i5", "AVX512"),
         arg_lit0(NULL, "ie", "NEON"),
+        arg_lit0(NULL, "gpu", "Use the GPU/OpenCL backend (only if built with HARDNESTED_OPENCL)"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -2974,8 +3159,14 @@ static int CmdHF14AMfNestedHard(const char *Cmd) {
     int keylen = 0;
     uint8_t key[6] = {0};
     CLIGetHexWithReturn(ctx, 1, key, &keylen);
+    mfc_check_cli_key("Key", key, &keylen);
 
-    uint8_t blockno = arg_get_u32_def(ctx, 2, 0);
+    int blk = arg_get_int_def(ctx, 2, 0);
+    if (mfc_valid_blockno(blk) == false) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
+    uint8_t blockno = blk;
 
     uint8_t keytype = MF_KEY_A;
     if (arg_get_lit(ctx, 3) && arg_get_lit(ctx, 4)) {
@@ -2986,7 +3177,12 @@ static int CmdHF14AMfNestedHard(const char *Cmd) {
         keytype = MF_KEY_B;
     }
 
-    uint8_t trg_blockno = arg_get_u32_def(ctx, 5, 0);
+    int trg_blk = arg_get_int_def(ctx, 5, 0);
+    if (mfc_valid_blockno(trg_blk) == false) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
+    uint8_t trg_blockno = trg_blk;
 
     uint8_t trg_keytype = MF_KEY_A;
     if (arg_get_lit(ctx, 6) && arg_get_lit(ctx, 7)) {
@@ -3000,6 +3196,7 @@ static int CmdHF14AMfNestedHard(const char *Cmd) {
     int trg_keylen = 0;
     uint8_t trg_key[6] = {0};
     CLIGetHexWithReturn(ctx, 8, trg_key, &trg_keylen);
+    mfc_check_cli_key("Target key", trg_key, &trg_keylen);
 
     int uidlen = 0;
     char uid[15] = {0};
@@ -3021,11 +3218,24 @@ static int CmdHF14AMfNestedHard(const char *Cmd) {
     bool i2 = arg_get_lit(ctx, 19);
     bool i5 = arg_get_lit(ctx, 20);
     bool ie = arg_get_lit(ctx, 21);
+    bool gpu = arg_get_lit(ctx, 22);
     CLIParserFree(ctx);
 
     // set SIM instructions
     if (mf_set_simd(in, im, is, ia, i2, i5, ie) != PM3_SUCCESS) {
         return PM3_ENOTIMPL;
+    }
+
+    // select GPU/OpenCL backend if requested (opt-in build)
+    if (gpu) {
+        if (hardnested_opencl_available() == false) {
+            PrintAndLogEx(WARNING, "GPU/OpenCL backend not available (build with HARDNESTED_OPENCL and ensure an OpenCL device)");
+            return PM3_ENOTIMPL;
+        }
+        hardnested_set_opencl(true);
+        PrintAndLogEx(INFO, "Using GPU/OpenCL backend for brute force");
+    } else {
+        hardnested_set_opencl(false);
     }
 
     // santiy checks
@@ -3036,26 +3246,23 @@ static int CmdHF14AMfNestedHard(const char *Cmd) {
 
     bool known_target_key = (trg_keylen);
 
-    if (nonce_file_read) {
+    // -f wins over -u, -u over the name made from the tag
+    if ((fnlen == 0) && uidlen) {
+        snprintf(filename, FILE_PATH_SIZE, "hf-mf-%s-nonces.bin", uid);
+    } else if ((fnlen == 0) && nonce_file_read) {
         char *fptr = GenerateFilename("hf-mf-", "-nonces.bin");
         if (fptr == NULL)
             strncpy(filename, "nonces.bin", FILE_PATH_SIZE - 1);
         else
             strncpy(filename, fptr, FILE_PATH_SIZE - 1);
         free(fptr);
-    }
-
-    if (nonce_file_write) {
+    } else if ((fnlen == 0) && nonce_file_write) {
         char *fptr = GenerateFilename("hf-mf-", "-nonces.bin");
         if (fptr == NULL) {
             return PM3_EFILE;
         }
         strncpy(filename, fptr, FILE_PATH_SIZE - 1);
         free(fptr);
-    }
-
-    if (uidlen) {
-        snprintf(filename, FILE_PATH_SIZE, "hf-mf-%s-nonces.bin", uid);
     }
 
     if (g_session.pm3_present && !tests) {
@@ -3092,15 +3299,25 @@ static int CmdHF14AMfNestedHard(const char *Cmd) {
                   trg_blockno,
                   (trg_keytype == MF_KEY_B) ? 'B' : 'A',
                   trg_key[0], trg_key[1], trg_key[2], trg_key[3], trg_key[4], trg_key[5],
-                  known_target_key ? "" : " (not set)"
+                  known_target_key ? "" : " ( not set )"
                  );
     PrintAndLogEx(INFO, "File action: " _YELLOW_("%s") " Slow: " _YELLOW_("%s") " Tests: " _YELLOW_("%d"),
                   nonce_file_write ? "write" : nonce_file_read ? "read" : "none",
                   slow ? "Yes" : "No",
                   tests);
 
+    // built-in keys and the default dictionary, tried on the first nonces
+    uint8_t *dict_keys = NULL;
+    uint32_t dict_cnt = 0;
+    if ((tests == 0) && (nonce_file_write == false) && (known_target_key == false)) {
+        if (mf_load_keys(&dict_keys, &dict_cnt, NULL, 0, "mfc_default_keys", strlen("mfc_default_keys"), true, true) != PM3_SUCCESS) {
+            mf_load_keys(&dict_keys, &dict_cnt, NULL, 0, NULL, 0, true, true);
+        }
+    }
+
     uint64_t foundkey = 0;
-    int16_t isOK = mfnestedhard(blockno, keytype, key, trg_blockno, trg_keytype, known_target_key ? trg_key : NULL, nonce_file_read, nonce_file_write, slow, tests, &foundkey, filename);
+    int16_t isOK = mfnestedhard(blockno, keytype, key, trg_blockno, trg_keytype, known_target_key ? trg_key : NULL, nonce_file_read, nonce_file_write, slow, tests, &foundkey, filename, dict_keys, dict_cnt);
+    free(dict_keys);
     switch (isOK) {
         case PM3_ETIMEOUT :
             PrintAndLogEx(ERR, "Error: No response from Proxmark3\n");
@@ -3140,6 +3357,172 @@ static uint8_t mfc_found_key_count(const sector_t *e_sector, uint8_t sector_cnt)
     return n;
 }
 
+// s1: per key chunk, what strategy 1 reported. Returns the chunks strategy 2 still needs.
+// Older firmware reports nothing, but a single chunk that found a key was tried on every sector
+static uint32_t mfc_chk_strategy2_chunks(uint8_t *s1, uint32_t chunk_cnt, bool found_new) {
+    if ((chunk_cnt == 1) && (s1[0] == MFC_CHKKEYS_FAST_S1_UNKNOWN) && found_new) {
+        s1[0] = MFC_CHKKEYS_FAST_S1_ALL;
+    }
+
+    uint32_t n = 0;
+    for (uint32_t c = 0; c < chunk_cnt; c++) {
+        if (s1[c] != MFC_CHKKEYS_FAST_S1_ALL) {
+            n++;
+        }
+    }
+    return n;
+}
+
+// Nested dictionary check: per open slot a few nested nonces from the known key, the dictionary
+// is tried on them offline. out gets every key that fits a slot, once. PM3_SUCCESS: every open slot checked
+static int mfc_nested_dict(uint8_t sector_cnt, const sector_t *e_sector, const uint8_t *aes_sectors, uint8_t blk, uint8_t keytype,
+                           uint8_t *key, const uint8_t *keys, uint32_t key_cnt, uint8_t *out, uint32_t *out_cnt, bool verbose) {
+
+    uint64_t t1 = msclock();
+    *out_cnt = 0;
+
+    // 10 nonces, a wrong key fits one with 1/16
+    const uint8_t pairs = 5;
+    uint32_t nt_enc[10] = {0};
+    uint8_t par_enc[10] = {0};
+    uint16_t num = 0;
+    uint32_t cuid = 0;
+
+    uint8_t *fit = calloc(MAX(key_cnt, 1), MIFARE_KEY_SIZE);
+    if (fit == NULL) {
+        PrintAndLogEx(WARNING, "Failed to allocate memory");
+        return PM3_EMALLOC;
+    }
+
+    // the known key must fit its own slot, else this card's nested auth isn't usable
+    int res = mf_acquire_nested_nonces(blk, keytype, key, blk, keytype, pairs, true, false, &cuid, nt_enc, par_enc, &num);
+    if ((res != PM3_SUCCESS) || (mf_nested_dict_filter(cuid, nt_enc, par_enc, num, key, 1, fit, 1) != 1)) {
+        DropField();
+        free(fit);
+        PrintAndLogEx(INFO, "Nested dictionary check not usable on this card");
+        return PM3_ESOFT;
+    }
+
+    int ret = PM3_SUCCESS;
+    for (uint8_t s = 0; s < sector_cnt; s++) {
+
+        if (mf_sector_in_mask(aes_sectors, s)) {
+            continue;
+        }
+
+        for (uint8_t j = MF_KEY_A; j <= MF_KEY_B; j++) {
+
+            if (e_sector[s].foundKey[j]) {
+                continue;
+            }
+
+            if (kbd_enter_pressed()) {
+                PrintAndLogEx(WARNING, "\naborted via keyboard!\n");
+                ret = PM3_EOPABORTED;
+                goto out;
+            }
+
+            res = mf_acquire_nested_nonces(blk, keytype, key, mfFirstBlockOfSector(s), j, pairs, false, false, &cuid, nt_enc, par_enc, &num);
+
+            // the card NAKs the nested auth, no key opens it
+            if (res == PM3_EWRONGANSWER) {
+                if (verbose) {
+                    PrintAndLogEx(INFO, "Sector %2u key %c... no nested auth", s, j ? 'B' : 'A');
+                }
+                continue;
+            }
+
+            if (res != PM3_SUCCESS) {
+                PrintAndLogEx(INFO, "Sector %2u key %c... no nested nonces", s, j ? 'B' : 'A');
+                ret = PM3_ESOFT;
+                goto out;
+            }
+
+            uint32_t n = mf_nested_dict_filter(cuid, nt_enc, par_enc, num, keys, key_cnt, fit, key_cnt);
+            for (uint32_t i = 0; i < n; i++) {
+                bool dup = false;
+                for (uint32_t k = 0; k < *out_cnt && dup == false; k++) {
+                    dup = (memcmp(out + (k * MIFARE_KEY_SIZE), fit + (i * MIFARE_KEY_SIZE), MIFARE_KEY_SIZE) == 0);
+                }
+
+                if (dup == false) {
+                    memcpy(out + (*out_cnt * MIFARE_KEY_SIZE), fit + (i * MIFARE_KEY_SIZE), MIFARE_KEY_SIZE);
+                    (*out_cnt)++;
+                }
+            }
+
+            if (verbose) {
+                PrintAndLogEx(INFO, "Sector %2u key %c... %u fit", s, j ? 'B' : 'A', n);
+            }
+        }
+    }
+
+out:
+    DropField();
+    free(fit);
+    if (ret == PM3_SUCCESS) {
+        PrintAndLogEx(INFO, "Nested dictionary check, " _GREEN_("%u") " of %u keys fit ( %s )", *out_cnt, key_cnt, sprint_duration(msclock() - t1));
+    }
+    return ret;
+}
+
+// first found key in the table, as block / key type / key
+static bool mfc_first_found_key(uint8_t sector_cnt, const sector_t *e_sector, uint8_t *blk, uint8_t *keytype, uint8_t *key) {
+    for (uint8_t s = 0; s < sector_cnt; s++) {
+        for (uint8_t j = MF_KEY_A; j <= MF_KEY_B; j++) {
+            if (e_sector[s].foundKey[j]) {
+                *blk = mfFirstBlockOfSector(s);
+                *keytype = j;
+                num_to_bytes(e_sector[s].Key[j], MIFARE_KEY_SIZE, key);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// skip_sectors for one strategy 2 chunk: base plus the sector strategy 1 tried it on
+static void mfc_chk_strategy2_skip(uint8_t s1, const uint8_t *base, uint8_t *skip_sectors) {
+    memset(skip_sectors, 0, 5);
+    if (base) {
+        memcpy(skip_sectors, base, 5);
+    }
+
+    if (s1 < 40) {
+        skip_sectors[s1 / 8] |= (1 << (s1 % 8));
+    }
+}
+
+// keys from a repeatable -k, each a multiple of 6 bytes, others are skipped
+static int mfc_get_cli_keys(CLIParserContext *ctx, int paramnum, uint8_t *keys, int maxlen, int *keyslen) {
+    *keyslen = 0;
+    const struct arg_str *key_args = arg_get_str(ctx, paramnum);
+    for (int i = 0; i < key_args->count; i++) {
+
+        uint8_t k[100 * MIFARE_KEY_SIZE] = {0};
+        int klen = 0;
+        int res = param_gethex_to_eol(key_args->sval[i], 0, k, sizeof(k), &klen);
+        if (res == 1) {
+            PrintAndLogEx(WARNING, "Key %d `%s` is not hex, skipping...", i + 1, key_args->sval[i]);
+            continue;
+        }
+
+        if (res || (klen == 0) || (klen % MIFARE_KEY_SIZE)) {
+            PrintAndLogEx(WARNING, "Key %d `%s` invalid length, skipping...", i + 1, key_args->sval[i]);
+            continue;
+        }
+
+        if ((*keyslen + klen) > maxlen) {
+            PrintAndLogEx(ERR, "Too many keys");
+            return PM3_EINVARG;
+        }
+
+        memcpy(keys + *keyslen, k, klen);
+        *keyslen += klen;
+    }
+    return PM3_SUCCESS;
+}
+
 static int CmdHF14AMfAutoPWN(const char *Cmd) {
 
     CLIParserContext *ctx;
@@ -3164,23 +3547,23 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
         arg_param_begin,
         arg_strx0("k", "key",    "<hex>",  "Known key, 6 hex bytes, or 16 for a MIFARE Plus AES sector"),
         arg_int0("s",  "sector", "<dec>",  "Input sector number"),
-        arg_lit0("a",   NULL,              "Input key A (def)"),
+        arg_lit0("a",   NULL,              "Input key A ( def )"),
         arg_lit0("b",   NULL,              "Input key B"),
         arg_str0("f",  "file",    "<fn>",  "filename of dictionary"),
         arg_str0(NULL, "suffix",  "<txt>", "Add this suffix to generated files"),
-        arg_lit0(NULL, "slow",             "Slower acquisition (required by some non standard cards)"),
-        arg_lit0("l",  "legacy",           "legacy mode (use the slow `hf mf chk`)"),
+        arg_lit0(NULL, "slow",             "Slower acquisition ( required by some non standard cards )"),
+        arg_lit0("l",  "legacy",           "legacy mode ( use the slow `hf mf chk` )"),
         arg_lit0("v",  "verbose",          "verbose output"),
         arg_lit0(NULL, "mem", "Use dictionary from flashmemory"),
 
         arg_lit0(NULL, "ns", "No save to file"),
 
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (default when SAK says no other size)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( default when SAK says no other size )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
 
-        arg_lit0(NULL, "in", "None (use CPU regular instruction set)"),
+        arg_lit0(NULL, "in", "None ( use CPU regular instruction set )"),
         arg_lit0(NULL, "im", "MMX"),
         arg_lit0(NULL, "is", "SSE2"),
         arg_lit0(NULL, "ia", "AVX"),
@@ -3192,8 +3575,8 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
     CLIExecWithReturn(ctx, Cmd, argtable, true);
 
     int in_keys_len = 0;
-    // 100 user keys, then the 8 keys added once the card is known
-    uint8_t in_keys[(100 + 8) * MIFARE_KEY_SIZE] = {0};
+    // 100 user keys, then the 12 keys added once the card is known
+    uint8_t in_keys[(100 + 12) * MIFARE_KEY_SIZE] = {0};
 
     // 16 byte keys are AES keys for the AES only sectors of a MIFARE Plus
     int aes_in_len = 0;
@@ -3204,10 +3587,15 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
 
         uint8_t k[100 * MIFARE_KEY_SIZE] = {0};
         int klen = 0;
-        if (param_gethex_to_eol(key_args->sval[i], 0, k, sizeof(k), &klen)) {
-            PrintAndLogEx(ERR, "Key %d is not valid hex", i + 1);
-            CLIParserFree(ctx);
-            return PM3_EINVARG;
+        int res = param_gethex_to_eol(key_args->sval[i], 0, k, sizeof(k), &klen);
+        if (res == 1) {
+            PrintAndLogEx(WARNING, "Key %d `%s` is not hex, skipping...", i + 1, key_args->sval[i]);
+            continue;
+        }
+
+        if (res) {
+            PrintAndLogEx(WARNING, "Key %d `%s` invalid length, skipping...", i + 1, key_args->sval[i]);
+            continue;
         }
 
         if ((klen % AES_KEY_LEN) == 0 && (klen % MIFARE_KEY_SIZE) != 0) {
@@ -3227,13 +3615,16 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
             memcpy(in_keys + in_keys_len, k, klen);
             in_keys_len += klen;
         } else {
-            PrintAndLogEx(ERR, "Key %d must be 6 or 16 hex bytes, got %d", i + 1, klen);
-            CLIParserFree(ctx);
-            return PM3_EINVARG;
+            PrintAndLogEx(WARNING, "Key %d `%s` invalid length, skipping...", i + 1, key_args->sval[i]);
         }
     }
 
-    uint8_t sectorno = arg_get_u32_def(ctx, 2, 0);
+    int sec = arg_get_int_def(ctx, 2, 0);
+    if (mfc_valid_sectorno(sec) == false) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
+    uint8_t sectorno = sec;
 
     uint8_t keytype = MF_KEY_A;
     if (arg_get_lit(ctx, 3) && arg_get_lit(ctx, 4)) {
@@ -3406,6 +3797,8 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
                                   , select_status
                                   , card.ats_len - ats_hist_pos
                                   , card.ats + ats_hist_pos
+                                  , card.ats_len
+                                  , card.ats
                                   , version_hw_available
                                   , &version_hw
                                  );
@@ -3488,7 +3881,7 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
     uint16_t key1_offset = in_keys_len - (in_keys_len % MIFARE_KEY_SIZE);
     uint64_t key1 = 0;
 
-    // iceman: todo, need to add all generated keys
+    // sector 0 key A of the KDFs; ving/yale are stubs, TREA needs the operator byte
     uint8_t keyn = 0;
 
     mfc_algo_mizip_one(card.uid, 0, MF_KEY_A, &key1);
@@ -3507,6 +3900,17 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
     mfc_algo_touch_one(card.uid, 0, MF_KEY_A, &key1);
     num_to_bytes(key1, MIFARE_KEY_SIZE, in_keys + key1_offset + (keyn++ * MIFARE_KEY_SIZE));
 
+    mfc_algo_microel_one(card.uid, 0, MF_KEY_A, &key1);
+    num_to_bytes(key1, MIFARE_KEY_SIZE, in_keys + key1_offset + (keyn++ * MIFARE_KEY_SIZE));
+
+    mfc_algo_bambu_one(card.uid, 0, MF_KEY_A, &key1);
+    num_to_bytes(key1, MIFARE_KEY_SIZE, in_keys + key1_offset + (keyn++ * MIFARE_KEY_SIZE));
+
+    mfc_algo_snapmaker_one(card.uid, 0, MF_KEY_A, &key1);
+    num_to_bytes(key1, MIFARE_KEY_SIZE, in_keys + key1_offset + (keyn++ * MIFARE_KEY_SIZE));
+
+    mfc_algo_vanderbilt_one(card.uid, 0, MF_KEY_A, &key1);
+    num_to_bytes(key1, MIFARE_KEY_SIZE, in_keys + key1_offset + (keyn++ * MIFARE_KEY_SIZE));
 
     memcpy(in_keys + key1_offset + (keyn++ * MIFARE_KEY_SIZE), g_mifare_default_key, MIFARE_KEY_SIZE);
     memcpy(in_keys + key1_offset + (keyn++ * MIFARE_KEY_SIZE), g_mifare_mad_key, MIFARE_KEY_SIZE);
@@ -3516,8 +3920,10 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
 
     // detect MFC EV1 Signature
     bool is_ev1 = detect_mfc_ev1_signature();
-    if (is_ev1) {
-        // hidden sectors on MFC EV1
+    bool is_ql88 = (is_ev1 == false) && (sector_cnt == MIFARE_1K_MAXSECTOR) &&
+                   (mf_check_keys(68, MF_KEY_B, false, 1, (uint8_t *)g_mifare_ql88_signature_key_b, &key64) == PM3_SUCCESS);
+    if (is_ev1 || is_ql88) {
+        // include the signature sectors
         sector_cnt += 2;
 
         // bandaid fix
@@ -3545,15 +3951,21 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
         return PM3_EMALLOC;
     }
 
-    if (is_ev1) {
-        PrintAndLogEx(INFO, "MIFARE Classic EV1 card detected");
+    if (is_ql88 && sector_cnt > 17) {
+        e_sector[17].Key[MF_KEY_B] = bytes_to_num(g_mifare_ql88_signature_key_b, MIFARE_KEY_SIZE);
+        e_sector[17].foundKey[MF_KEY_B] = 1;
+    }
+
+    if (is_ev1 || is_ql88) {
+        PrintAndLogEx(INFO, "%s card detected", is_ev1 ? "MIFARE Classic EV1" : "QL88");
 
         // use found key if not supplied
         if (known_key == false) {
             known_key = true;
             sectorno = 17;
             keytype = MF_KEY_B;
-            memcpy(key, g_mifare_signature_key_b, sizeof(g_mifare_signature_key_b));
+            memcpy(key, is_ev1 ? g_mifare_signature_key_b : g_mifare_ql88_signature_key_b, sizeof(key));
+            loopupblk = mfFirstBlockOfSector(sectorno);
         }
     }
 
@@ -3575,7 +3987,7 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
         prng_type = detect_classic_prng();
 
         if (prng_type < 0) {
-            PrintAndLogEx(FAILED, "\nNo tag detected or other tag communication error (%i)", prng_type);
+            PrintAndLogEx(FAILED, "\nNo tag detected or other tag communication error ( %i )", prng_type);
             free(e_sector);
             free(fptr);
             return PM3_ESOFT;
@@ -3594,7 +4006,8 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
     }
 
     if (has_staticnonce == NONCE_STATIC_ENC) {
-        int sen_res = HFMFAutoPwnSEN(e_sector, sector_cnt, outfnlen ? outfilename : NULL, no_save);
+        // no dictionary check done yet, let the SEN recovery do it, with the -f dictionary if any
+        int sen_res = HFMFAutoPwnSEN(e_sector, sector_cnt, outfnlen ? outfilename : NULL, no_save, false, fnlen ? filename : NULL);
         free(e_sector);
         free(fptr);
         return sen_res;
@@ -3650,7 +4063,7 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
         fnlen = 0;
     }
 
-    int ret = mf_load_keys(&keyBlock, &key_cnt, in_keys, in_keys_len, filename, fnlen, true);
+    int ret = mf_load_keys(&keyBlock, &key_cnt, in_keys, in_keys_len, filename, fnlen, true, true);
     if (ret != PM3_SUCCESS) {
         free(e_sector);
         free(fptr);
@@ -3662,6 +4075,20 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
     // Use the dictionary to find sector keys on the card
     if (verbose) {
         PrintAndLogEx(INFO, "--- " _CYAN_("Enter dictionary recovery mode") " -----------------------------");
+    }
+
+    // with a known key, the nested dictionary check leaves only the keys that fit for the card
+    if ((legacy_mfchk == false) && (use_flashmemory == false) && known_key && (keytype < 2) && key_cnt) {
+        uint8_t *nd_keys = calloc(key_cnt, MIFARE_KEY_SIZE);
+        uint32_t nd_cnt = 0;
+        int nd_res = (nd_keys) ? mfc_nested_dict(sector_cnt, e_sector, aes_sectors, loopupblk, keytype, key, keyBlock, key_cnt, nd_keys, &nd_cnt, verbose) : PM3_EMALLOC;
+        if ((nd_res == PM3_SUCCESS) || (nd_res == PM3_EOPABORTED)) {
+            free(keyBlock);
+            keyBlock = nd_keys;
+            key_cnt = nd_cnt;
+        } else {
+            free(nd_keys);
+        }
     }
 
     if (legacy_mfchk) {
@@ -3701,11 +4128,41 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
             }
             uint32_t chunksize = key_cnt > maxkeys ? maxkeys : key_cnt;
             bool firstChunk = true, lastChunk = false;
+            uint8_t found_before = mfc_found_key_count(e_sector, sector_cnt);
+            uint8_t skip_sectors[5];
+            memcpy(skip_sectors, aes_sectors, sizeof(skip_sectors));
+
+            uint32_t chunk_cnt = (chunksize) ? (key_cnt + chunksize - 1) / chunksize : 0;
+            uint32_t s2_left = 0;
+            uint8_t *s1 = calloc(MAX(chunk_cnt, 1), sizeof(uint8_t));
+            if (s1 == NULL) {
+                PrintAndLogEx(WARNING, "Failed to allocate memory");
+                free(keyBlock);
+                free(e_sector);
+                free(fptr);
+                return PM3_EMALLOC;
+            }
+            memset(s1, MFC_CHKKEYS_FAST_S1_UNKNOWN, MAX(chunk_cnt, 1));
 
             for (uint8_t strategy = 1; strategy < 3; strategy++) {
+
+                if (strategy == 2) {
+                    s2_left = mfc_chk_strategy2_chunks(s1, chunk_cnt, mfc_found_key_count(e_sector, sector_cnt) > found_before);
+                    if (s2_left == 0) {
+                        break;
+                    }
+                    // same device session, it keeps what strategy 1 found
+                    firstChunk = false;
+                }
+
                 PrintAndLogEx(INFO, "Running strategy %u", strategy);
                 // main keychunk loop
                 for (uint32_t i = 0; i < key_cnt; i += chunksize) {
+
+                    uint32_t c = i / chunksize;
+                    if ((strategy == 2) && (s1[c] == MFC_CHKKEYS_FAST_S1_ALL)) {
+                        continue;
+                    }
 
                     if (kbd_enter_pressed()) {
                         PrintAndLogEx(WARNING, "\naborted via keyboard!\n");
@@ -3716,11 +4173,14 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
 
                     uint32_t size = ((key_cnt - i)  > chunksize) ? chunksize : key_cnt - i;
                     // last chunk?
-                    if (size == key_cnt - i) {
-                        lastChunk = true;
+                    if (strategy == 1) {
+                        lastChunk = (size == key_cnt - i);
+                        res = mf_check_keys_fast_skip(sector_cnt, firstChunk, lastChunk, strategy, size, keyBlock + (i * MIFARE_KEY_SIZE), e_sector, verbose, skip_sectors, &s1[c]);
+                    } else {
+                        lastChunk = (--s2_left == 0);
+                        mfc_chk_strategy2_skip(s1[c], aes_sectors, skip_sectors);
+                        res = mf_check_keys_fast_skip(sector_cnt, firstChunk, lastChunk, strategy, size, keyBlock + (i * MIFARE_KEY_SIZE), e_sector, verbose, skip_sectors, NULL);
                     }
-
-                    res = mf_check_keys_fast_skip(sector_cnt, firstChunk, lastChunk, strategy, size, keyBlock + (i * MIFARE_KEY_SIZE), e_sector, verbose, aes_sectors);
                     if (firstChunk) {
                         firstChunk = false;
                     }
@@ -3734,6 +4194,7 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
                 firstChunk = true;
                 lastChunk = false;
             } // end strategy
+            free(s1);
         }
     }
 
@@ -3771,7 +4232,7 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
     if (known_key && ((has_staticnonce == NONCE_NORMAL) || (has_staticnonce == NONCE_FAIL))) {
         has_staticnonce = detect_classic_static_encrypted_nonce(mfFirstBlockOfSector(sectorno), keytype, key);
         if (has_staticnonce == NONCE_STATIC_ENC) {
-            int sen_res = HFMFAutoPwnSEN(e_sector, sector_cnt, outfnlen ? outfilename : NULL, no_save);
+            int sen_res = HFMFAutoPwnSEN(e_sector, sector_cnt, outfnlen ? outfilename : NULL, no_save, true, NULL);
             free(keyBlock);
             free(e_sector);
             free(fptr);
@@ -3790,7 +4251,7 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
                           i,
                           (j == MF_KEY_B) ? 'B' : 'A',
                           sprint_hex_inrow(tmp_key, sizeof(tmp_key)),
-                          (nested_attack_key_from_dictionary && i == sectorno && j == keytype) ? " (used for nested / hardnested attack)" : ""
+                          (nested_attack_key_from_dictionary && i == sectorno && j == keytype) ? " ( used for nested / hardnested attack )" : ""
                          );
         }
     }
@@ -3818,7 +4279,7 @@ static int CmdHF14AMfAutoPWN(const char *Cmd) {
             num_to_bytes(key64, MIFARE_KEY_SIZE, key);
             e_sector[sectorno].Key[keytype] = key64;
             e_sector[sectorno].foundKey[keytype] = 'S';
-            PrintAndLogEx(SUCCESS, "Target sector " _GREEN_("%3u") " key type "_GREEN_("%c") " -- found valid key [ " _GREEN_("%012" PRIX64) " ] (used for nested / hardnested attack)",
+            PrintAndLogEx(SUCCESS, "Target sector " _GREEN_("%3u") " key type "_GREEN_("%c") " -- found valid key [ " _GREEN_("%012" PRIX64) " ] ( used for nested / hardnested attack )",
                           sectorno,
                           (keytype == MF_KEY_B) ? 'B' : 'A',
                           key64
@@ -3847,7 +4308,7 @@ noValidKeyFound:
     if (known_key && has_staticnonce == NONCE_NORMAL) {
         has_staticnonce = detect_classic_static_encrypted_nonce(mfFirstBlockOfSector(sectorno), keytype, key);
         if (has_staticnonce == NONCE_STATIC_ENC) {
-            int sen_res = HFMFAutoPwnSEN(e_sector, sector_cnt, outfnlen ? outfilename : NULL, no_save);
+            int sen_res = HFMFAutoPwnSEN(e_sector, sector_cnt, outfnlen ? outfilename : NULL, no_save, true, NULL);
             free(keyBlock);
             free(e_sector);
             free(fptr);
@@ -4010,7 +4471,7 @@ tryNested:
                                 return isOK;
                             }
                             case PM3_EFAILED: {
-                                PrintAndLogEx(FAILED, "Tag isn't vulnerable to Nested Attack (PRNG is probably not predictable).");
+                                PrintAndLogEx(FAILED, "Tag isn't vulnerable to Nested Attack ( PRNG is probably not predictable ).");
                                 PrintAndLogEx(FAILED, "Nested attack failed --> try hardnested");
                                 goto tryHardnested;
                             }
@@ -4019,7 +4480,7 @@ tryNested:
                                 calibrate = false;
                                 // this can happen on some old cards, it's worth trying some more before switching to slower hardnested
                                 if (retries++ < MIFARE_SECTOR_RETRY) {
-                                    PrintAndLogEx(FAILED, "Nested attack failed, trying again (%i/%i)", retries, MIFARE_SECTOR_RETRY);
+                                    PrintAndLogEx(FAILED, "Nested attack failed, trying again ( %i/%i )", retries, MIFARE_SECTOR_RETRY);
                                     goto tryNested;
                                 } else {
                                     PrintAndLogEx(FAILED, "Nested attack failed, moving to hardnested");
@@ -4031,7 +4492,7 @@ tryNested:
                             case PM3_ESTATIC_NONCE: {
                                 e_sector[current_sector_i].Key[current_key_type_i] = 0xffffffffffff;
                                 e_sector[current_sector_i].foundKey[current_key_type_i] = false;
-                                int sen_res = HFMFAutoPwnSEN(e_sector, sector_cnt, outfnlen ? outfilename : NULL, no_save);
+                                int sen_res = HFMFAutoPwnSEN(e_sector, sector_cnt, outfnlen ? outfilename : NULL, no_save, true, NULL);
                                 free(e_sector);
                                 free(fptr);
                                 return sen_res;
@@ -4062,7 +4523,7 @@ tryHardnested: // If the nested attack fails then we try the hardnested attack
                         }
 
                         foundkey = 0;
-                        isOK = mfnestedhard(mfFirstBlockOfSector(sectorno), keytype, key, mfFirstBlockOfSector(current_sector_i), current_key_type_i, NULL, false, false, slow, 0, &foundkey, NULL);
+                        isOK = mfnestedhard(mfFirstBlockOfSector(sectorno), keytype, key, mfFirstBlockOfSector(current_sector_i), current_key_type_i, NULL, false, false, slow, 0, &foundkey, NULL, NULL, 0);
                         DropField();
                         if (isOK != PM3_SUCCESS) {
                             switch (isOK) {
@@ -4079,7 +4540,7 @@ tryHardnested: // If the nested attack fails then we try the hardnested attack
                                 case PM3_ESTATIC_NONCE: {
                                     e_sector[current_sector_i].Key[current_key_type_i] = 0xffffffffffff;
                                     e_sector[current_sector_i].foundKey[current_key_type_i] = false;
-                                    int sen_res = HFMFAutoPwnSEN(e_sector, sector_cnt, outfnlen ? outfilename : NULL, no_save);
+                                    int sen_res = HFMFAutoPwnSEN(e_sector, sector_cnt, outfnlen ? outfilename : NULL, no_save, true, NULL);
                                     free(e_sector);
                                     free(fptr);
                                     return sen_res;
@@ -4277,7 +4738,7 @@ all_found:
         goto out;
     }
 
-    PrintAndLogEx(INFO, "Dumping card content to emulator memory (Cmd Error: 04 can occur)");
+    PrintAndLogEx(INFO, "Dumping card content to emulator memory ( Cmd Error: 04 can occur )");
 
     // use ecfill trick
     res = FastDumpWithEcFill(sector_cnt, aes_sectors);
@@ -4428,6 +4889,12 @@ static int mf_keys_to_eml(const sector_t *e_sector, size_t sectors_cnt) {
     return res;
 }
 
+// key free auth to sector a or b gets a nonce. A failed select counts as yes
+static bool mfc_card_has_sector(uint8_t a, uint8_t b) {
+    return (detect_classic_auth_block(mfFirstBlockOfSector(a), MF_KEY_A) != 0) ||
+           (detect_classic_auth_block(mfFirstBlockOfSector(b), MF_KEY_A) != 0);
+}
+
 static int CmdHF14AMfChk_fast(const char *Cmd) {
     CLIParserContext *ctx;
     // the result of an emulator memory transfer the command was asked for
@@ -4447,14 +4914,14 @@ static int CmdHF14AMfChk_fast(const char *Cmd) {
         arg_param_begin,
         arg_strx0("k", "key", "<hex>", "Key specified as 12 hex symbols"),
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (default)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( default )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_lit0(NULL, "emu", "Fill simulator keys from found keys"),
         arg_lit0(NULL, "dump", "Dump found keys to binary file"),
         arg_lit0(NULL, "mem", "Use dictionary from flashmemory"),
         arg_str0("f", "file", "<fn>", "filename of dictionary"),
-        arg_int0(NULL, "blk", "<dec>", "block number (single block recovery mode)"),
+        arg_int0(NULL, "blk", "<dec>", "block number ( single block recovery mode )"),
         arg_lit0("a", NULL, "single block recovery key A"),
         arg_lit0("b", NULL, "single block recovery key B"),
         arg_lit0(NULL, "no-default", "Skip check default keys"),
@@ -4464,7 +4931,10 @@ static int CmdHF14AMfChk_fast(const char *Cmd) {
 
     int keylen = 0;
     uint8_t key[100 * MIFARE_KEY_SIZE] = {0};
-    CLIGetHexWithReturn(ctx, 1, key, &keylen);
+    if (mfc_get_cli_keys(ctx, 1, key, sizeof(key), &keylen) != PM3_SUCCESS) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
 
     bool m0 = arg_get_lit(ctx, 2);
     bool m1 = arg_get_lit(ctx, 3);
@@ -4480,6 +4950,10 @@ static int CmdHF14AMfChk_fast(const char *Cmd) {
     CLIParamStrToBuf(arg_get_str(ctx, 9), (uint8_t *)filename, FILE_PATH_SIZE, &fnlen);
 
     int blockn = arg_get_int_def(ctx, 10, -1);
+    if ((blockn != -1) && (mfc_valid_blockno(blockn) == false)) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
     uint8_t keytype = MF_KEY_A;
     if (arg_get_lit(ctx, 11) && arg_get_lit(ctx, 12)) {
         CLIParserFree(ctx);
@@ -4515,6 +4989,20 @@ static int CmdHF14AMfChk_fast(const char *Cmd) {
         return PM3_EINVARG;
     }
 
+    // 2K / 4K asked, the card gets no nonce for blocks it doesn't have. EV1 1K answers in sectors 16-17
+    uint8_t sectors_asked = sectorsCnt;
+    if ((sectorsCnt == MIFARE_4K_MAXSECTOR) && (mfc_card_has_sector(32, 39) == false)) {
+        sectorsCnt = MIFARE_2K_MAXSECTOR;
+    }
+
+    if ((sectorsCnt == MIFARE_2K_MAXSECTOR) && (mfc_card_has_sector(18, 31) == false)) {
+        sectorsCnt = MIFARE_1K_MAXSECTOR;
+    }
+
+    if (sectorsCnt != sectors_asked) {
+        PrintAndLogEx(WARNING, "Card is smaller than %u sectors, using " _YELLOW_("%u") " sectors", sectors_asked, sectorsCnt);
+    }
+
     uint8_t *keyBlock = NULL;
     uint32_t keycnt = 0;
     // If we use the dictionary in flash memory, we don't want to load keys
@@ -4522,7 +5010,7 @@ static int CmdHF14AMfChk_fast(const char *Cmd) {
     if (use_flashmemory) {
         fnlen = 0;
     }
-    int ret = mf_load_keys(&keyBlock, &keycnt, key, keylen, filename, fnlen, load_default);
+    int ret = mf_load_keys(&keyBlock, &keycnt, key, keylen, filename, fnlen, load_default, true);
     if (ret != PM3_SUCCESS) {
         return ret;
     }
@@ -4554,24 +5042,59 @@ static int CmdHF14AMfChk_fast(const char *Cmd) {
 
     int i = 0;
 
+    // per key chunk, what strategy 1 reported
+    uint32_t chunk_cnt = (chunksize) ? (keycnt + chunksize - 1) / chunksize : 0;
+    uint32_t s2_left = 0;
+    uint8_t *s1 = calloc(MAX(chunk_cnt, 1), sizeof(uint8_t));
+    if (s1 == NULL) {
+        PrintAndLogEx(WARNING, "Failed to allocate memory");
+        free(fptr);
+        free(keyBlock);
+        free(e_sector);
+        return PM3_EMALLOC;
+    }
+    memset(s1, MFC_CHKKEYS_FAST_S1_UNKNOWN, MAX(chunk_cnt, 1));
+
     // time
     uint64_t t1 = msclock();
 
     uint16_t singleSectorParams = 0;
     if (blockn != -1) {
-        singleSectorParams = (blockn & 0xFF) | keytype << 8 | 1 << 15;
+        singleSectorParams = (blockn & 0xFF) | (keytype << MFC_CHKKEYS_FAST_KEYTYPE_SHIFT) | MFC_CHKKEYS_FAST_SINGLE_SECTOR;
     }
     if (use_flashmemory) {
         PrintAndLogEx(SUCCESS, "Using dictionary in flash memory");
         mf_check_keys_fast_ex(sectorsCnt, true, true, 1, keycnt, keyBlock, e_sector, use_flashmemory, false, false, singleSectorParams);
     } else {
 
+        uint8_t found_before = mfc_found_key_count(e_sector, sectorsCnt);
+        uint8_t skip_sectors[5] = {0};
+
+        // more chunks: once a key is known, the nested dictionary check cuts the list
+        bool nested_try = (keycnt > chunksize) && (blockn == -1);
+
+nested_restart:
         // strategies. 1= deep first on sector 0 AB,  2= width first on all sectors
         for (uint8_t strategy = 1; strategy < 3; strategy++) {
+
+            if (strategy == 2) {
+                s2_left = mfc_chk_strategy2_chunks(s1, chunk_cnt, mfc_found_key_count(e_sector, sectorsCnt) > found_before);
+                if (s2_left == 0) {
+                    break;
+                }
+                // same device session, it keeps what strategy 1 found
+                firstChunk = false;
+            }
+
             PrintAndLogEx(INFO, "Running strategy " _YELLOW_("%u"), strategy);
 
             // main keychunk loop
             for (i = 0; i < keycnt; i += chunksize) {
+
+                uint32_t c = i / chunksize;
+                if ((strategy == 2) && (s1[c] == MFC_CHKKEYS_FAST_S1_ALL)) {
+                    continue;
+                }
 
                 if (kbd_enter_pressed()) {
                     clearCommandBuffer();
@@ -4585,10 +5108,19 @@ static int CmdHF14AMfChk_fast(const char *Cmd) {
                 uint32_t size = ((keycnt - i)  > chunksize) ? chunksize : keycnt - i;
 
                 // last chunk?
-                if (size == keycnt - i) {
-                    lastChunk = true;
+                int res;
+                if (strategy == 1) {
+                    lastChunk = (size == keycnt - i);
+                    if (blockn != -1) {
+                        res = mf_check_keys_fast_ex(sectorsCnt, firstChunk, lastChunk, strategy, size, keyBlock + (i * MIFARE_KEY_SIZE), e_sector, false, false, false, singleSectorParams);
+                    } else {
+                        res = mf_check_keys_fast_skip(sectorsCnt, firstChunk, lastChunk, strategy, size, keyBlock + (i * MIFARE_KEY_SIZE), e_sector, false, NULL, &s1[c]);
+                    }
+                } else {
+                    lastChunk = (--s2_left == 0);
+                    mfc_chk_strategy2_skip(s1[c], NULL, skip_sectors);
+                    res = mf_check_keys_fast_skip(sectorsCnt, firstChunk, lastChunk, strategy, size, keyBlock + (i * MIFARE_KEY_SIZE), e_sector, false, skip_sectors, NULL);
                 }
-                int res = mf_check_keys_fast_ex(sectorsCnt, firstChunk, lastChunk, strategy, size, keyBlock + (i * MIFARE_KEY_SIZE), e_sector, false, false, false, singleSectorParams);
                 if (firstChunk)
                     firstChunk = false;
 
@@ -4607,10 +5139,41 @@ static int CmdHF14AMfChk_fast(const char *Cmd) {
                     }
                     goto out;
                 }
-                PrintAndLogEx(INPLACE, "Testing %5i/%5i ( " _YELLOW_("%02.1f %%") " )", i, keycnt, (float)i * 100 / keycnt);
+
+                uint8_t nd_blk = 0, nd_type = 0, nd_key[MIFARE_KEY_SIZE] = {0};
+                if (nested_try && (strategy == 1) && mfc_first_found_key(sectorsCnt, e_sector, &nd_blk, &nd_type, nd_key)) {
+                    nested_try = false;
+                    PrintAndLogEx(NORMAL, "");
+
+                    uint8_t *nd_keys = calloc(keycnt, MIFARE_KEY_SIZE);
+                    uint32_t nd_cnt = 0;
+                    int nd_res = (nd_keys) ? mfc_nested_dict(sectorsCnt, e_sector, NULL, nd_blk, nd_type, nd_key, keyBlock, keycnt, nd_keys, &nd_cnt, false) : PM3_EMALLOC;
+                    if (nd_res == PM3_EOPABORTED) {
+                        free(nd_keys);
+                        goto out;
+                    }
+
+                    if (nd_res == PM3_SUCCESS) {
+                        free(keyBlock);
+                        keyBlock = nd_keys;
+                        keycnt = nd_cnt;
+                        if (keycnt == 0) {
+                            goto out;
+                        }
+
+                        // the device keeps what it found
+                        chunksize = MIN(keycnt, maxkeys);
+                        chunk_cnt = (keycnt + chunksize - 1) / chunksize;
+                        memset(s1, MFC_CHKKEYS_FAST_S1_UNKNOWN, chunk_cnt);
+                        goto nested_restart;
+                    }
+                    free(nd_keys);
+                }
+
+                PrintAndLogEx(INPLACE, "Testing %5i/%5i ( " _YELLOW_("%02.1f") "%% )", i, keycnt, (float)i * 100 / keycnt);
             } // end chunks of keys
 
-            PrintAndLogEx(INPLACE, "Testing %5i/%5i ( " _YELLOW_("100 %%") " )  ", keycnt, keycnt);
+            PrintAndLogEx(INPLACE, "Testing %5i/%5i ( " _YELLOW_("100") "%% )  ", keycnt, keycnt);
             PrintAndLogEx(NORMAL, "");
 
             // reset chunks when swapping strategies
@@ -4624,7 +5187,7 @@ static int CmdHF14AMfChk_fast(const char *Cmd) {
     }
 out:
     t1 = msclock() - t1;
-    PrintAndLogEx(INFO, "Time in checkkeys (fast) " _YELLOW_("%s") "\n", sprint_duration(t1));
+    PrintAndLogEx(INFO, "Time in checkkeys ( fast ) " _YELLOW_("%s") "\n", sprint_duration(t1));
 
     if ((blockn != -1) && (transferToEml == false) && (createDumpFile == false)) {
         goto out2;
@@ -4671,6 +5234,7 @@ out:
         }
     }
 out2:
+    free(s1);
     free(fptr);
     free(keyBlock);
     free(e_sector);
@@ -4694,7 +5258,7 @@ static int CmdHF14AMfSmartBrute(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (default)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( default )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_lit0(NULL, "emu", "Fill simulator keys from found keys"),
@@ -4826,7 +5390,7 @@ static int CmdHF14AMfSmartBrute(const char *Cmd) {
                     // keys per whole second,  a stage can take less
                     if (keys_checked && ((msclock() - t1) >= 1000)) {
 
-                        PrintAndLogEx(INFO, "Current cracking speed (keys/s): %" PRIu64,
+                        PrintAndLogEx(INFO, "Current cracking speed ( keys/s ): %" PRIu64,
                                       keys_checked / ((msclock() - t1) / 1000)
                                      );
 
@@ -4929,9 +5493,9 @@ static int CmdHF14AMfChk(const char *Cmd) {
         arg_int0(NULL, "tblk", "<dec>", "Target block number"),
         arg_lit0("a", NULL, "Target Key A"),
         arg_lit0("b", NULL, "Target Key B"),
-        arg_lit0("*", "all", "Target both key A & B (default)"),
+        arg_lit0("*", "all", "Target both key A & B ( default )"),
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (default)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( default )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_lit0(NULL, "emu", "Fill simulator keys from found keys"),
@@ -4944,9 +5508,16 @@ static int CmdHF14AMfChk(const char *Cmd) {
 
     int keylen = 0;
     uint8_t key[100 * MIFARE_KEY_SIZE] = {0};
-    CLIGetHexWithReturn(ctx, 1, key, &keylen);
+    if (mfc_get_cli_keys(ctx, 1, key, sizeof(key), &keylen) != PM3_SUCCESS) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
 
     int blockNo = arg_get_int_def(ctx, 2, -1);
+    if ((blockNo != -1) && (mfc_valid_blockno(blockNo) == false)) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
 
     uint8_t keyType = 2;
 
@@ -5029,7 +5600,7 @@ static int CmdHF14AMfChk(const char *Cmd) {
 
     uint8_t *keyBlock = NULL;
     uint32_t keycnt = 0;
-    int res = mf_load_keys(&keyBlock, &keycnt, key, keylen, filename, fnlen, load_default);
+    int res = mf_load_keys(&keyBlock, &keycnt, key, keylen, filename, fnlen, load_default, true);
     if (res != PM3_SUCCESS) {
         return res;
     }
@@ -5269,7 +5840,7 @@ static int CmdHF14AMfSim(const char *Cmd) {
                   "from emulator memory.  See `hf mf eload` first.\n"
                   "The UID from emulator memory will be used if not specified.",
                   "hf mf sim --mini                    --> MIFARE Mini\n"
-                  "hf mf sim --1k                      --> MIFARE Classic 1k (default)\n"
+                  "hf mf sim --1k                      --> MIFARE Classic 1k ( default )\n"
                   "hf mf sim --1k -u 0a0a0a0a          --> MIFARE Classic 1k with 4b UID\n"
                   "hf mf sim --1k -u 11223344556677    --> MIFARE Classic 1k with 7b UID\n"
                   "hf mf sim --1k -u 11223344 -i -x    --> Perform reader attack in interactive mode\n"
@@ -5285,8 +5856,8 @@ static int CmdHF14AMfSim(const char *Cmd) {
         arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
-        arg_str0(NULL, "atqa", "<hex>", "Provide explicit ATQA (2 bytes)"),
-        arg_str0(NULL, "sak", "<hex>", "Provide explicit SAK (1 bytes)"),
+        arg_str0(NULL, "atqa", "<hex>", "Provide explicit ATQA ( 2 bytes )"),
+        arg_str0(NULL, "sak", "<hex>", "Provide explicit SAK ( 1 bytes )"),
         arg_int0("n", "num", "<dec> ", "Automatically exit simulation after <numreads> blocks have been read by reader. 0 = infinite"),
         arg_lit0("i", "interactive", "Console will not be returned until simulation finishes or is aborted"),
         arg_lit0("x", NULL, "Performs the 'reader attack', nr/ar attack against a reader."),
@@ -5329,7 +5900,7 @@ static int CmdHF14AMfSim(const char *Cmd) {
     uint8_t sak[1] = {0};
     CLIGetHexWithReturn(ctx, 7, sak, &saklen);
 
-    uint8_t exitAfterNReads = arg_get_u32_def(ctx, 8, 0);
+    uint8_t exitAfterNReads = arg_get_int_def(ctx, 8, 0);
 
     if (arg_get_lit(ctx, 9)) {
         flags |= FLAG_INTERACTIVE;
@@ -5431,7 +6002,7 @@ static int CmdHF14AMfSim(const char *Cmd) {
                   , (uidlen == 0) ? "n/a" : sprint_hex(uid, uidlen)
                  );
 
-    PrintAndLogEx(INFO, "Options [ numreads: %d, flags: %d (0x%04x) ]"
+    PrintAndLogEx(INFO, "Options [ numreads: %d, flags: %d ( 0x%04x ) ]"
                   , exitAfterNReads
                   , flags
                   , flags);
@@ -5684,7 +6255,7 @@ static int CmdHF14AMfEGetBlk(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf egetblk",
                   "Get emulator memory block",
-                  "hf mf egetblk --blk 0      -> get block 0 (manufacturer)\n"
+                  "hf mf egetblk --blk 0      -> get block 0 ( manufacturer )\n"
                   "hf mf egetblk --blk 3 -v   -> get block 3, decode sector trailer\n"
                  );
     void *argtable[] = {
@@ -5698,7 +6269,7 @@ static int CmdHF14AMfEGetBlk(const char *Cmd) {
     bool verbose = arg_get_lit(ctx, 2);
     CLIParserFree(ctx);
 
-    if (b > 255) {
+    if (mfc_valid_blockno(b) == false) {
         return PM3_EINVARG;
     }
     uint8_t blockno = (uint8_t)b;
@@ -5735,8 +6306,7 @@ static int CmdHF14AMfEGetSc(const char *Cmd) {
     bool verbose = arg_get_lit(ctx, 2);
     CLIParserFree(ctx);
 
-    if (s >= MIFARE_4K_MAXSECTOR) {
-        PrintAndLogEx(WARNING, "Sector number must be less than 40");
+    if (mfc_valid_sectorno(s) == false) {
         return PM3_EINVARG;
     }
 
@@ -5804,7 +6374,7 @@ static int CmdHF14AMfESet(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    if (b > 255) {
+    if (mfc_valid_blockno(b) == false) {
         return PM3_EINVARG;
     }
 
@@ -5821,7 +6391,7 @@ int CmdHF14AMfELoad(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf eload",
-                  "Load emulator memory with data from (bin/eml/json) dump file",
+                  "Load emulator memory with data from ( bin/eml/json ) dump file",
                   "hf mf eload -f hf-mf-01020304.bin\n"
                   "hf mf eload --4k -f hf-mf-01020304.eml\n"
                  );
@@ -5829,12 +6399,12 @@ int CmdHF14AMfELoad(const char *Cmd) {
         arg_param_begin,
         arg_str1("f", "file", "<fn>", "Specify a filename for dump file"),
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_lit0(NULL, "ul", "MIFARE Ultralight family"),
         arg_lit0("m", "mem",  "use RDV4 spiffs"),
-        arg_int0("q", "qty", "<dec>", "manually set number of blocks (overrides)"),
+        arg_int0("q", "qty", "<dec>", "manually set number of blocks ( overrides )"),
         arg_lit0("v", "verbose", "verbose output"),
         arg_param_end
     };
@@ -5892,7 +6462,7 @@ int CmdHF14AMfELoad(const char *Cmd) {
     }
 
     // ICEMAN:  bug.  if device has been using ICLASS commands,
-    // the device needs to load the HF fpga image. It takes 1.5 second.
+    // the device needs to load the HF fpga image. It takes about 130 ms on a RDV4.
     set_fpga_mode(FPGA_BITSTREAM_HF);
 
     // use RDV4 spiffs
@@ -6024,7 +6594,7 @@ static int CmdHF14AMfESave(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf esave",
-                  "Save emulator memory to file (bin/json) ",
+                  "Save emulator memory to file ( bin/json ) ",
                   "hf mf esave\n"
                   "hf mf esave --4k\n"
                   "hf mf esave --4k -f hf-mf-01020304.eml"
@@ -6033,7 +6603,7 @@ static int CmdHF14AMfESave(const char *Cmd) {
         arg_param_begin,
         arg_str0("f", "file", "<fn>", "Specify a filename for dump file"),
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_param_end
@@ -6110,7 +6680,7 @@ static int CmdHF14AMfEView(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_lit0("v", "verbose", "verbose output"),
@@ -6194,7 +6764,7 @@ static int CmdHF14AMfECFill(const char *Cmd) {
         arg_int0("c", NULL, "<dec>", "input key type is key A + offset"),
         arg_str0("k", "key", "<hex>", "key, 6 hex bytes, only for option -c"),
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_param_end
@@ -6292,7 +6862,7 @@ static int CmdHF14AMfEKeyPrn(const char *Cmd) {
         arg_param_begin,
         arg_lit0("w", "write", "write keys to binary file `hf-mf-<UID>-key.bin`"),
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_param_end
@@ -6394,7 +6964,6 @@ static int CmdHF14AMfCSetUID(const char *Cmd) {
         arg_str0("u", "uid",  "<hex>", "UID, 4/7 hex bytes"),
         arg_str0("a", "atqa", "<hex>", "ATQA, 2 hex bytes"),
         arg_str0("s", "sak",  "<hex>", "SAK, 1 hex byte"),
-        arg_lit0(NULL, "gdm", "use gdm alt (20/23) magic wakeup"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -6412,7 +6981,6 @@ static int CmdHF14AMfCSetUID(const char *Cmd) {
     int slen = 0;
     uint8_t sak[1] = {0x00};
     CLIGetHexWithReturn(ctx, 4, sak, &slen);
-    uint8_t gdm = arg_get_lit(ctx, 5);
     CLIParserFree(ctx);
 
     // sanity checks
@@ -6439,8 +7007,7 @@ static int CmdHF14AMfCSetUID(const char *Cmd) {
                   (slen) ? sak : NULL,
                   old_uid,
                   verify_uid,
-                  wipe_card,
-                  gdm
+                  wipe_card
               );
 
     if (res) {
@@ -6471,7 +7038,6 @@ static int CmdHF14AMfCWipe(const char *cmd) {
         arg_str0("u", "uid",  "<hex>", "UID, 4 hex bytes"),
         arg_str0("a", "atqa", "<hex>", "ATQA, 2 hex bytes"),
         arg_str0("s", "sak",  "<hex>", "SAK, 1 hex byte"),
-        arg_lit0(NULL, "gdm", "use gdm alt (20/23) magic wakeup"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, cmd, argtable, true);
@@ -6487,7 +7053,6 @@ static int CmdHF14AMfCWipe(const char *cmd) {
     int slen = 0;
     uint8_t sak[1] = {0x00};
     CLIGetHexWithReturn(ctx, 3, sak, &slen);
-    uint8_t gdm = arg_get_lit(ctx, 4);
     CLIParserFree(ctx);
 
     if (uidlen && uidlen != 4) {
@@ -6503,7 +7068,7 @@ static int CmdHF14AMfCWipe(const char *cmd) {
         return PM3_EINVARG;
     }
 
-    int res = mf_chinese_wipe((uidlen) ? uid : NULL, (alen) ? atqa : NULL, (slen) ? sak : NULL, gdm);
+    int res = mf_chinese_wipe((uidlen) ? uid : NULL, (alen) ? atqa : NULL, (slen) ? sak : NULL);
     if (res) {
         PrintAndLogEx(ERR, "Can't wipe card. error %d", res);
         return PM3_ESOFT;
@@ -6525,7 +7090,6 @@ static int CmdHF14AMfCSetBlk(const char *Cmd) {
         arg_int1("b", "blk", "<dec>", "block number"),
         arg_str0("d", "data", "<hex>", "bytes to write, 16 hex bytes"),
         arg_lit0("w", "wipe", "wipes card with backdoor cmd before writing"),
-        arg_lit0(NULL, "gdm", "use gdm alt (20/23) magic wakeup"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -6537,10 +7101,9 @@ static int CmdHF14AMfCSetBlk(const char *Cmd) {
     CLIGetHexWithReturn(ctx, 2, data, &datalen);
 
     uint8_t wipe_card = arg_get_lit(ctx, 3);
-    uint8_t gdm = arg_get_lit(ctx, 4);
     CLIParserFree(ctx);
 
-    if (b < 0 ||  b >= MIFARE_1K_MAXBLOCK) {
+    if (b < 0 ||  b >= MIFARE_4K_MAXBLOCK) {
         PrintAndLogEx(FAILED, "target block number out-of-range, got %i", b);
         return PM3_EINVARG;
     }
@@ -6550,12 +7113,7 @@ static int CmdHF14AMfCSetBlk(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    uint8_t params = MAGIC_SINGLE;
-    if (gdm) {
-        params |= MAGIC_GDM_ALT_WUPC;
-    } else {
-        params |= MAGIC_WUPC;
-    }
+    uint8_t params = MAGIC_SINGLE | MAGIC_WUPC;
 
     if (wipe_card) {
         params |= MAGIC_WIPE;
@@ -6575,7 +7133,7 @@ static int CmdHF14AMfCLoad(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf cload",
-                  "Load magic gen1a card with data from (bin/eml/json) dump file\n"
+                  "Load magic gen1a card with data from ( bin/eml/json ) dump file\n"
                   "or from emulator memory.",
                   "hf mf cload --emu\n"
                   "hf mf cload -f hf-mf-01020304.eml\n"
@@ -6584,12 +7142,10 @@ static int CmdHF14AMfCLoad(const char *Cmd) {
         arg_param_begin,
         arg_str0("f", "file", "<fn>", "Specify a filename for dump file"),
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k",   "MIFARE Classic 1k / S50 (def)"),
-        arg_lit0(NULL, "1k+",  "MIFARE Classic Ev1 1k / S50"),
+        arg_lit0(NULL, "1k",   "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k",   "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k",   "MIFARE Classic 4k / S70"),
         arg_lit0(NULL, "emu",  "from emulator memory"),
-        arg_lit0(NULL, "gdm",  "use gdm alt (20/23) magic wakeup"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -6600,18 +7156,16 @@ static int CmdHF14AMfCLoad(const char *Cmd) {
 
     bool m0 = arg_get_lit(ctx, 2);
     bool m1 = arg_get_lit(ctx, 3);
-    bool m1ev1 = arg_get_lit(ctx, 4);
-    bool m2 = arg_get_lit(ctx, 5);
-    bool m4 = arg_get_lit(ctx, 6);
-    bool fill_from_emulator = arg_get_lit(ctx, 7);
-    bool gdm = arg_get_lit(ctx, 8);
+    bool m2 = arg_get_lit(ctx, 4);
+    bool m4 = arg_get_lit(ctx, 5);
+    bool fill_from_emulator = arg_get_lit(ctx, 6);
 
     CLIParserFree(ctx);
 
-    if ((m0 + m1 + m2 + m4 + m1ev1) > 1) {
+    if ((m0 + m1 + m2 + m4) > 1) {
         PrintAndLogEx(WARNING, "Only specify one MIFARE Type");
         return PM3_EINVARG;
-    } else if ((m0 + m1 + m2 + m4 + m1ev1) == 0) {
+    } else if ((m0 + m1 + m2 + m4) == 0) {
         m1 = true;
     }
 
@@ -6624,9 +7178,6 @@ static int CmdHF14AMfCLoad(const char *Cmd) {
     } else if (m1) {
         block_cnt = MIFARE_1K_MAXBLOCK;
         strncpy(s, "1K", 3);
-    } else if (m1ev1) {
-        block_cnt = MIFARE_1K_EV1_MAXBLOCK;
-        strncpy(s, "1K Ev1", 7);
     } else if (m2) {
         block_cnt = MIFARE_2K_MAXBLOCK;
         strncpy(s, "2K", 3);
@@ -6636,10 +7187,6 @@ static int CmdHF14AMfCLoad(const char *Cmd) {
     } else {
         PrintAndLogEx(WARNING, "Please specify a MIFARE Type");
         return PM3_EINVARG;
-    }
-
-    if (m1ev1) {
-        PrintAndLogEx(INFO, "Normally only a GDM / UMC card will handle the extra sectors");
     }
 
     if (fill_from_emulator) {
@@ -6659,7 +7206,7 @@ static int CmdHF14AMfCLoad(const char *Cmd) {
 
             // switch on field and send magic sequence
             if (b == 0) {
-                flags = MAGIC_INIT | (gdm ? MAGIC_GDM_ALT_WUPC : MAGIC_WUPC);
+                flags = MAGIC_INIT | MAGIC_WUPC;
             }
 
             // just write
@@ -6675,6 +7222,7 @@ static int CmdHF14AMfCLoad(const char *Cmd) {
             // write to card
             if (mf_chinese_set_block(b, buf8, NULL, flags)) {
                 PrintAndLogEx(WARNING, "Can't set magic card block: %d", b);
+                PrintAndLogEx(HINT, "Hint: For GDM cards use `" _YELLOW_("hf mf gdmload --emu") "`");
                 return PM3_ESOFT;
             }
             PrintAndLogEx(NORMAL, "." NOLF);
@@ -6707,7 +7255,7 @@ static int CmdHF14AMfCLoad(const char *Cmd) {
 
         // switch on field and send magic sequence
         if (blockno == 0) {
-            flags = MAGIC_INIT | (gdm ? MAGIC_GDM_ALT_WUPC : MAGIC_WUPC);
+            flags = MAGIC_INIT | MAGIC_WUPC;
         }
 
         // write
@@ -6722,7 +7270,7 @@ static int CmdHF14AMfCLoad(const char *Cmd) {
 
         if (mf_chinese_set_block(blockno, data + (MFBLOCK_SIZE * blockno), NULL, flags)) {
             PrintAndLogEx(WARNING, "Can't set magic card block: %d", blockno);
-            PrintAndLogEx(HINT, "Hint: Verify that it is a GDM and not USCUID derivative");
+            PrintAndLogEx(HINT, "Hint: For GDM cards use `" _YELLOW_("hf mf gdmload") "`");
             free(data);
             return PM3_ESOFT;
         }
@@ -6760,29 +7308,27 @@ static int CmdHF14AMfCGetBlk(const char *Cmd) {
     CLIParserInit(&ctx, "hf mf cgetblk",
                   "Get block data from magic Chinese card.\n"
                   "Only works with magic gen1a cards",
-                  "hf mf cgetblk --blk 0      --> get block 0 (manufacturer)\n"
+                  "hf mf cgetblk --blk 0      --> get block 0 ( manufacturer )\n"
                   "hf mf cgetblk --blk 3 -v   --> get block 3, decode sector trailer\n"
                  );
     void *argtable[] = {
         arg_param_begin,
         arg_int1("b",  "blk", "<dec>", "block number"),
         arg_lit0("v", "verbose", "verbose output"),
-        arg_lit0(NULL, "gdm", "use gdm alt (20/23) magic wakeup"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
     int b = arg_get_int_def(ctx, 1, 0);
     bool verbose = arg_get_lit(ctx, 2);
-    bool gdm = arg_get_lit(ctx, 3);
     CLIParserFree(ctx);
 
-    if (b > 255) {
+    if (mfc_valid_blockno(b) == false) {
         return PM3_EINVARG;
     }
 
     uint8_t blockno = (uint8_t)b;
     uint8_t data[16] = {0};
-    int res = mf_chinese_get_block(blockno, data, MAGIC_SINGLE | (gdm ? MAGIC_GDM_ALT_WUPC : MAGIC_WUPC));
+    int res = mf_chinese_get_block(blockno, data, MAGIC_SINGLE | MAGIC_WUPC);
     if (res) {
         PrintAndLogEx(ERR, "Can't read block. error=%d", res);
         return PM3_ESOFT;
@@ -6811,17 +7357,14 @@ static int CmdHF14AMfCGetSc(const char *Cmd) {
         arg_param_begin,
         arg_int1("s",  "sec", "<dec>", "sector number"),
         arg_lit0("v", "verbose", "verbose output"),
-        arg_lit0(NULL, "gdm", "use gdm alt (20/23) magic wakeup"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
     int s = arg_get_int_def(ctx, 1, 0);
     bool verbose = arg_get_lit(ctx, 2);
-    bool gdm = arg_get_lit(ctx, 3);
     CLIParserFree(ctx);
 
-    if (s >= MIFARE_4K_MAXSECTOR) {
-        PrintAndLogEx(WARNING, "Sector number must be less than 40");
+    if (mfc_valid_sectorno(s) == false) {
         return PM3_EINVARG;
     }
 
@@ -6835,7 +7378,7 @@ static int CmdHF14AMfCGetSc(const char *Cmd) {
         start = 128 + (sector - 32) * 16;
     }
 
-    int flags = MAGIC_INIT + (gdm ? MAGIC_GDM_ALT_WUPC : MAGIC_WUPC);
+    int flags = MAGIC_INIT + MAGIC_WUPC;
     uint8_t data[16] = {0};
     for (int i = 0; i < blocks; i++) {
         if (i == 1) flags = 0;
@@ -6859,7 +7402,7 @@ static int CmdHF14AMfCGetSc(const char *Cmd) {
 static int CmdHF14AMfCSave(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf csave",
-                  "Save magic gen1a card memory to file (bin/json)"
+                  "Save magic gen1a card memory to file ( bin/json )"
                   "or into emulator memory",
                   "hf mf csave\n"
                   "hf mf csave --4k"
@@ -6868,11 +7411,10 @@ static int CmdHF14AMfCSave(const char *Cmd) {
         arg_param_begin,
         arg_str0("f", "file", "<fn>", "Specify a filename for dump file"),
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_lit0(NULL, "emu", "to emulator memory"),
-        arg_lit0(NULL, "gdm", "to emulator memory"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -6886,7 +7428,6 @@ static int CmdHF14AMfCSave(const char *Cmd) {
     bool m2 = arg_get_lit(ctx, 4);
     bool m4 = arg_get_lit(ctx, 5);
     bool fill_emulator = arg_get_lit(ctx, 6);
-    bool gdm = arg_get_lit(ctx, 7);
     CLIParserFree(ctx);
 
     // validations
@@ -6955,7 +7496,7 @@ static int CmdHF14AMfCSave(const char *Cmd) {
     }
 
     // switch on field and send magic sequence
-    uint8_t flags = MAGIC_INIT + (gdm ? MAGIC_GDM_ALT_WUPC : MAGIC_WUPC);
+    uint8_t flags = MAGIC_INIT + MAGIC_WUPC;
     for (uint16_t i = 0; i < block_cnt; i++) {
 
         // read
@@ -6989,9 +7530,14 @@ static int CmdHF14AMfCSave(const char *Cmd) {
                 // Disable fast mode on last packet
                 g_conn.block_after_ACK = false;
             }
-            if (mf_elm_set_mem(dump + (i * MFBLOCK_SIZE), i, cnt) != PM3_SUCCESS) {
+
+            // the first packet zeroes the emulator memory, as in hf mf eload
+            uint8_t memset_flags = (i == 0) ? MFEMUL_MEMSET_CLEAR : 0;
+
+            if (mf_eml_set_mem_xt(dump + (i * MFBLOCK_SIZE), i, cnt, MFBLOCK_SIZE, memset_flags) != PM3_SUCCESS) {
                 PrintAndLogEx(WARNING, "Can't set emul block: " _YELLOW_("%d"), i);
             }
+
             if (i % 64 == 0) {
                 PrintAndLogEx(NORMAL, "");
                 PrintAndLogEx(INFO, "" NOLF) ;
@@ -7026,11 +7572,10 @@ static int CmdHF14AMfCView(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_lit0("v", "verbose", "verbose output"),
-        arg_lit0(NULL, "gdm", "use gdm alt (20/23) magic wakeup"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -7039,7 +7584,6 @@ static int CmdHF14AMfCView(const char *Cmd) {
     bool m2 = arg_get_lit(ctx, 3);
     bool m4 = arg_get_lit(ctx, 4);
     bool verbose = arg_get_lit(ctx, 5);
-    bool gdm = arg_get_lit(ctx, 6);
     CLIParserFree(ctx);
 
     // validations
@@ -7107,7 +7651,7 @@ static int CmdHF14AMfCView(const char *Cmd) {
     }
 
     // switch on field and send magic sequence
-    uint8_t flags = MAGIC_INIT + (gdm ? MAGIC_GDM_ALT_WUPC : MAGIC_WUPC);
+    uint8_t flags = MAGIC_INIT + MAGIC_WUPC;
     for (uint16_t i = 0; i < block_cnt; i++) {
         // read
         if (i == 1) {
@@ -7204,7 +7748,7 @@ static int CmdHf14AMfSetMod(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_lit0("0", NULL, "normal modulation"),
-        arg_lit0("1", NULL, "strong modulation (def)"),
+        arg_lit0("1", NULL, "strong modulation ( def )"),
         arg_str0("k", "key", "<hex>", "key A, Sector 0,  6 hex bytes"),
         arg_param_end
     };
@@ -7308,27 +7852,52 @@ static int CmdHF14AMfAuth4(const char *Cmd) {
 }
 
 
+// MAD sector: public MAD key A, then --ma as key A, --mb as key B, last -k as key A
+static int mf_read_mad_sector(uint8_t sectorNo, const uint8_t *mad_ka, const uint8_t *mad_kb, const uint8_t *key, uint8_t *data) {
+
+    if (mf_read_sector(sectorNo, MF_KEY_A, g_mifare_mad_key, data) == PM3_SUCCESS) {
+        return PM3_SUCCESS;
+    }
+
+    if (mad_ka && mf_read_sector(sectorNo, MF_KEY_A, mad_ka, data) == PM3_SUCCESS) {
+        return PM3_SUCCESS;
+    }
+
+    if (mad_kb && mf_read_sector(sectorNo, MF_KEY_B, mad_kb, data) == PM3_SUCCESS) {
+        return PM3_SUCCESS;
+    }
+
+    if (key && mf_read_sector(sectorNo, MF_KEY_A, key, data) == PM3_SUCCESS) {
+        return PM3_SUCCESS;
+    }
+    return PM3_ESOFT;
+}
+
 // https://www.nxp.com/docs/en/application-note/AN10787.pdf
 static int CmdHF14AMfMAD(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf mad",
-                  "Checks and prints MIFARE Application Directory (MAD)",
+                  "Checks and prints MIFARE Application Directory ( MAD )",
                   "hf mf mad -> shows MAD if exists\n"
                   "hf mf mad --aid e103 -k ffffffffffff -b -> shows NDEF data if exists. read card with custom key and key B\n"
-                  "hf mf mad --dch -k ffffffffffff -> decode CardHolder information\n");
+                  "hf mf mad --dch -k ffffffffffff -> decode CardHolder information\n"
+                  "hf mf mad --mb 112233445566 -> read MAD with custom MAD key B\n");
 
     void *argtable[] = {
         arg_param_begin,
         arg_lit0("v",  "verbose",  "verbose output"),
         arg_str0(NULL, "aid",      "<hex>", "print all sectors with specified aid"),
         arg_str0("k",  "key",      "<hex>", "key for printing sectors"),
-        arg_lit0("b",  "keyb",     "use key B for access printing sectors (by default: key A)"),
-        arg_lit0(NULL, "be",       "(optional, BigEndian)"),
+        arg_lit0("b",  "keyb",     "use key B for access printing sectors ( by default: key A )"),
+        arg_lit0(NULL, "be",       "( optional, BigEndian )"),
         arg_lit0(NULL, "dch",      "decode Card Holder information"),
         arg_str0("f",  "file",     "<fn>", "load dump file and decode MAD"),
-        arg_lit0(NULL, "force",    "force decode (skip key check)"),
+        arg_lit0(NULL, "force",    "force decode ( skip key check )"),
         arg_lit0(NULL, "override", "override failed crc check"),
+        arg_lit0("2",  "mad2",     "read MAD2 sector 0x10 even if GPB says MAD v1"),
+        arg_str0(NULL, "ma",       "<hex>", "custom MAD key A"),
+        arg_str0(NULL, "mb",       "<hex>", "custom MAD key B"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -7344,6 +7913,14 @@ static int CmdHF14AMfMAD(const char *Cmd) {
     bool decodeholder = arg_get_lit(ctx, 6);
     bool force = arg_get_lit(ctx, 8);
     bool override = arg_get_lit(ctx, 9);
+    bool force_mad2 = arg_get_lit(ctx, 10);
+
+    uint8_t mad_ka[MIFARE_KEY_SIZE] = {0};
+    int mad_kalen = 0;
+    CLIGetHexWithReturn(ctx, 11, mad_ka, &mad_kalen);
+    uint8_t mad_kb[MIFARE_KEY_SIZE] = {0};
+    int mad_kblen = 0;
+    CLIGetHexWithReturn(ctx, 12, mad_kb, &mad_kblen);
 
     int fnlen = 0;
     char filename[FILE_PATH_SIZE] = {0};
@@ -7352,6 +7929,11 @@ static int CmdHF14AMfMAD(const char *Cmd) {
 
     if (keylen && keylen != 6) {
         PrintAndLogEx(WARNING, "Key must be 12 hex digits. Got %d", keylen * 2);
+        return PM3_EINVARG;
+    }
+
+    if ((mad_kalen && mad_kalen != MIFARE_KEY_SIZE) || (mad_kblen && mad_kblen != MIFARE_KEY_SIZE)) {
+        PrintAndLogEx(WARNING, "MAD key must be 12 hex digits");
         return PM3_EINVARG;
     }
 
@@ -7381,12 +7963,12 @@ static int CmdHF14AMfMAD(const char *Cmd) {
             block_cnt = MIFARE_4K_MAXBLOCK;
 
         if (verbose) {
-            PrintAndLogEx(INFO, "File size %zu bytes, file blocks %d (0x%x)", bytes_read, block_cnt, block_cnt);
+            PrintAndLogEx(INFO, "File size %zu bytes, file blocks %d ( 0x%x )", bytes_read, block_cnt, block_cnt);
         }
 
         // MAD detection
         if (bytes_read < sizeof(mad1_sector_t)) {
-            PrintAndLogEx(FAILED, "Dump file too small for MAD1 (%zu < %zu)", bytes_read, sizeof(mad1_sector_t));
+            PrintAndLogEx(FAILED, "Dump file too small for MAD1 ( %zu < %zu )", bytes_read, sizeof(mad1_sector_t));
             free(dump);
             return PM3_EINVARG;
         }
@@ -7420,13 +8002,13 @@ static int CmdHF14AMfMAD(const char *Cmd) {
             PrintAndLogEx(INFO, _CYAN_("VIGIK PACS detected"));
         }
 
-        if (haveMAD2 && s16) {
+        if ((haveMAD2 || force_mad2) && s16) {
             MAD2DecodeAndPrint(s16, swapmad, verbose);
         }
 
         if (aidlen == 2 || decodeholder) {
             mad_entry_list_t mad_list = {0};
-            if (MADDecode(s0, s16, &mad_list, swapmad, override)) {
+            if (MADDecodeEx(s0, s16, &mad_list, swapmad, override, force_mad2)) {
                 PrintAndLogEx(ERR, "can't decode MAD");
                 free(dump);
                 return PM3_ESOFT;
@@ -7490,69 +8072,43 @@ static int CmdHF14AMfMAD(const char *Cmd) {
     mad1_sector_t sector0 = {0};
     mad2_sector_t mad2_sector = {0};
 
-    bool got_first = true;
-    if (mf_read_sector(MF_MAD1_SECTOR, MF_KEY_A, (uint8_t *)g_mifare_mad_key, (uint8_t *)&sector0) != PM3_SUCCESS) {
-        PrintAndLogEx(WARNING, "error, read sector 0. card doesn't have MAD or doesn't have MAD on default keys");
-        got_first = false;
-    } else {
-        PrintAndLogEx(INFO, "Authentication ( " _GREEN_("ok") " )");
-    }
+    const uint8_t *pka = (mad_kalen) ? mad_ka : NULL;
+    const uint8_t *pkb = (mad_kblen) ? mad_kb : NULL;
+    const uint8_t *puk = (keylen) ? userkey : NULL;
 
-    // User supplied key
-    if (got_first == false && keylen == 6) {
-        PrintAndLogEx(INFO, "Trying user specified key...");
-        if (mf_read_sector(MF_MAD1_SECTOR, MF_KEY_A, userkey, (uint8_t *)&sector0) != PM3_SUCCESS) {
+    if (mf_read_mad_sector(MF_MAD1_SECTOR, pka, pkb, puk, (uint8_t *)&sector0) != PM3_SUCCESS) {
+        if (pka || pkb || puk) {
             PrintAndLogEx(ERR, "error, read sector 0. card doesn't have MAD or the custom key is wrong");
         } else {
-            PrintAndLogEx(INFO, "Authentication ( " _GREEN_("ok") " )");
-            got_first = true;
+            PrintAndLogEx(WARNING, "error, read sector 0. card doesn't have MAD or doesn't have MAD on default keys");
+            PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`hf mf mad --ma`") " or " _YELLOW_("`--mb`") " with your custom MAD key");
         }
-    }
-
-    // Both default and user supplied key failed
-    if (got_first == false) {
         return PM3_ESOFT;
     }
+    PrintAndLogEx(INFO, "Authentication ( " _GREEN_("ok") " )");
 
     const mad2_sector_t *pmad2 = NULL;
-    bool got_mad2 = false;
-    if (mf_read_sector(MF_MAD2_SECTOR, MF_KEY_A, (uint8_t *)g_mifare_mad_key, (uint8_t *)&mad2_sector) != PM3_SUCCESS) {
-        if (verbose) {
-            PrintAndLogEx(ERR, "error, read sector 0x10. card doesn't have MAD 2 or doesn't have MAD 2 on default keys");
-        }
-    } else {
-        PrintAndLogEx(INFO, "Authentication ( " _GREEN_("ok") " )");
-        got_mad2 = true;
-    }
-
-    // User supplied key
-    if (got_mad2 == false && keylen == 6) {
-        PrintAndLogEx(INFO, "Trying user specified key...");
-        if (mf_read_sector(MF_MAD2_SECTOR, MF_KEY_A, userkey, (uint8_t *)&mad2_sector) != PM3_SUCCESS) {
-            if (verbose) {
-                PrintAndLogEx(ERR, "error, read sector 10. card doesn't have MAD 2 or the custom key is wrong");
-            }
-        } else {
+    if (MADHasMAD2(&sector0) || force_mad2) {
+        if (mf_read_mad_sector(MF_MAD2_SECTOR, pka, pkb, puk, (uint8_t *)&mad2_sector) == PM3_SUCCESS) {
             PrintAndLogEx(INFO, "Authentication ( " _GREEN_("ok") " )");
-            got_mad2 = true;
+            pmad2 = &mad2_sector;
+        } else {
+            PrintAndLogEx(WARNING, "error, read sector 0x10. card doesn't have MAD 2 or the key is wrong, skipping MAD 2");
         }
     }
-
-    if (got_mad2)
-        pmad2 = &mad2_sector;
 
     MADPrintHeader();
 
     bool haveMAD2 = false;
     MAD1DecodeAndPrint(&sector0, swapmad, verbose, &haveMAD2);
 
-    if (haveMAD2 && pmad2) {
+    if ((haveMAD2 || force_mad2) && pmad2) {
         MAD2DecodeAndPrint(pmad2, swapmad, verbose);
     }
 
     if (aidlen == 2 || decodeholder) {
         mad_entry_list_t mad_list = {0};
-        if (MADDecode(&sector0, pmad2, &mad_list, swapmad, override)) {
+        if (MADDecodeEx(&sector0, pmad2, &mad_list, swapmad, override, force_mad2)) {
             PrintAndLogEx(ERR, "can't decode MAD");
             return PM3_ESOFT;
         }
@@ -7646,12 +8202,13 @@ int CmdHFMFNDEFRead(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf ndefread",
-                  "Prints NFC Data Exchange Format (NDEF)\n"
-                  "If the default MAD key fails, the MAD is read with the custom key (-k)",
+                  "Prints NFC Data Exchange Format ( NDEF )\n"
+                  "If the default MAD key fails, the MAD is read with the custom key ( -k )",
                   "hf mf ndefread -> shows NDEF parsed data\n"
                   "hf mf ndefread -vv -> shows NDEF parsed and raw data\n"
                   "hf mf ndefread -f myfilename                   -> save raw NDEF to file\n"
                   "hf mf ndefread --aid e103 -k ffffffffffff -b -> shows NDEF data with custom AID, key and with key B\n"
+                  "hf mf ndefread --ma 112233445566 -> read MAD with custom MAD key A\n"
                  );
 
     void *argtable[] = {
@@ -7659,9 +8216,12 @@ int CmdHFMFNDEFRead(const char *Cmd) {
         arg_litn("v",  "verbose",  0, 2, "Verbose output"),
         arg_str0(NULL, "aid",      "<aid>", "replace default aid for NDEF"),
         arg_str0("k",  "key",      "<key>", "replace default key for NDEF"),
-        arg_lit0("b",  "keyb",     "use key B for access sectors (by default: key A)"),
+        arg_lit0("b",  "keyb",     "use key B for access sectors ( by default: key A )"),
         arg_str0("f", "file", "<fn>", "save raw NDEF to file"),
         arg_lit0(NULL, "override", "override failed crc check"),
+        arg_lit0("2", "mad2", "read MAD2 sector 0x10 even if GPB says MAD v1"),
+        arg_str0(NULL, "ma", "<hex>", "custom MAD key A"),
+        arg_str0(NULL, "mb", "<hex>", "custom MAD key B"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -7683,10 +8243,23 @@ int CmdHFMFNDEFRead(const char *Cmd) {
     CLIParamStrToBuf(arg_get_str(ctx, 5), (uint8_t *)filename, FILE_PATH_SIZE, &fnlen);
 
     bool override = arg_get_lit(ctx, 6);
+    bool force_mad2 = arg_get_lit(ctx, 7);
+
+    uint8_t mad_ka[MIFARE_KEY_SIZE] = {0};
+    int mad_kalen = 0;
+    CLIGetHexWithReturn(ctx, 8, mad_ka, &mad_kalen);
+    uint8_t mad_kb[MIFARE_KEY_SIZE] = {0};
+    int mad_kblen = 0;
+    CLIGetHexWithReturn(ctx, 9, mad_kb, &mad_kblen);
     CLIParserFree(ctx);
 
     if (keylen && keylen != 6) {
         PrintAndLogEx(WARNING, "Key must be 12 hex digits. Got %d", keylen * 2);
+        return PM3_EINVARG;
+    }
+
+    if ((mad_kalen && mad_kalen != MIFARE_KEY_SIZE) || (mad_kblen && mad_kblen != MIFARE_KEY_SIZE)) {
+        PrintAndLogEx(WARNING, "MAD key must be 12 hex digits");
         return PM3_EINVARG;
     }
 
@@ -7715,29 +8288,32 @@ int CmdHFMFNDEFRead(const char *Cmd) {
         PrintAndLogEx(INFO, "reading MAD v1 sector");
     }
 
-    if (mf_read_sector(MF_MAD1_SECTOR, MF_KEY_A, g_mifare_mad_key, (uint8_t *)&sector0)) {
-        if (keylen == 0) {
-            PrintAndLogEx(ERR, "error, read sector 0. card doesn't have MAD or doesn't have MAD on default keys");
-            PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`hf mf ndefread -k `") " with your custom key");
-            return PM3_ESOFT;
-        }
-        if (mf_read_sector(MF_MAD1_SECTOR, MF_KEY_A, key, (uint8_t *)&sector0)) {
-            PrintAndLogEx(ERR, "error, read sector 0. card doesn't have MAD or the custom key is wrong");
-            return PM3_ESOFT;
-        }
-    }
+    const uint8_t *pka = (mad_kalen) ? mad_ka : NULL;
+    const uint8_t *pkb = (mad_kblen) ? mad_kb : NULL;
+    const uint8_t *puk = (keylen) ? key : NULL;
 
-    if (verbose) {
-        PrintAndLogEx(INFO, "reading MAD v2 sector");
+    if (mf_read_mad_sector(MF_MAD1_SECTOR, pka, pkb, puk, (uint8_t *)&sector0)) {
+        if (pka || pkb || puk) {
+            PrintAndLogEx(ERR, "error, read sector 0. card doesn't have MAD or the custom key is wrong");
+        } else {
+            PrintAndLogEx(ERR, "error, read sector 0. card doesn't have MAD or doesn't have MAD on default keys");
+            PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`hf mf ndefread --ma`") " or " _YELLOW_("`--mb`") " with your custom MAD key");
+        }
+        return PM3_ESOFT;
     }
 
     const mad2_sector_t *pmad2 = NULL;
-    if (mf_read_sector(MF_MAD2_SECTOR, MF_KEY_A, g_mifare_mad_key, (uint8_t *)&mad2_sector) == PM3_SUCCESS ||
-            (keylen && mf_read_sector(MF_MAD2_SECTOR, MF_KEY_A, key, (uint8_t *)&mad2_sector) == PM3_SUCCESS)) {
-        pmad2 = &mad2_sector;
-    } else if (verbose) {
-        PrintAndLogEx(ERR, "error, read sector 0x10. card doesn't have MAD 2 or doesn't have MAD 2 on default keys");
-        PrintAndLogEx(INFO, "Skipping MAD 2");
+    if (MADHasMAD2(&sector0) || force_mad2) {
+
+        if (verbose) {
+            PrintAndLogEx(INFO, "reading MAD v2 sector");
+        }
+
+        if (mf_read_mad_sector(MF_MAD2_SECTOR, pka, pkb, puk, (uint8_t *)&mad2_sector) == PM3_SUCCESS) {
+            pmad2 = &mad2_sector;
+        } else {
+            PrintAndLogEx(WARNING, "error, read sector 0x10. card doesn't have MAD 2 or the key is wrong, skipping MAD 2");
+        }
     }
 
     bool haveMAD2 = false;
@@ -7752,7 +8328,7 @@ int CmdHFMFNDEFRead(const char *Cmd) {
     }
 
     mad_entry_list_t mad_list = {0};
-    res = MADDecode(&sector0, pmad2, &mad_list, false, override);
+    res = MADDecodeEx(&sector0, pmad2, &mad_list, false, override, force_mad2);
     if (res != PM3_SUCCESS) {
         PrintAndLogEx(ERR, "can't decode MAD");
         return res;
@@ -7820,7 +8396,7 @@ int CmdHFMFNDEFFormat(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf ndefformat",
-                  "format MIFARE Classic Tag as a NFC tag with Data Exchange Format (NDEF)\n"
+                  "format MIFARE Classic Tag as a NFC tag with Data Exchange Format ( NDEF )\n"
                   "If no <name> given, UID will be used as filename. \n"
                   "It will try default keys and MAD keys to detect if tag is already formatted in order to write.\n"
                   "\n"
@@ -7837,7 +8413,7 @@ int CmdHFMFNDEFFormat(const char *Cmd) {
         arg_param_begin,
         arg_str0("k", "keys", "<fn>", "filename of keys"),
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_param_end
@@ -8018,6 +8594,8 @@ int CmdHFMFNDEFWrite(const char *Cmd) {
                   "Write raw NDEF hex bytes to tag. This commands assumes tag already been NFC/NDEF formatted.\n",
                   "hf mf ndefwrite -d 0300FE      -> write empty record to tag\n"
                   "hf mf ndefwrite -f myfilename\n"
+                  "hf mf ndefwrite -f myfilename -k a0a1a2a3a4a5  -> custom key for NDEF sectors\n"
+                  "hf mf ndefwrite -f myfilename --mb 112233445566 -> custom MAD key B\n"
                   "hf mf ndefwrite -d 033fd1023a53709101195405656e2d55534963656d616e2054776974746572206c696e6b5101195502747769747465722e636f6d2f686572726d616e6e31303031\n"
                  );
 
@@ -8027,10 +8605,14 @@ int CmdHFMFNDEFWrite(const char *Cmd) {
         arg_str0("f", "file", "<fn>", "write raw NDEF file to tag"),
         arg_lit0("p", NULL, "fix NDEF record headers / terminator block if missing"),
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_lit0("v", "verbose", "verbose output"),
+        arg_lit0("2", "mad2", "read MAD2 sector 0x10 even if GPB says MAD v1"),
+        arg_str0("k", "key", "<hex>", "custom key for NDEF sectors, last try for MAD"),
+        arg_str0(NULL, "ma", "<hex>", "custom MAD key A"),
+        arg_str0(NULL, "mb", "<hex>", "custom MAD key B"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -8050,8 +8632,33 @@ int CmdHFMFNDEFWrite(const char *Cmd) {
     bool m2 = arg_get_lit(ctx, 6);
     bool m4 = arg_get_lit(ctx, 7);
     bool verbose = arg_get_lit(ctx, 8);
+    bool force_mad2 = arg_get_lit(ctx, 9);
+
+    uint8_t key[MIFARE_KEY_SIZE] = {0};
+    int keylen = 0;
+    CLIGetHexWithReturn(ctx, 10, key, &keylen);
+
+    uint8_t mad_ka[MIFARE_KEY_SIZE] = {0};
+    int mad_kalen = 0;
+    CLIGetHexWithReturn(ctx, 11, mad_ka, &mad_kalen);
+    uint8_t mad_kb[MIFARE_KEY_SIZE] = {0};
+    int mad_kblen = 0;
+    CLIGetHexWithReturn(ctx, 12, mad_kb, &mad_kblen);
 
     CLIParserFree(ctx);
+
+    if (keylen && keylen != MIFARE_KEY_SIZE) {
+        PrintAndLogEx(WARNING, "Key must be 12 hex digits. Got %d", keylen * 2);
+        return PM3_EINVARG;
+    }
+
+    if ((mad_kalen && mad_kalen != MIFARE_KEY_SIZE) || (mad_kblen && mad_kblen != MIFARE_KEY_SIZE)) {
+        PrintAndLogEx(WARNING, "MAD key must be 12 hex digits");
+        return PM3_EINVARG;
+    }
+
+    // explicit --mini / --1k rules out a MAD2
+    bool type_given = ((m0 + m1 + m2 + m4) > 0);
 
     // validations
     if ((m0 + m1 + m2 + m4) > 1) {
@@ -8090,15 +8697,23 @@ int CmdHFMFNDEFWrite(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    // test if MAD key is used
-    uint64_t key64 = 0;
+    const uint8_t *pka = (mad_kalen) ? mad_ka : NULL;
+    const uint8_t *pkb = (mad_kblen) ? mad_kb : NULL;
+    const uint8_t *puk = (keylen) ? key : NULL;
 
-    // check if we can authenticate to sector
-    int res = mf_check_keys(0, MF_KEY_A, true, 1, (uint8_t *)g_mifare_mad_key, &key64);
-    if (res != PM3_SUCCESS) {
-        PrintAndLogEx(FAILED, "Sector 0 failed to authenticate with MAD default key");
-        return res;
+    // read MAD Sector 0
+    mad1_sector_t sector0 = {0};
+    if (mf_read_mad_sector(MF_MAD1_SECTOR, pka, pkb, puk, (uint8_t *)&sector0)) {
+        if (pka || pkb || puk) {
+            PrintAndLogEx(ERR, "error, reading sector 0. Card doesn't have MAD or the custom key is wrong");
+        } else {
+            PrintAndLogEx(ERR, "error, reading sector 0. Card doesn't have MAD or doesn't have MAD on default keys");
+            PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`hf mf ndefwrite --ma`") " or " _YELLOW_("`--mb`") " with your custom MAD key");
+        }
+        return PM3_ESOFT;
     }
+
+    int res = PM3_SUCCESS;
 
     // NDEF for MIFARE CLASSIC has different memory size available.
 
@@ -8141,7 +8756,7 @@ int CmdHFMFNDEFWrite(const char *Cmd) {
                 raw[1] = bytes;
                 memcpy(raw + 2, tmp_raw, sizeof(raw) - 2);
                 bytes += 2;
-                PrintAndLogEx(SUCCESS, "Added generic message header (0x03)");
+                PrintAndLogEx(SUCCESS, "Added generic message header ( 0x03 )");
             }
         }
     }
@@ -8158,7 +8773,7 @@ int CmdHFMFNDEFWrite(const char *Cmd) {
             }
             raw[bytes] = 0xFE;
             bytes++;
-            PrintAndLogEx(SUCCESS, "Added terminator block (0xFE)");
+            PrintAndLogEx(SUCCESS, "Added terminator block ( 0xFE )");
         }
     }
 
@@ -8167,28 +8782,21 @@ int CmdHFMFNDEFWrite(const char *Cmd) {
         print_buffer(raw, bytes, 0);
     }
 
-    // read MAD Sector 0
-    mad1_sector_t sector0 = {0};
-    if (mf_read_sector(MF_MAD1_SECTOR, MF_KEY_A, g_mifare_mad_key, (uint8_t *)&sector0)) {
-        PrintAndLogEx(ERR, "error, reading sector 0. Card doesn't have MAD or doesn't have MAD on default keys");
-        PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`hf mf ndefread -k `") " with your custom key");
-        return PM3_ESOFT;
-    }
-
     // read MAD Sector 16
     mad2_sector_t mad2_sector = {0};
     const mad2_sector_t *pmad2 = NULL;
-    if (m4) {
-        if (mf_read_sector(MF_MAD2_SECTOR, MF_KEY_A, g_mifare_mad_key, (uint8_t *)&mad2_sector)) {
-            PrintAndLogEx(ERR, "error, reading sector 10. Card doesn't have MAD or doesn't have MAD on default keys");
-            PrintAndLogEx(HINT, "Hint: Try " _YELLOW_("`hf mf ndefread -k `") " with your custom key");
-            return PM3_ESOFT;
+    if (MADHasMAD2(&sector0) || force_mad2) {
+        if (type_given && numSectors <= MF_MAD2_SECTOR) {
+            PrintAndLogEx(WARNING, "MIFARE type has no sector 0x10, skipping MAD 2");
+        } else if (mf_read_mad_sector(MF_MAD2_SECTOR, pka, pkb, puk, (uint8_t *)&mad2_sector) == PM3_SUCCESS) {
+            pmad2 = &mad2_sector;
+        } else {
+            PrintAndLogEx(WARNING, "error, reading sector 0x10. Card doesn't have MAD 2 or the key is wrong, skipping MAD 2");
         }
-        pmad2 = &mad2_sector;
     }
 
     mad_entry_list_t mad_list = {0};
-    res = MADDecode(&sector0, pmad2, &mad_list, false, false);
+    res = MADDecodeEx(&sector0, pmad2, &mad_list, false, false, force_mad2);
     if (res != PM3_SUCCESS) {
         PrintAndLogEx(ERR, "can't decode MAD");
         return res;
@@ -8210,7 +8818,7 @@ int CmdHFMFNDEFWrite(const char *Cmd) {
             if (verbose) {
                 PrintAndLogEx(INFO, "Sector %u is NDEF formatted", sno);
             }
-            sum += (MFBLOCK_SIZE * 3);
+            sum += (mfNumBlocksPerSector(sno) - 1) * MFBLOCK_SIZE;
         }
     }
 
@@ -8237,8 +8845,15 @@ int CmdHFMFNDEFWrite(const char *Cmd) {
             ptr_raw += MFBLOCK_SIZE;
         }
 
+        // custom key first, as key B then key A
+        bool written = false;
+        if (keylen) {
+            written = (mf_write_block(block_no, MF_KEY_B, key, block) == PM3_SUCCESS) ||
+                      (mf_write_block(block_no, MF_KEY_A, key, block) == PM3_SUCCESS);
+        }
+
         // write to card,  try B key first
-        if (mf_write_block(block_no,  MF_KEY_B, g_mifare_default_key, block) != PM3_SUCCESS) {
+        if (written == false && mf_write_block(block_no,  MF_KEY_B, g_mifare_default_key, block) != PM3_SUCCESS) {
 
             // try A key,
 
@@ -8281,9 +8896,9 @@ static int CmdHFMFPersonalize(const char *Cmd) {
 
     void *argtable[] = {
         arg_param_begin,
-        arg_lit0("a", NULL, "use key A to authenticate sector 0 (def)"),
+        arg_lit0("a", NULL, "use key A to authenticate sector 0 ( def )"),
         arg_lit0("b", NULL, "use key B to authenticate sector 0"),
-        arg_str0("k",  "key", "<hex>", "key (def FFFFFFFFFFFF)"),
+        arg_str0("k",  "key", "<hex>", "key ( def FFFFFFFFFFFF )"),
         arg_lit0(NULL, "f0", "UIDFO, double size UID"),
         arg_lit0(NULL, "f1", "UIDF1, double size UID, optional usage of selection process shortcut"),
         arg_lit0(NULL, "f2", "UIDF2, single size random ID"),
@@ -8709,7 +9324,7 @@ static int mfc_supercard_gen2_set_uid(const uint8_t *uid, uint8_t uidlen) {
     // not fatal, the UID read back below decides the outcome
     int res_halt = mfc_supercard_gen2_frame(0x50, 0x00, SUPER_GEN2_COMMITTED);
     if (res_halt != PM3_SUCCESS) {
-        PrintAndLogEx(WARNING, "Card did not acknowledge the commit (%d), verifying anyway", res_halt);
+        PrintAndLogEx(WARNING, "Card did not acknowledge the commit ( %d ), verifying anyway", res_halt);
     }
 
     DropField();
@@ -8753,7 +9368,7 @@ static int CmdHf14AMfSuperCard(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_lit0("r", "reset", "Reset card"),
-        arg_str0("u", "uid", "<hex>", "New UID (4 hex bytes, or 7 on generation 2)"),
+        arg_str0("u", "uid", "<hex>", "New UID ( 4 hex bytes, or 7 on generation 2 )"),
         arg_lit0(NULL, "furui", "Furui detection card"),
         arg_param_end
     };
@@ -9041,7 +9656,7 @@ static int CmdHF14AMfWipe(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_str0("f",  "file", "<fn>", "key filename"),
-        arg_lit0(NULL, "gen2", "force write to Sector 0, block 0  (GEN2)"),
+        arg_lit0(NULL, "gen2", "force write to Sector 0, block 0  ( GEN2 )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -9206,7 +9821,7 @@ static int CmdHF14AMfView(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf view",
-                  "Print a MIFARE Classic dump file (bin/eml/json)",
+                  "Print a MIFARE Classic dump file ( bin/eml/json )",
                   "hf mf view -f hf-mf-01020304-dump.bin\n"
                   "hf mf view --selftest"
                  );
@@ -9268,7 +9883,7 @@ static int CmdHF14AMfView(const char *Cmd) {
     }
 
     if (verbose) {
-        PrintAndLogEx(INFO, "File size %zu bytes, file blocks %d (0x%x)", bytes_read, block_cnt, block_cnt);
+        PrintAndLogEx(INFO, "File size %zu bytes, file blocks %d ( 0x%x )", bytes_read, block_cnt, block_cnt);
     }
 
     res = mf_view_dump(dump, bytes_read, block_cnt, verbose, save_keys);
@@ -9280,7 +9895,7 @@ static int parse_gtu_cfg(uint8_t *d, size_t n) {
 
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "---------- " _CYAN_("GTU Gen4 Configuration") " -------------------------------------");
-    if (n != 30 && n != 32) {
+    if (n != 30 && n != 32 && n != 31) {
         PrintAndLogEx(INFO, "%s", sprint_hex_inrow(d, n));
         PrintAndLogEx(INFO, "%zu bytes", n);
         PrintAndLogEx(WARNING, "Unknown config format");
@@ -9426,7 +10041,7 @@ static int CmdHF14AGen4Info(const char *cmd) {
         arg_param_begin,
         arg_lit0("v", "verbose", "verbose output"),
         arg_str0("p", "pwd", "<hex>", "password 4 bytes"),
-        arg_str0("d", "data", "<hex>", "config bytes 32 bytes"),
+        arg_str0("d", "data", "<hex>", "config bytes 31 or 32 bytes"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, cmd, argtable, true);
@@ -9449,6 +10064,7 @@ static int CmdHF14AGen4Info(const char *cmd) {
     uint8_t resp[40] = {0};
     size_t resplen = 0;
     int res = 0;
+    char new_umc_version = '?'; // Try and account for future revisions of the 06a0 being flagged
 
     if (dlen == 0) {
         if (IfPm3Iso14443a()) {
@@ -9462,18 +10078,26 @@ static int CmdHF14AGen4Info(const char *cmd) {
                 }
                 return PM3_ESOFT;
             }
-
         } else {
             PrintAndLogEx(ERR, "Offline mode, please provide data");
             return PM3_ESOFT;
         }
 
-    } else if (dlen != 32) {
-        PrintAndLogEx(FAILED, "Data must be 32 bytes length, got " _YELLOW_("%u"), dlen);
+    } else if (dlen != 32 && dlen != 31) {
+        PrintAndLogEx(FAILED, "Data must be 32 or 31 bytes length, got " _YELLOW_("%u"), dlen);
         return PM3_EINVARG;
     } else {
         memcpy(resp, data, dlen);
-        resplen = 32;
+        resplen = dlen;
+    }
+
+    // Which version? This is for the 06a0
+    if (resplen == 32 && (unsigned char)resp[resplen - 2] + (unsigned char)resp[resplen - 1] == 0xFF) {
+        // The 06a0 v1 has a 32 byte config where the last two sum to 0xFF
+        new_umc_version = '1';
+    } else if (resplen == 31) {
+        // The 06a0 v2 has a 31 byte config
+        new_umc_version = '2';
     }
 
     parse_gtu_cfg(resp, resplen);
@@ -9493,19 +10117,20 @@ static int CmdHF14AGen4Info(const char *cmd) {
         }
 
         if (memcmp(resp + resplen - 2, "\x66\x66", 2) == 0) {
-            PrintAndLogEx(INFO, "Card type... Generic (%02X%02X)", resp[resplen - 2], resp[resplen - 1]);
+            PrintAndLogEx(INFO, "Card type... Generic ( %02X%02X )", resp[resplen - 2], resp[resplen - 1]);
 
         } else if (memcmp(resp + resplen - 2, "\x02\xAA", 2) == 0) {
-            PrintAndLogEx(INFO, "Card type... " _RED_("Limited functionality (%02X%02X)"), resp[resplen - 2], resp[resplen - 1]);
+            PrintAndLogEx(INFO, "Card type... " _RED_("Limited functionality") " ( " _RED_("%02X%02X") " )", resp[resplen - 2], resp[resplen - 1]);
 
         } else if (memcmp(resp + resplen - 2, "\x03\xA0", 2) == 0) {
-            PrintAndLogEx(INFO, "Card type... Old card version (%02X%02X)", resp[resplen - 2], resp[resplen - 1]);
+            PrintAndLogEx(INFO, "Card type... Old card version ( %02X%02X )", resp[resplen - 2], resp[resplen - 1]);
 
         } else if (memcmp(resp + resplen - 2, "\x06\xA0", 2) == 0) {
-            PrintAndLogEx(INFO, "Card type... " _GREEN_("New card version (%02X%02X)"), resp[resplen - 2], resp[resplen - 1]);
+
+            PrintAndLogEx(INFO, "Card type... " _GREEN_("New card version") " ( " _GREEN_("%02X%02X v%c") " )", resp[resplen - 2], resp[resplen - 1], new_umc_version);
 
         } else {
-            PrintAndLogEx(INFO, "Card type... " _RED_("unknown (%02X%02X)"), resp[resplen - 2], resp[resplen - 1]);
+            PrintAndLogEx(INFO, "Card type... " _RED_("unknown") " ( " _RED_("%02X%02X") " )", resp[resplen - 2], resp[resplen - 1]);
         }
     }
 
@@ -9540,7 +10165,7 @@ static int CmdHF14AGen4GetBlk(const char *cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf ggetblk",
                   "Get block data from magic gen4 GTU card.",
-                  "hf mf ggetblk --blk 0      --> get block 0 (manufacturer)\n"
+                  "hf mf ggetblk --blk 0      --> get block 0 ( manufacturer )\n"
                   "hf mf ggetblk --blk 3 -v   --> get block 3, decode sector trailer\n"
                  );
     void *argtable[] = {
@@ -9560,7 +10185,7 @@ static int CmdHF14AGen4GetBlk(const char *cmd) {
     CLIParserFree(ctx);
 
     //validate args
-    if (b > MIFARE_4K_MAXBLOCK) {
+    if (mfc_valid_blockno(b) == false) {
         return PM3_EINVARG;
     }
 
@@ -9598,7 +10223,7 @@ static int CmdHF14AGen4Load(const char *cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf gload",
-                  "Load magic gen4 gtu card with data from (bin/eml/json) dump file\n"
+                  "Load magic gen4 gtu card with data from ( bin/eml/json ) dump file\n"
                   "or from emulator memory.",
                   "hf mf gload --emu\n"
                   "hf mf gload -f hf-mf-01020304.eml\n"
@@ -9610,7 +10235,7 @@ static int CmdHF14AGen4Load(const char *cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "1k+",  "MIFARE Classic Ev1 1k / S50"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
@@ -9618,8 +10243,8 @@ static int CmdHF14AGen4Load(const char *cmd) {
         arg_lit0("v", "verbose", "verbose output"),
         arg_str0("f", "file", "<fn>", "Specify a filename for dump file"),
         arg_lit0(NULL, "emu", "from emulator memory"),
-        arg_int0(NULL, "start", "<dec>", "index of block to start writing (def 0)"),
-        arg_int0(NULL, "end", "<dec>", "index of block to end writing (default last block)"),
+        arg_int0(NULL, "start", "<dec>", "index of block to start writing ( def 0 )"),
+        arg_int0(NULL, "end", "<dec>", "index of block to end writing ( default last block )"),
         arg_param_end
     };
 
@@ -9867,7 +10492,7 @@ static int CmdHF14AGen4View(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_str0("p", "pwd", "<hex>", "password 4bytes"),
@@ -9973,7 +10598,7 @@ static int CmdHF14AGen4Save(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf gsave",
-                  "Save `magic gen4 gtu` card memory to file (bin/json)"
+                  "Save `magic gen4 gtu` card memory to file ( bin/json )"
                   "or into emulator memory",
                   "hf mf gsave\n"
                   "hf mf gsave --4k\n"
@@ -9982,7 +10607,7 @@ static int CmdHF14AGen4Save(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_lit0(NULL, "mini", "MIFARE Classic Mini / S20"),
-        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 (def)"),
+        arg_lit0(NULL, "1k", "MIFARE Classic 1k / S50 ( def )"),
         arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
         arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
         arg_str0("p", "pwd", "<hex>", "password 4 bytes"),
@@ -10008,7 +10633,7 @@ static int CmdHF14AGen4Save(const char *Cmd) {
     CLIParserFree(ctx);
 
     // ICEMAN:  bug.  if device has been using ICLASS commands,
-    // the device needs to load the HF fpga image. It takes 1.5 second.
+    // the device needs to load the HF fpga image. It takes about 130 ms on a RDV4.
     set_fpga_mode(FPGA_BITSTREAM_HF);
 
     // validations
@@ -10133,7 +10758,10 @@ static int CmdHF14AGen4Save(const char *Cmd) {
             uint16_t chunk_size = MIN(max_avail_blocks, bytes_left);
             uint16_t blocks_to_send = chunk_size / MFBLOCK_SIZE;
 
-            if (mf_eml_set_mem_xt(dump + offset, cnt, blocks_to_send, MFBLOCK_SIZE, 0) != PM3_SUCCESS) {
+            // the first packet zeroes the emulator memory, as in hf mf eload
+            uint8_t flags = (cnt == 0) ? MFEMUL_MEMSET_CLEAR : 0;
+
+            if (mf_eml_set_mem_xt(dump + offset, cnt, blocks_to_send, MFBLOCK_SIZE, flags) != PM3_SUCCESS) {
                 PrintAndLogEx(FAILED, "Can't set emulator mem at block: %3d", cnt);
                 free(dump);
                 return PM3_ESOFT;
@@ -10336,6 +10964,10 @@ static int gdm_write_config(uint8_t wakeup, uint8_t auth_cmd, const uint8_t *key
         PrintAndLogEx(FAILED, "Failed to write config: timeout");
         return PM3_ETIMEOUT;
     }
+    if (resp.status == PM3_ETEAROFF) {
+        PrintAndLogEx(INFO, "Tear off triggered");
+        return resp.status;
+    }
     if (resp.status != PM3_SUCCESS) {
         PrintAndLogEx(FAILED, "Failed to write config. Status: %d", resp.status);
         return resp.status;
@@ -10356,7 +10988,7 @@ static int gdm_resolve_wakeup(bool gdm, bool gen1a, bool wupa, int keylen,
 
     int wakeup_count = gdm + gen1a + wupa;
     if (wakeup_count > 1) {
-        PrintAndLogEx(FAILED, "Can only specify a single wakeup mode (--gdm, --gen1a, or --wupa)");
+        PrintAndLogEx(FAILED, "Can only specify a single wakeup mode ( --gdm, --gen1a, or --wupa )");
         return PM3_EINVARG;
     }
 
@@ -10365,7 +10997,7 @@ static int gdm_resolve_wakeup(bool gdm, bool gen1a, bool wupa, int keylen,
         wupa = true;
     }
     if (wupa && keylen == 0) {
-        PrintAndLogEx(FAILED, "Must specify key (-k) when using --wupa mode");
+        PrintAndLogEx(FAILED, "Must specify key ( -k ) when using --wupa mode");
         return PM3_EINVARG;
     }
     if ((gen1a || gdm) && keylen != 0) {
@@ -10457,6 +11089,15 @@ static int gdm_try_read(uint8_t read_cmd, int block_no, const gdm_wakeup_t *w, u
     return PM3_SUCCESS;
 }
 
+// One bad answer should not spoil a whole card read.
+static int gdm_try_read_retry(uint8_t read_cmd, int block_no, const gdm_wakeup_t *w, uint8_t *out) {
+    int res = PM3_EFAILED;
+    for (int i = 0; i < 3 && res != PM3_SUCCESS; i++) {
+        res = gdm_try_read(read_cmd, block_no, w, out);
+    }
+    return res;
+}
+
 // Try each attempt against `probe_blk`; return the index of the first that reads
 // successfully (data in `out`), or -1 if all fail.
 static int gdm_pick_wakeup(uint8_t read_cmd, int probe_blk, const gdm_wakeup_t *attempts,
@@ -10524,7 +11165,7 @@ static int gdm_resolve_for_write(bool gdm, bool gen1a, bool wupa,
     return PM3_SUCCESS;
 }
 
-// Read an <on|off> string option into a tri-state: 1 = on, 0 = off, -1 = not provided.
+// Read on/off: 1 = on, 0 = off, -1 = absent, -2 = invalid.
 static int gdm_arg_onoff(CLIParserContext *ctx, int idx) {
     struct arg_str *a = arg_get_str(ctx, idx);
     if (a->count == 0) {
@@ -10534,25 +11175,146 @@ static int gdm_arg_onoff(CLIParserContext *ctx, int idx) {
     if (strcasecmp(s, "on") == 0 || strcmp(s, "1") == 0) {
         return 1;
     }
-    return 0;
+    if (strcasecmp(s, "off") == 0 || strcmp(s, "0") == 0) {
+        return 0;
+    }
+    PrintAndLogEx(FAILED, "Expected on/off or 1/0, got `%s`", s);
+    return -2;
+}
+
+typedef enum {
+    GDM_UID_SOURCE_BLOCK0,
+    GDM_UID_SOURCE_HIDDEN0,
+    GDM_UID_SOURCE_HIDDEN1,
+    GDM_UID_SOURCE_RANDOM,
+} gdm_uid_source_t;
+
+static gdm_uid_source_t gdm_uid_source_from_config(uint8_t perso) {
+    if (perso == 0x5A || perso == 0xC3 || perso == 0xA5) {
+        return GDM_UID_SOURCE_HIDDEN0;
+    }
+    if (perso == 0x69) {
+        return GDM_UID_SOURCE_HIDDEN1;
+    }
+    if (perso == 0x87) {
+        return GDM_UID_SOURCE_RANDOM;
+    }
+    return GDM_UID_SOURCE_BLOCK0;
+}
+
+// current is NULL when the card's config could not be read.
+// via_magic_auth: the current config was read using magic auth, so the card is known to support it.
+static int gdm_validate_config_change(const uint8_t *current, const uint8_t *candidate, bool via_magic_auth, bool force) {
+    bool magic_wakeup = candidate[0] == 0x7A && candidate[1] == 0xFF && (candidate[2] == 0x00 || candidate[2] == 0x85);
+    bool unsafe_access = !magic_wakeup && candidate[11] != 0x5A;
+
+    // Some cards (e.g. UFUID) have no magic auth and ignore byte 11, so sealing them is permanent
+    bool wakeup_changed = (current == NULL) || memcmp(current, candidate, 3) != 0;
+    bool unproven_auth = !magic_wakeup && !unsafe_access && wakeup_changed && !via_magic_auth;
+
+    // Only values that select a UID source other than block 0 need prepared storage
+    bool perso_changed = (current == NULL) || (current[9] != candidate[9]);
+    bool to_block0 = gdm_uid_source_from_config(candidate[9]) == GDM_UID_SOURCE_BLOCK0;
+    bool unsafe_uid = perso_changed && !to_block0;
+
+    if (unsafe_access) {
+        PrintAndLogEx(WARNING, "This configuration would disable all known magic access methods");
+        PrintAndLogEx(HINT, "Hint: keep a gen1a/gdm wakeup or Magic Auth enabled");
+    }
+
+    if (unproven_auth) {
+        PrintAndLogEx(WARNING, "This disables the magic wakeup, but Magic Auth was not used to read this card and may not work");
+        PrintAndLogEx(HINT, "Hint: enable Magic Auth first, then retry with `" _YELLOW_("--wupa -k <key>") "`");
+    }
+
+    if (unsafe_uid) {
+        PrintAndLogEx(WARNING, "Setting UID personality byte 9 to %02X without preparing UID storage may make the card unselectable", candidate[9]);
+        PrintAndLogEx(HINT, "Hint: Use `" _YELLOW_("hf mf gdmsetuid -u <uid>") "` instead, it prepares the UID and sets byte 9");
+    } else if (current != NULL && to_block0 && gdm_uid_source_from_config(current[9]) != GDM_UID_SOURCE_BLOCK0) {
+        // block 0 may still hold a 7-byte UID layout, which has no valid 4-byte BCC
+        PrintAndLogEx(WARNING, "The card will use the 4-byte UID in block 0; selection fails if its BCC is not valid");
+        PrintAndLogEx(HINT, "Hint: Use `" _YELLOW_("hf mf gdmsetuid -u <4b>") "` to switch to a 4-byte UID safely");
+    }
+
+    if (!unsafe_access && !unproven_auth && !unsafe_uid) {
+        return PM3_SUCCESS;
+    }
+
+    if (force) {
+        PrintAndLogEx(WARNING, "Proceeding with unsafe configuration because of " _YELLOW_("--force"));
+        return PM3_SUCCESS;
+    }
+    PrintAndLogEx(WARNING, "Refusing unsafe configuration without " _YELLOW_("--force") ". No config was written.");
+    return PM3_EINVARG;
+}
+
+// Report how a config write changes card access. current is NULL when it could not be read.
+static void gdm_print_wakeup_changes(const uint8_t *current, const uint8_t *config) {
+    bool enable_changed = (current == NULL) || memcmp(current, config, 2) != 0;
+    bool style_changed = (current == NULL) || (current[2] != config[2]);
+
+    if (config[0] == 0x85 && config[1] == 0x00) {
+        if (enable_changed) {
+            PrintAndLogEx(INFO, "Set magic wakeup to off ( backdoor sealed )");
+            // without magic auth the config check has already warned
+            if (config[11] == 0x5A) {
+                PrintAndLogEx(WARNING, "Both gdm and gen1a wakeups will be disabled; only WUPA magic auth remains");
+                PrintAndLogEx(WARNING, "Magic auth may not reach hidden blocks, so `gdmsetuid` and `gdmsethidblk` may stop working");
+            }
+        }
+    } else if (config[0] == 0x7A && config[1] == 0xFF) {
+        if (enable_changed) {
+            PrintAndLogEx(INFO, "Set magic wakeup to on");
+        }
+        if (style_changed && (config[2] == 0x85 || config[2] == 0x00)) {
+            PrintAndLogEx(INFO, "Set wakeup style to %s", (config[2] == 0x85) ? "gdm alt ( 20/23 )" : "gen1a ( 40/43 )");
+            PrintAndLogEx(WARNING, "After this write the card answers " _YELLOW_("--%s") " only, not the other one",
+                          (config[2] == 0x85) ? "gdm" : "gen1a");
+        }
+    }
+}
+
+static void gdm_print_flag_changes(const uint8_t *current, const uint8_t *config) {
+    static const struct {
+        uint8_t idx;
+        const char *name;
+    } flags[] = {
+        { 7, "CUID mode" },
+        { 9, "CL2 mode" },
+        { 10, "Shadow mode" },
+        { 11, "Magic auth" },
+        { 12, "Static encrypted nonce" },
+        { 13, "Signature sector" },
+    };
+
+    for (size_t i = 0; i < ARRAYLEN(flags); i++) {
+        uint8_t idx = flags[i].idx;
+        if (current[idx] != config[idx]) {
+            PrintAndLogEx(INFO, "Set %s to %s", flags[i].name, (config[idx] == 0x5A) ? "on" : "off");
+        }
+    }
+
+    if (current[9] != config[9] && config[9] == 0x5A) {
+        PrintAndLogEx(WARNING, "CL2 ( 7b UID ) perso enabled via config flag only. This does NOT set a valid 7-byte UID");
+    }
 }
 
 static int CmdHF14AGen4_GDM_Cfg(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf gdmgetcfg",
                   "Get configuration data from a GDM card.\n"
-                  "With no wakeup flag it auto-detects the card's access mode (tries WUPA magic auth,\n"
-                  "then gen1a, then gdm alt). Use `--gdm`/`--gen1a`/`--wupa` to force one.",
+                  "With no wakeup flag it auto-detects the card's access mode ( tries WUPA magic auth,\n"
+                  "then gen1a, then gdm alt ). Use `--gdm`/`--gen1a`/`--wupa` to force one.",
                   "hf mf gdmgetcfg\n"
                   "hf mf gdmgetcfg --gen1a\n"
                   "hf mf gdmgetcfg --wupa -k FFFFFFFFFFFF"
                  );
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("k", "key", "<hex>", "key 6 bytes (only for --wupa mode)"),
-        arg_lit0(NULL, "gdm", "use gdm alt (20/23) magic wakeup"),
-        arg_lit0(NULL, "gen1a", "access: force gen1a (40/43) magic wakeup"),
-        arg_lit0(NULL, "wupa", "access: force regular wakeup (WUPA + magic auth with key)"),
+        arg_str0("k", "key", "<hex>", "key 6 bytes ( only for --wupa mode )"),
+        arg_lit0(NULL, "gdm", "use gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "wupa", "access: force regular wakeup ( WUPA + magic auth with key )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -10593,10 +11355,14 @@ static int CmdHF14AGen4_GDM_SetCfg(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf gdmsetcfg",
                   "Set configuration data on a GDM card\n"
-                  "Can either write raw 16 bytes (-d) or configure specific flags.\n"
-                  "If flags are provided, it will read the config, update flags, and write it back.\n"
-                  "With no wakeup flag it auto-detects the card's access mode (WUPA magic auth, gen1a, or gdm alt).\n"
-                  "`access:` flags select how this command talks to the card; `config:` flags change what is stored.",
+                  "Can either write raw 16 bytes ( -d ) or configure specific flags.\n"
+                  "Reads the current config before applying raw data or flags.\n"
+                  "If that read fails, `-d` with `--force` and an `access:` flag writes anyway.\n"
+                  "With no wakeup flag it auto-detects the card's access mode ( WUPA magic auth, gen1a, or gdm alt ).\n"
+                  "`access:` flags select how this command talks to the card; `config:` flags change what is stored.\n"
+                  "Disabling all magic access or enabling a UID personality requires `--force`.\n"
+                  "So does disabling the wakeup when the config was not read with magic auth.\n"
+                  "To change the UID or its length, prefer `hf mf gdmsetuid`.",
                   "hf mf gdmsetcfg -d 850000000000000000005A5A00000008\n"
                   "hf mf gdmsetcfg --cuid on --wakestyle gen1a\n"
                   "hf mf gdmsetcfg --wakestyle off\n"
@@ -10605,17 +11371,18 @@ static int CmdHF14AGen4_GDM_SetCfg(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_str0("d", "data", "<hex>", "raw bytes to write, 16 hex bytes"),
-        arg_str0("k", "key", "<hex>", "key 6 bytes (only for regular wakeup)"),
-        arg_lit0(NULL, "gdm", "access: force gdm alt (20/23) magic wakeup"),
-        arg_lit0(NULL, "gen1a", "access: force gen1a (40/43) magic wakeup"),
-        arg_lit0(NULL, "wupa", "access: force regular wakeup (WUPA + magic auth with key)"),
+        arg_str0("k", "key", "<hex>", "key 6 bytes ( only for regular wakeup )"),
+        arg_lit0(NULL, "gdm", "access: force gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "wupa", "access: force regular wakeup ( WUPA + magic auth with key )"),
         arg_str0(NULL, "cuid", "<on|off>", "config: Gen2/CUID mode"),
-        arg_str0(NULL, "cl2", "<on|off>", "config: CL2 mode (7-byte UID) - pair with `hf mf gdmsetuid -u <7-byte>`"),
+        arg_str0(NULL, "cl2", "<on|off>", "config: CL2 mode ( 7-byte UID ) - prefer `hf mf gdmsetuid -u <uid>`, which sets this too"),
         arg_str0(NULL, "shadow", "<on|off>", "config: Shadow mode"),
-        arg_str0(NULL, "magicauth", "<on|off>", "config: Magic auth (what --wupa uses)"),
+        arg_str0(NULL, "magicauth", "<on|off>", "config: Magic auth ( what --wupa uses )"),
         arg_str0(NULL, "statenc", "<on|off>", "config: Static encrypted nonce"),
         arg_str0(NULL, "sigsec", "<on|off>", "config: Signature sector"),
-        arg_str0(NULL, "wakestyle", "<gdm|gen1a|off>", "config: backdoor - gdm (7AFF85), gen1a (7AFF00), or off (8500, seal)"),
+        arg_str0(NULL, "wakestyle", "<gdm|gen1a|off>", "config: backdoor - gdm ( 7AFF85 ), gen1a ( 7AFF00 ), or off ( 8500, seal )"),
+        arg_lit0(NULL, "force", "allow an unsafe config, or a raw write when the config cannot be read"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -10639,6 +11406,11 @@ static int CmdHF14AGen4_GDM_SetCfg(const char *Cmd) {
     int magicauth_flag = gdm_arg_onoff(ctx, 9);
     int statenc_flag = gdm_arg_onoff(ctx, 10);
     int sigsec_flag = gdm_arg_onoff(ctx, 11);
+    if (cuid_flag == -2 || cl2_flag == -2 || shadow_flag == -2 ||
+            magicauth_flag == -2 || statenc_flag == -2 || sigsec_flag == -2) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
 
     // Backdoor selector, the only control for it: gdm -> 7AFF85, gen1a -> 7AFF00, off -> 8500.
     enum { WS_NONE, WS_GDM, WS_GEN1A, WS_OFF } wakestyle = WS_NONE;
@@ -10656,11 +11428,20 @@ static int CmdHF14AGen4_GDM_SetCfg(const char *Cmd) {
             return PM3_EINVARG;
         }
     }
+    bool force = arg_get_lit(ctx, 13);
 
     CLIParserFree(ctx);
 
     if (blen != 0 && blen != MFBLOCK_SIZE) {
         PrintAndLogEx(WARNING, "expected %u HEX bytes. got %i", MFBLOCK_SIZE, blen);
+        return PM3_EINVARG;
+    }
+
+    bool any_flag = (cuid_flag != -1 || cl2_flag != -1 || shadow_flag != -1 ||
+                     magicauth_flag != -1 || statenc_flag != -1 || sigsec_flag != -1 ||
+                     wakestyle != WS_NONE);
+    if (blen == 0 && any_flag == false) {
+        PrintAndLogEx(FAILED, "Must specify at least one configuration flag, or provide raw data using -d");
         return PM3_EINVARG;
     }
 
@@ -10678,120 +11459,81 @@ static int CmdHF14AGen4_GDM_SetCfg(const char *Cmd) {
     uint8_t auth_cmd = gw.auth_cmd;
     memcpy(key, gw.key, sizeof(key));
 
-    bool any_flag = (cuid_flag != -1 || cl2_flag != -1 || shadow_flag != -1 ||
-                     magicauth_flag != -1 || statenc_flag != -1 || sigsec_flag != -1 ||
-                     wakestyle != WS_NONE);
+    // Read config - reuse the block already read while auto-probing the wakeup.
+    uint8_t current_config[MFBLOCK_SIZE] = {0};
+    bool have_current = true;
+    if (have_probe) {
+        memcpy(current_config, probe_cfg, MFBLOCK_SIZE);
+    } else if (gdm_read_config(wakeup_type, auth_cmd, key, current_config) != PM3_SUCCESS) {
+        // flags need the current config to merge into, raw data does not
+        if (blen != MFBLOCK_SIZE) {
+            return PM3_EFAILED;
+        }
+        if (force == false) {
+            PrintAndLogEx(HINT, "Hint: Use " _YELLOW_("--force") " to write raw data without reading the config first");
+            return PM3_EFAILED;
+        }
+        PrintAndLogEx(WARNING, "Current config is unknown, writing raw data because of " _YELLOW_("--force"));
+        have_current = false;
+    }
 
-    // Logic: if -d is specified, write raw block.
-    // Else, read config, update flags, write block.
+    uint8_t config[MFBLOCK_SIZE];
+    memcpy(config, current_config, MFBLOCK_SIZE);
+
     if (blen == MFBLOCK_SIZE) {
         if (any_flag) {
             PrintAndLogEx(WARNING, "Ignoring config flags since -d raw data is provided.");
         }
+        memcpy(config, block, MFBLOCK_SIZE);
+    } else {
 
-        mf_writeblock_ex_t payload = {
-            .wakeup = wakeup_type,
-            .auth_cmd = auth_cmd,
-            .write_cmd = MIFARE_MAGIC_GDM_WRITE_CFG,
-            .block_no = 0,
-        };
-        memcpy(payload.block_data, block, sizeof(payload.block_data));
-        memcpy(payload.key, key, sizeof(payload.key));
-
-        clearCommandBuffer();
-        SendCommandNG(CMD_HF_MIFARE_WRITEBL_EX, (uint8_t *)&payload, sizeof(payload));
-        PacketResponseNG resp;
-        if (WaitForResponseTimeout(CMD_HF_MIFARE_WRITEBL_EX, &resp, 1500) == false) {
-            PrintAndLogEx(WARNING, "command execution time out");
-            return PM3_ETIMEOUT;
-        }
-
-        if (resp.status == PM3_SUCCESS) {
-            PrintAndLogEx(SUCCESS, "Write ( " _GREEN_("ok") " )");
-            PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf mf gdmgetcfg") "` to verify");
-        } else if (resp.status == PM3_ETEAROFF) {
-            PrintAndLogEx(INFO, "Tear off triggered");
-        } else {
-            PrintAndLogEx(FAILED, "Write ( " _RED_("fail") " )");
-        }
-        return resp.status;
-    }
-
-    // Config flag mode
-    if (any_flag == false) {
-        PrintAndLogEx(FAILED, "Must specify at least one configuration flag, or provide raw data using -d");
-        return PM3_EINVARG;
-    }
-
-    // Step 1: Read config - reuse the block already read while auto-probing the wakeup.
-    uint8_t config[MFBLOCK_SIZE];
-    if (have_probe) {
-        memcpy(config, probe_cfg, MFBLOCK_SIZE);
-    } else if (gdm_read_config(wakeup_type, auth_cmd, key, config) != PM3_SUCCESS) {
-        return PM3_EFAILED;
-    }
-    bool changed = false;
-
-#define APPLY_CONFIG_FLAG(flag, idx, on_val, off_val, name) \
+#define APPLY_CONFIG_FLAG(flag, idx) \
         if (flag != -1) { \
-            uint8_t val = (flag == 1) ? on_val : off_val; \
-            if (config[idx] != val) { \
-                config[idx] = val; \
-                changed = true; \
-                PrintAndLogEx(INFO, "Set %s to %s", name, (flag == 1) ? "on" : "off"); \
-            } \
+            config[idx] = (flag == 1) ? 0x5A : 0x00; \
         }
 
-    if (wakestyle == WS_OFF) {
-        if (config[0] != 0x85 || config[1] != 0x00) {
+        if (wakestyle == WS_OFF) {
             config[0] = 0x85;
             config[1] = 0x00;
-            changed = true;
-            PrintAndLogEx(INFO, "Set magic wakeup to off (backdoor sealed)");
-            PrintAndLogEx(WARNING, "Both gdm and gen1a wakeups are now disabled; only WUPA magic auth remains");
-        }
-    } else if (wakestyle == WS_GDM || wakestyle == WS_GEN1A) {
-        if (config[0] != 0x7A || config[1] != 0xFF) {
+        } else if (wakestyle == WS_GDM || wakestyle == WS_GEN1A) {
             config[0] = 0x7A;
             config[1] = 0xFF;
-            changed = true;
-            PrintAndLogEx(INFO, "Set magic wakeup to on");
+            config[2] = (wakestyle == WS_GDM) ? 0x85 : 0x00;
         }
-        uint8_t style_byte = (wakestyle == WS_GDM) ? 0x85 : 0x00;
-        if (config[2] != style_byte) {
-            config[2] = style_byte;
-            changed = true;
-            PrintAndLogEx(INFO, "Set wakeup style to %s", (wakestyle == WS_GDM) ? "gdm alt (20/23)" : "gen1a (40/43)");
-            PrintAndLogEx(WARNING, "After this write the card answers " _YELLOW_("--%s") " only, not the other one",
-                          (wakestyle == WS_GDM) ? "gdm" : "gen1a");
-        }
-    }
 
-    APPLY_CONFIG_FLAG(cuid_flag, 7, 0x5A, 0x00, "CUID mode");
-    APPLY_CONFIG_FLAG(cl2_flag, 9, 0x5A, 0x00, "CL2 mode");
-    APPLY_CONFIG_FLAG(shadow_flag, 10, 0x5A, 0x00, "Shadow mode");
-    APPLY_CONFIG_FLAG(magicauth_flag, 11, 0x5A, 0x00, "Magic auth");
-    APPLY_CONFIG_FLAG(statenc_flag, 12, 0x5A, 0x00, "Static encrypted nonce");
-    APPLY_CONFIG_FLAG(sigsec_flag, 13, 0x5A, 0x00, "Signature sector");
+        APPLY_CONFIG_FLAG(cuid_flag, 7);
+        APPLY_CONFIG_FLAG(cl2_flag, 9);
+        APPLY_CONFIG_FLAG(shadow_flag, 10);
+        APPLY_CONFIG_FLAG(magicauth_flag, 11);
+        APPLY_CONFIG_FLAG(statenc_flag, 12);
+        APPLY_CONFIG_FLAG(sigsec_flag, 13);
 #undef APPLY_CONFIG_FLAG
-
-    if (cl2_flag == 1) {
-        PrintAndLogEx(WARNING, "CL2 (7b UID) perso enabled via config flag only. This does NOT set a valid 7-byte UID");
-        PrintAndLogEx(HINT, "Hint: Use `" _YELLOW_("hf mf gdmsetuid -u <7b>") "`");
     }
 
-    if (!changed) {
+    if (have_current && memcmp(current_config, config, MFBLOCK_SIZE) == 0) {
         PrintAndLogEx(SUCCESS, "No changes needed, config already matches parameters");
         return PM3_SUCCESS;
     }
 
-    // Step 2: Write config
+    const uint8_t *known_config = have_current ? current_config : NULL;
+    bool via_magic_auth = have_current && (auth_cmd == MIFARE_MAGIC_GDM_AUTH_KEY);
+    int vres = gdm_validate_config_change(known_config, config, via_magic_auth, force);
+    if (vres != PM3_SUCCESS) {
+        return vres;
+    }
+
+    gdm_print_wakeup_changes(known_config, config);
+    if (blen == 0) {
+        gdm_print_flag_changes(current_config, config);
+    }
+
     int res = gdm_write_config(wakeup_type, auth_cmd, key, config);
     if (res != PM3_SUCCESS) {
         return res;
     }
 
     PrintAndLogEx(SUCCESS, "Config updated successfully");
+    PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf mf gdmgetcfg") "` to verify");
     return PM3_SUCCESS;
 }
 
@@ -10800,7 +11542,7 @@ static int CmdHF14AGen4_GDM_SetBlk(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf gdmsetblk",
                   "Set public block data on a GDM card\n"
-                  "With no wakeup flag it auto-detects the card's access mode (gen1a, gdm alt, or WUPA magic auth).\n"
+                  "With no wakeup flag it auto-detects the card's access mode ( gen1a, gdm alt, or WUPA magic auth ).\n"
                   "`--force` param is used to override warnings like bad ACL writes.\n"
                   "          if not specified, it will exit if detected",
                   "hf mf gdmsetblk --blk 1 -d 000102030405060708090a0b0c0d0e0f\n"
@@ -10811,10 +11553,10 @@ static int CmdHF14AGen4_GDM_SetBlk(const char *Cmd) {
         arg_param_begin,
         arg_int1(NULL, "blk", "<dec>", "public block number"),
         arg_str1("d", "data", "<hex>", "bytes to write, 16 hex bytes"),
-        arg_str0("k", "key", "<hex>", "key, 6 hex bytes (only for --wupa mode)"),
-        arg_lit0(NULL, "gdm", "access: force gdm alt (20/23) magic wakeup"),
-        arg_lit0(NULL, "gen1a", "access: force gen1a (40/43) magic wakeup"),
-        arg_lit0(NULL, "wupa", "access: force regular wakeup (WUPA + magic auth with key)"),
+        arg_str0("k", "key", "<hex>", "key, 6 hex bytes ( only for --wupa mode )"),
+        arg_lit0(NULL, "gdm", "access: force gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "wupa", "access: force regular wakeup ( WUPA + magic auth with key )"),
         arg_lit0(NULL, "force", "override warnings"),
         arg_param_end
     };
@@ -10902,7 +11644,7 @@ static int CmdHF14AGen4_GDM_SetHidBlk(const char *Cmd) {
     CLIParserInit(&ctx, "hf mf gdmsethidblk",
                   "Write hidden block data on a GDM card.\n"
                   "Hidden blocks 0-7 map to the card's hidden sector area.\n"
-                  "With no wakeup flag it auto-detects a backdoor (gen1a or gdm alt); a WUPA-only card is rejected.\n"
+                  "With no wakeup flag it auto-detects a backdoor ( gen1a or gdm alt ); a WUPA-only card is rejected.\n"
                   "`--force` param is used to override warnings like bad BCC or ACL writes.\n"
                   "          if not specified, it will exit if detected",
                   "hf mf gdmsethidblk --blk 0 -d 880494716904EA0C2394510800000000\n"
@@ -10912,12 +11654,12 @@ static int CmdHF14AGen4_GDM_SetHidBlk(const char *Cmd) {
                  );
     void *argtable[] = {
         arg_param_begin,
-        arg_int1(NULL, "blk", "<dec>", "hidden block number (0-7)"),
+        arg_int1(NULL, "blk", "<dec>", "hidden block number ( 0-7 )"),
         arg_str1("d", "data", "<hex>", "bytes to write, 16 hex bytes"),
-        arg_str0("k", "key", "<hex>", "key 6 bytes (only for --wupa mode)"),
-        arg_lit0(NULL, "gdm", "access: force gdm alt (20/23) magic wakeup"),
-        arg_lit0(NULL, "gen1a", "access: force gen1a (40/43) magic wakeup"),
-        arg_lit0(NULL, "wupa", "access: force regular wakeup (WUPA + magic auth with key)"),
+        arg_str0("k", "key", "<hex>", "key 6 bytes ( only for --wupa mode )"),
+        arg_lit0(NULL, "gdm", "access: force gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "wupa", "access: force regular wakeup ( WUPA + magic auth with key )"),
         arg_lit0(NULL, "force", "override warnings"),
         arg_param_end
     };
@@ -10979,7 +11721,7 @@ static int CmdHF14AGen4_GDM_SetHidBlk(const char *Cmd) {
             // BCC0 check: data[4] == data[0] ^ data[1] ^ data[2] ^ data[3]
             uint8_t expected_bcc0 = block[0] ^ block[1] ^ block[2] ^ block[3];
             if (block[4] != expected_bcc0) {
-                PrintAndLogEx(WARNING, "BCC0 mismatch! data[4]=%02X, expected %02X (data[0]^data[1]^data[2]^data[3])", block[4], expected_bcc0);
+                PrintAndLogEx(WARNING, "BCC0 mismatch! data[4]=%02X, expected %02X ( data[0]^data[1]^data[2]^data[3] )", block[4], expected_bcc0);
                 PrintAndLogEx(INFO, "Use `" _YELLOW_("--force") "` to override and write this data");
                 return PM3_EINVARG;
             }
@@ -10990,7 +11732,7 @@ static int CmdHF14AGen4_GDM_SetHidBlk(const char *Cmd) {
                 // BCC1 check: data[10] == data[6] ^ data[7] ^ data[8] ^ data[9]
                 uint8_t expected_bcc1 = block[6] ^ block[7] ^ block[8] ^ block[9];
                 if (block[10] != expected_bcc1) {
-                    PrintAndLogEx(WARNING, "BCC1 mismatch! data[10]=%02X, expected %02X (data[6]^data[7]^data[8]^data[9])", block[10], expected_bcc1);
+                    PrintAndLogEx(WARNING, "BCC1 mismatch! data[10]=%02X, expected %02X ( data[6]^data[7]^data[8]^data[9] )", block[10], expected_bcc1);
                     PrintAndLogEx(INFO, "Use `" _YELLOW_("--force") "` to override and write this data");
                     return PM3_EINVARG;
                 }
@@ -11055,11 +11797,11 @@ static int gdm_read_blocks(int blk, int sec, const uint8_t *key, int keylen,
         return PM3_EINVARG;
     }
     if (blk != -1 && (blk < 0 || blk > 255)) {
-        PrintAndLogEx(FAILED, "Block out of range (0-255)");
+        PrintAndLogEx(FAILED, "Block out of range ( 0-255 )");
         return PM3_EINVARG;
     }
     if (sec != -1 && (sec < 0 || sec > 39)) {
-        PrintAndLogEx(FAILED, "Sector out of range (0-39)");
+        PrintAndLogEx(FAILED, "Sector out of range ( 0-39 )");
         return PM3_EINVARG;
     }
 
@@ -11100,7 +11842,7 @@ static int CmdHF14AGen4_GDM_GetHidBlk(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf gdmgethidblk",
                   "Read hidden block(s) from a GDM card.\n"
-                  "With no wakeup flag it auto-detects the card's access mode (WUPA magic auth, gen1a, or gdm alt).",
+                  "With no wakeup flag it auto-detects the card's access mode ( WUPA magic auth, gen1a, or gdm alt ).",
                   "hf mf gdmgethidblk --blk 0\n"
                   "hf mf gdmgethidblk --sec 1 --gdm"
                  );
@@ -11108,10 +11850,10 @@ static int CmdHF14AGen4_GDM_GetHidBlk(const char *Cmd) {
         arg_param_begin,
         arg_int0(NULL, "blk", "<dec>", "block to read"),
         arg_int0(NULL, "sec", "<dec>", "sector to read"),
-        arg_str0("k", "key", "<hex>", "key 6 bytes (only for --wupa mode)"),
-        arg_lit0(NULL, "gdm", "use gdm alt (20/23) magic wakeup"),
-        arg_lit0(NULL, "gen1a", "access: force gen1a (40/43) magic wakeup"),
-        arg_lit0(NULL, "wupa", "access: force regular wakeup (WUPA + magic auth with key)"),
+        arg_str0("k", "key", "<hex>", "key 6 bytes ( only for --wupa mode )"),
+        arg_lit0(NULL, "gdm", "use gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "wupa", "access: force regular wakeup ( WUPA + magic auth with key )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -11133,7 +11875,7 @@ static int CmdHF14AGen4_GDM_GetBlk(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf gdmgetblk",
                   "Read public block(s) from a GDM card.\n"
-                  "With no wakeup flag it auto-detects the card's access mode (WUPA magic auth, gen1a, or gdm alt).",
+                  "With no wakeup flag it auto-detects the card's access mode ( WUPA magic auth, gen1a, or gdm alt ).",
                   "hf mf gdmgetblk --blk 0\n"
                   "hf mf gdmgetblk --sec 1 --gdm"
                  );
@@ -11141,10 +11883,10 @@ static int CmdHF14AGen4_GDM_GetBlk(const char *Cmd) {
         arg_param_begin,
         arg_int0(NULL, "blk", "<dec>", "block to read"),
         arg_int0(NULL, "sec", "<dec>", "sector to read"),
-        arg_str0("k", "key", "<hex>", "key 6 bytes (only for --wupa mode)"),
-        arg_lit0(NULL, "gdm", "use gdm alt (20/23) magic wakeup"),
-        arg_lit0(NULL, "gen1a", "access: force gen1a (40/43) magic wakeup"),
-        arg_lit0(NULL, "wupa", "access: force regular wakeup (WUPA + magic auth with key)"),
+        arg_str0("k", "key", "<hex>", "key 6 bytes ( only for --wupa mode )"),
+        arg_lit0(NULL, "gdm", "use gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "wupa", "access: force regular wakeup ( WUPA + magic auth with key )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -11160,26 +11902,6 @@ static int CmdHF14AGen4_GDM_GetBlk(const char *Cmd) {
     CLIParserFree(ctx);
 
     return gdm_read_blocks(blk, sec, key, keylen, gdm, gen1a, wupa, ISO14443A_CMD_READBLOCK, "Block");
-}
-
-typedef enum {
-    GDM_UID_SOURCE_BLOCK0,
-    GDM_UID_SOURCE_HIDDEN0,
-    GDM_UID_SOURCE_HIDDEN1,
-    GDM_UID_SOURCE_RANDOM,
-} gdm_uid_source_t;
-
-static gdm_uid_source_t gdm_uid_source_from_config(uint8_t perso) {
-    if (perso == 0x5A || perso == 0xC3 || perso == 0xA5) {
-        return GDM_UID_SOURCE_HIDDEN0;
-    }
-    if (perso == 0x69) {
-        return GDM_UID_SOURCE_HIDDEN1;
-    }
-    if (perso == 0x87) {
-        return GDM_UID_SOURCE_RANDOM;
-    }
-    return GDM_UID_SOURCE_BLOCK0;
 }
 
 static const char *gdm_uid_source_name(gdm_uid_source_t source) {
@@ -11204,7 +11926,7 @@ static void gdm_build_uid4_block(const uint8_t *uid, uint8_t *block) {
     block[6] = 0x04;
 }
 
-static void gdm_build_uid7_hidden_block(const uint8_t *uid, uint8_t *block) {
+static void gdm_build_uid7_hidden_block(const uint8_t *uid, uint8_t sak, uint8_t *block) {
     memset(block, 0, MFBLOCK_SIZE);
     block[0] = 0x88;
     memcpy(&block[1], uid, 3);
@@ -11212,7 +11934,7 @@ static void gdm_build_uid7_hidden_block(const uint8_t *uid, uint8_t *block) {
     block[5] = 0x04;
     memcpy(&block[6], &uid[3], 4);
     block[10] = block[6] ^ block[7] ^ block[8] ^ block[9];
-    block[11] = 0x08;
+    block[11] = sak;
 }
 
 static void gdm_build_uid7_block0(const uint8_t *uid, uint8_t *block) {
@@ -11324,22 +12046,151 @@ static int gdm_verify_selected_uid(const uint8_t *expected, uint8_t expected_len
     return PM3_SUCCESS;
 }
 
+// Switch the card to a new UID and config. The new UID source is written and verified before
+// the config selects it. block0 is the final real block 0, not used for F3. sak is for the 7-byte UID.
+static int gdm_commit_uid(const gdm_wakeup_t *w, gdm_uid_source_t old_source, gdm_uid_source_t new_source,
+                          const uint8_t *uid, uint8_t uidlen, uint8_t sak, const uint8_t *block0,
+                          const uint8_t *old_config, const uint8_t *new_config) {
+    uint8_t uid4_block[MFBLOCK_SIZE] = {0};
+    uint8_t uid7_hidden[MFBLOCK_SIZE] = {0};
+    if (new_source == GDM_UID_SOURCE_HIDDEN0) {
+        gdm_build_uid7_hidden_block(uid, sak, uid7_hidden);
+    } else if (new_source == GDM_UID_SOURCE_HIDDEN1) {
+        gdm_build_uid4_block(uid, uid4_block);
+    }
+
+    uint8_t current_block0[MFBLOCK_SIZE];
+    int res = gdm_try_read(ISO14443A_CMD_READBLOCK, 0, w, current_block0);
+    if (res != PM3_SUCCESS) {
+        PrintAndLogEx(FAILED, "Could not read real block 0; no data was changed");
+        return res;
+    }
+    uint8_t bridge_block0[MFBLOCK_SIZE];
+    gdm_build_uid_bridge(old_source, new_source, current_block0, block0, bridge_block0);
+    const uint8_t *final_block0 = (new_source == GDM_UID_SOURCE_HIDDEN1) ? bridge_block0 : block0;
+
+    uint8_t write_cmd = ISO14443A_CMD_WRITEBLOCK;
+    uint8_t read_cmd = ISO14443A_CMD_READBLOCK;
+    uint8_t source_block = 0;
+    const uint8_t *source_data = bridge_block0;
+    if (new_source == GDM_UID_SOURCE_HIDDEN0) {
+        write_cmd = MIFARE_MAGIC_GDM_WRITEBLOCK;
+        read_cmd = MIFARE_MAGIC_GDM_READBLOCK;
+        source_data = uid7_hidden;
+    } else if (new_source == GDM_UID_SOURCE_HIDDEN1) {
+        write_cmd = MIFARE_MAGIC_GDM_WRITEBLOCK;
+        read_cmd = MIFARE_MAGIC_GDM_READBLOCK;
+        source_block = 1;
+        source_data = uid4_block;
+    }
+    res = gdm_stage_uid_block(w, write_cmd, read_cmd, source_block,
+                              source_data, gdm_uid_source_name(new_source));
+    if (res != PM3_SUCCESS) {
+        if (gdm_write_result_unknown(res)) {
+            PrintAndLogEx(WARNING, "The UID source write result is unknown; card storage may be partially updated");
+            PrintAndLogEx(HINT, "Do not retry blindly; re-read the card state before attempting recovery");
+            return PM3_EPARTIAL;
+        } else if (res == PM3_EPARTIAL) {
+            PrintAndLogEx(WARNING, "The UID source was written, but its readback was not verified");
+            PrintAndLogEx(HINT, "The config was not changed yet, but UID storage may be changed; verify card state before retrying");
+        } else {
+            PrintAndLogEx(HINT, "The UID source write was rejected; the config was not changed");
+        }
+        return res;
+    }
+
+    if (new_source != GDM_UID_SOURCE_BLOCK0 && memcmp(current_block0, bridge_block0, MFBLOCK_SIZE) != 0) {
+        res = gdm_stage_uid_block(w, ISO14443A_CMD_WRITEBLOCK, ISO14443A_CMD_READBLOCK,
+                                  0, bridge_block0, "real block 0 ATQA bridge");
+        if (res != PM3_SUCCESS) {
+            PrintAndLogEx(WARNING, "UID storage may be changed, but the ATQA bridge was not verified; config was not changed");
+            return PM3_EPARTIAL;
+        }
+    }
+
+    if (memcmp(old_config, new_config, MFBLOCK_SIZE) != 0) {
+        if (new_source != old_source) {
+            PrintAndLogEx(INFO, "Activating %s", gdm_uid_source_name(new_source));
+        } else {
+            PrintAndLogEx(INFO, "Updating config");
+        }
+
+        res = gdm_write_config(w->wakeup_type, w->auth_cmd, w->key, new_config);
+        if (res != PM3_SUCCESS) {
+            if (gdm_write_result_unknown(res)) {
+                PrintAndLogEx(WARNING, "The config write result is unknown; the staged UID source may be active");
+                PrintAndLogEx(HINT, "Re-read the config and verify card selection before attempting recovery");
+                return PM3_EPARTIAL;
+            }
+            PrintAndLogEx(HINT, "The config write was rejected; the previous UID source remains selected");
+            PrintAndLogEx(INFO, "The staged UID data remains in storage and may be reused after recovery");
+            return res;
+        }
+        uint8_t verify_config[MFBLOCK_SIZE];
+        if (gdm_read_config(w->wakeup_type, w->auth_cmd, w->key, verify_config) != PM3_SUCCESS ||
+                memcmp(new_config, verify_config, MFBLOCK_SIZE) != 0) {
+            PrintAndLogEx(WARNING, "UID storage was prepared, but the config update could not be verified");
+            return PM3_EPARTIAL;
+        }
+    }
+
+    uint8_t verify_uid[10] = {0};
+    uint8_t verify_uidlen = 0;
+    res = gdm_verify_selected_uid(uid, uidlen, verify_uid, &verify_uidlen);
+    if (res != PM3_SUCCESS) {
+        PrintAndLogEx(WARNING, "The UID data was written, but normal card selection did not verify it");
+        PrintAndLogEx(HINT, "The card state is partial; re-read config and UID storage before attempting recovery");
+        return PM3_EPARTIAL;
+    }
+    if (memcmp(bridge_block0, final_block0, MFBLOCK_SIZE) != 0) {
+        res = gdm_stage_uid_block(w, ISO14443A_CMD_WRITEBLOCK, ISO14443A_CMD_READBLOCK,
+                                  0, final_block0, "final real block 0 representation");
+        if (res != PM3_SUCCESS) {
+            PrintAndLogEx(WARNING, "UID changed, but final real block 0 was not verified; hidden UID cleanup was skipped");
+            return PM3_EPARTIAL;
+        }
+    }
+
+    bool partial = false;
+    uint8_t empty_block[MFBLOCK_SIZE] = {0};
+    if (old_source == GDM_UID_SOURCE_HIDDEN0 && new_source != old_source) {
+        res = gdm_stage_uid_block(w, MIFARE_MAGIC_GDM_WRITEBLOCK, MIFARE_MAGIC_GDM_READBLOCK,
+                                  0, empty_block, "inactive hidden block 0");
+        partial = partial || (res != PM3_SUCCESS);
+    } else if (old_source == GDM_UID_SOURCE_HIDDEN1 && new_source != old_source) {
+        res = gdm_stage_uid_block(w, MIFARE_MAGIC_GDM_WRITEBLOCK, MIFARE_MAGIC_GDM_READBLOCK,
+                                  1, empty_block, "inactive hidden block 1");
+        partial = partial || (res != PM3_SUCCESS);
+    }
+
+    if (gdm_verify_selected_uid(uid, uidlen, verify_uid, &verify_uidlen) != PM3_SUCCESS) {
+        PrintAndLogEx(WARNING, "Card selection failed after finalizing the UID update; use the magic backdoor for recovery");
+        return PM3_EPARTIAL;
+    }
+    if (partial) {
+        PrintAndLogEx(WARNING, "UID change verified, but post-commit cleanup was incomplete");
+        return PM3_EPARTIAL;
+    }
+    PrintAndLogEx(SUCCESS, "New UID... %s ( " _GREEN_("verified") " )", sprint_hex(verify_uid, verify_uidlen));
+    return PM3_SUCCESS;
+}
+
 static int CmdHF14AGen4_GDM_SetUid(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf gdmsetuid",
                   "Set UID on a GDM card.\n"
-                  "With no wakeup flag it auto-detects a backdoor (gen1a or gdm alt); a WUPA-only card is rejected.",
+                  "With no wakeup flag it auto-detects a backdoor ( gen1a or gdm alt ); a WUPA-only card is rejected.",
                   "hf mf gdmsetuid -u 01020304\n"
                   "hf mf gdmsetuid -u 01020304050607 --gen1a"
                  );
     void *argtable[] = {
         arg_param_begin,
-        arg_str1("u", "uid", "<hex>", "UID to set (4 or 7 hex bytes)"),
-        arg_str0("k", "key", "<hex>", "key 6 bytes (only for --wupa mode)"),
-        arg_lit0(NULL, "gdm", "access: force gdm alt (20/23) magic wakeup"),
-        arg_lit0(NULL, "gen1a", "access: force gen1a (40/43) magic wakeup"),
-        arg_lit0(NULL, "wupa", "access: force regular wakeup (WUPA + magic auth with key)"),
-        arg_lit0(NULL, "f3d", "use F3 perso mode (writes to hidden block 1 instead of 0)"),
+        arg_str1("u", "uid", "<hex>", "UID to set ( 4 or 7 hex bytes )"),
+        arg_str0("k", "key", "<hex>", "key 6 bytes ( only for --wupa mode )"),
+        arg_lit0(NULL, "gdm", "access: force gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "wupa", "access: force regular wakeup ( WUPA + magic auth with key )"),
+        arg_lit0(NULL, "f3d", "use F3 perso mode ( writes to hidden block 1 instead of 0 )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -11389,7 +12240,7 @@ static int CmdHF14AGen4_GDM_SetUid(const char *Cmd) {
     if (uidlen == 7) {
         new_source = GDM_UID_SOURCE_HIDDEN0;
         if (f3d) {
-            PrintAndLogEx(WARNING, "F3 perso (--f3d) is ignored for 7-byte UID");
+            PrintAndLogEx(WARNING, "F3 perso ( --f3d ) is ignored for 7-byte UID");
         }
     } else if (f3d) {
         new_source = GDM_UID_SOURCE_HIDDEN1;
@@ -11402,139 +12253,24 @@ static int CmdHF14AGen4_GDM_SetUid(const char *Cmd) {
     }
     PrintAndLogEx(INFO, "UID source: %s -> %s", gdm_uid_source_name(old_source), gdm_uid_source_name(new_source));
 
-    uint8_t uid4_block[MFBLOCK_SIZE] = {0};
-    uint8_t uid7_hidden[MFBLOCK_SIZE] = {0};
-    uint8_t uid7_block0[MFBLOCK_SIZE] = {0};
-    if (uidlen == 7) {
-        gdm_build_uid7_hidden_block(uid, uid7_hidden);
-        gdm_build_uid7_block0(uid, uid7_block0);
+    uint8_t block0[MFBLOCK_SIZE] = {0};
+    if (new_source == GDM_UID_SOURCE_HIDDEN0) {
+        gdm_build_uid7_block0(uid, block0);
     } else {
-        gdm_build_uid4_block(uid, uid4_block);
+        gdm_build_uid4_block(uid, block0);
     }
 
-    uint8_t current_block0[MFBLOCK_SIZE];
-    int res = gdm_try_read(ISO14443A_CMD_READBLOCK, 0, &gw, current_block0);
-    if (res != PM3_SUCCESS) {
-        PrintAndLogEx(FAILED, "Could not read real block 0; no data was changed");
-        return res;
-    }
-    uint8_t bridge_block0[MFBLOCK_SIZE];
-    gdm_build_uid_bridge(old_source, new_source, current_block0, uid4_block, bridge_block0);
-    const uint8_t *final_block0 = uid4_block;
-    if (new_source == GDM_UID_SOURCE_HIDDEN0) {
-        final_block0 = uid7_block0;
-    } else if (new_source == GDM_UID_SOURCE_HIDDEN1) {
-        final_block0 = bridge_block0;
-    }
-
-    uint8_t write_cmd = ISO14443A_CMD_WRITEBLOCK;
-    uint8_t read_cmd = ISO14443A_CMD_READBLOCK;
-    uint8_t source_block = 0;
-    const uint8_t *source_data = bridge_block0;
-    if (new_source == GDM_UID_SOURCE_HIDDEN0) {
-        write_cmd = MIFARE_MAGIC_GDM_WRITEBLOCK;
-        read_cmd = MIFARE_MAGIC_GDM_READBLOCK;
-        source_data = uid7_hidden;
-    } else if (new_source == GDM_UID_SOURCE_HIDDEN1) {
-        write_cmd = MIFARE_MAGIC_GDM_WRITEBLOCK;
-        read_cmd = MIFARE_MAGIC_GDM_READBLOCK;
-        source_block = 1;
-        source_data = uid4_block;
-    }
-    res = gdm_stage_uid_block(&gw, write_cmd, read_cmd, source_block,
-                              source_data, gdm_uid_source_name(new_source));
-    if (res != PM3_SUCCESS) {
-        if (gdm_write_result_unknown(res)) {
-            PrintAndLogEx(WARNING, "The UID source write result is unknown; card storage may be partially updated");
-            PrintAndLogEx(HINT, "Do not retry blindly; re-read the card state before attempting recovery");
-            return PM3_EPARTIAL;
-        } else if (res == PM3_EPARTIAL) {
-            PrintAndLogEx(WARNING, "The UID source was written, but its readback was not verified");
-            PrintAndLogEx(HINT, "The config was not changed yet, but UID storage may be changed; verify card state before retrying");
-        } else {
-            PrintAndLogEx(HINT, "The UID source write was rejected; the config was not changed");
-        }
-        return res;
-    }
-
-    if (new_source != GDM_UID_SOURCE_BLOCK0 && memcmp(current_block0, bridge_block0, MFBLOCK_SIZE) != 0) {
-        res = gdm_stage_uid_block(&gw, ISO14443A_CMD_WRITEBLOCK, ISO14443A_CMD_READBLOCK,
-                                  0, bridge_block0, "real block 0 ATQA bridge");
-        if (res != PM3_SUCCESS) {
-            PrintAndLogEx(WARNING, "UID storage may be changed, but the ATQA bridge was not verified; config was not changed");
-            return PM3_EPARTIAL;
-        }
-    }
-
-    uint8_t target_perso = 0x00;
+    uint8_t new_config[MFBLOCK_SIZE];
+    memcpy(new_config, config, sizeof(new_config));
     if (new_source == GDM_UID_SOURCE_HIDDEN1) {
-        target_perso = 0x69;
-    } else if (new_source == GDM_UID_SOURCE_HIDDEN0) {
-        target_perso = (old_source == GDM_UID_SOURCE_HIDDEN0) ? config[9] : 0x5A;
-    }
-    bool update_config = (config[9] != target_perso);
-    config[9] = target_perso;
-
-    if (update_config) {
-        PrintAndLogEx(INFO, "Activating %s", gdm_uid_source_name(new_source));
-        res = gdm_write_config(wakeup_type, auth_cmd, key, config);
-        if (res != PM3_SUCCESS) {
-            if (gdm_write_result_unknown(res)) {
-                PrintAndLogEx(WARNING, "The config write result is unknown; the staged UID source may be active");
-                PrintAndLogEx(HINT, "Re-read the config and verify card selection before attempting recovery");
-                return PM3_EPARTIAL;
-            }
-            PrintAndLogEx(HINT, "The config write was rejected; the previous UID source remains selected");
-            PrintAndLogEx(INFO, "The staged UID data remains in storage and may be reused after recovery");
-            return res;
-        }
-        uint8_t verify_config[MFBLOCK_SIZE];
-        if (gdm_read_config(wakeup_type, auth_cmd, key, verify_config) != PM3_SUCCESS ||
-                memcmp(config, verify_config, MFBLOCK_SIZE) != 0) {
-            PrintAndLogEx(WARNING, "UID storage was prepared, but the config update could not be verified");
-            return PM3_EPARTIAL;
-        }
+        new_config[9] = 0x69;
+    } else if (new_source == GDM_UID_SOURCE_BLOCK0) {
+        new_config[9] = 0x00;
+    } else if (old_source != GDM_UID_SOURCE_HIDDEN0) {
+        new_config[9] = 0x5A;
     }
 
-    uint8_t verify_uid[10] = {0};
-    uint8_t verify_uidlen = 0;
-    res = gdm_verify_selected_uid(uid, uidlen, verify_uid, &verify_uidlen);
-    if (res != PM3_SUCCESS) {
-        PrintAndLogEx(WARNING, "The UID data was written, but normal card selection did not verify it");
-        PrintAndLogEx(HINT, "The card state is partial; re-read config and UID storage before attempting recovery");
-        return PM3_EPARTIAL;
-    }
-    if (memcmp(bridge_block0, final_block0, MFBLOCK_SIZE) != 0) {
-        res = gdm_stage_uid_block(&gw, ISO14443A_CMD_WRITEBLOCK, ISO14443A_CMD_READBLOCK,
-                                  0, final_block0, "final real block 0 representation");
-        if (res != PM3_SUCCESS) {
-            PrintAndLogEx(WARNING, "UID changed, but final real block 0 was not verified; hidden UID cleanup was skipped");
-            return PM3_EPARTIAL;
-        }
-    }
-
-    bool partial = false;
-    uint8_t empty_block[MFBLOCK_SIZE] = {0};
-    if (old_source == GDM_UID_SOURCE_HIDDEN0 && new_source != old_source) {
-        res = gdm_stage_uid_block(&gw, MIFARE_MAGIC_GDM_WRITEBLOCK, MIFARE_MAGIC_GDM_READBLOCK,
-                                  0, empty_block, "inactive hidden block 0");
-        partial = partial || (res != PM3_SUCCESS);
-    } else if (old_source == GDM_UID_SOURCE_HIDDEN1 && new_source != old_source) {
-        res = gdm_stage_uid_block(&gw, MIFARE_MAGIC_GDM_WRITEBLOCK, MIFARE_MAGIC_GDM_READBLOCK,
-                                  1, empty_block, "inactive hidden block 1");
-        partial = partial || (res != PM3_SUCCESS);
-    }
-
-    if (gdm_verify_selected_uid(uid, uidlen, verify_uid, &verify_uidlen) != PM3_SUCCESS) {
-        PrintAndLogEx(WARNING, "Card selection failed after finalizing the UID update; use the magic backdoor for recovery");
-        return PM3_EPARTIAL;
-    }
-    if (partial) {
-        PrintAndLogEx(WARNING, "UID change verified, but post-commit cleanup was incomplete");
-        return PM3_EPARTIAL;
-    }
-    PrintAndLogEx(SUCCESS, "New UID... %s ( " _GREEN_("verified") " )", sprint_hex(verify_uid, verify_uidlen));
-    return PM3_SUCCESS;
+    return gdm_commit_uid(&gw, old_source, new_source, uid, uidlen, 0x08, block0, config, new_config);
 }
 
 static int gdm_wipe_write_block(const gdm_wakeup_t *w, uint8_t write_cmd, uint8_t block_no, const uint8_t *data) {
@@ -11601,11 +12337,11 @@ static int CmdHF14AGen4_GDM_Wipe(const char *Cmd) {
                  );
     void *argtable[] = {
         arg_param_begin,
-        arg_str0("k", "key", "<hex>", "key 6 bytes (only for --wupa mode)"),
-        arg_lit0(NULL, "gdm", "access: force gdm alt (20/23) magic wakeup"),
-        arg_lit0(NULL, "gen1a", "access: force gen1a (40/43) magic wakeup"),
-        arg_lit0(NULL, "wupa", "access: force regular wakeup (WUPA + magic auth with key)"),
-        arg_lit0("a", "all", "wipe 4K card (40 sectors) instead of 1K card (16 sectors)"),
+        arg_str0("k", "key", "<hex>", "key 6 bytes ( only for --wupa mode )"),
+        arg_lit0(NULL, "gdm", "access: force gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "wupa", "access: force regular wakeup ( WUPA + magic auth with key )"),
+        arg_lit0("a", "all", "wipe 4K card ( 40 sectors ) instead of 1K card ( 16 sectors )"),
         arg_param_end
     };
     // allow a bare `hf mf gdmwipe` (all args optional) so the no-flag auto-detect path works
@@ -11650,7 +12386,7 @@ static int CmdHF14AGen4_GDM_Wipe(const char *Cmd) {
     } else {
         clean_config[2] = (wakeup_type == MF_WAKE_GDM_ALT) ? 0x85 : 0x00;
         PrintAndLogEx(WARNING, "Unknown wakeup style %02X; using %s", cur_config[2],
-                      clean_config[2] == 0x85 ? "gdm alt (20/23)" : "gen1a (40/43)");
+                      clean_config[2] == 0x85 ? "gdm alt ( 20/23 )" : "gen1a ( 40/43 )");
     }
 
     int max_sector = wipe_4k ? 40 : 16;
@@ -11735,20 +12471,390 @@ static int CmdHF14AGen4_GDM_Wipe(const char *Cmd) {
     return PM3_SUCCESS;
 }
 
+// Sector 17 is stored in hidden blocks 4-7
+#define GDM_SIGSEC_BLOCK    68
+#define GDM_SIGSEC_HIDBLOCK 4
+
+static const char *gdm_size_name(uint16_t block_cnt) {
+    switch (block_cnt) {
+        case MIFARE_1K_EV1_MAXBLOCK:
+            return "1K+";
+        case MIFARE_2K_MAXBLOCK:
+            return "2K";
+        case MIFARE_4K_MAXBLOCK:
+            return "4K";
+        default:
+            return "1K";
+    }
+}
+
+// A smaller card may not answer above its last block, or wrap around to block 0
+static bool gdm_has_blocks(const gdm_wakeup_t *w, uint16_t block_cnt) {
+    uint8_t b0[MFBLOCK_SIZE] = {0};
+    if (gdm_try_read_retry(ISO14443A_CMD_READBLOCK, 0, w, b0) != PM3_SUCCESS) {
+        return false;
+    }
+
+    for (uint16_t b = MIFARE_1K_MAXBLOCK; b <= block_cnt; b += MIFARE_1K_MAXBLOCK) {
+        uint8_t data[MFBLOCK_SIZE] = {0};
+        if (gdm_try_read_retry(ISO14443A_CMD_READBLOCK, MIN(b, block_cnt - 1), w, data) != PM3_SUCCESS ||
+                memcmp(data, b0, MFBLOCK_SIZE) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Length of the UID in block 0 of a dump, 0 if it has neither a valid 4 nor 7 byte layout.
+static uint8_t gdm_dump_uidlen(const uint8_t *b0) {
+    // 4b: UID, BCC, SAK, ATQA.  7b: UID, SAK, ATQA
+    bool is_4b = (b0[0] != 0x88) && ((b0[0] ^ b0[1] ^ b0[2] ^ b0[3]) == b0[4]) && ((b0[6] & 0xC0) == 0x00);
+    bool is_7b = ((b0[8] & 0xC0) == 0x40) && (b0[9] == 0x00);
+    if (is_4b && is_7b) {
+        // ATQA high byte or SAK
+        return (b0[7] == 0x00) ? 4 : 7;
+    }
+    return is_4b ? 4 : (is_7b ? 7 : 0);
+}
+
+// Write a block and read it back. Writing the same data again is safe, so retry.
+static int gdm_load_block(const gdm_wakeup_t *w, bool hidden, uint8_t block_no, const uint8_t *data) {
+    uint8_t write_cmd = hidden ? MIFARE_MAGIC_GDM_WRITEBLOCK : ISO14443A_CMD_WRITEBLOCK;
+    uint8_t read_cmd = hidden ? MIFARE_MAGIC_GDM_READBLOCK : ISO14443A_CMD_READBLOCK;
+
+    int res = PM3_EFAILED;
+    for (int i = 0; i < 3; i++) {
+        res = gdm_write_data_block(w, write_cmd, block_no, data);
+        if (res == PM3_ETEAROFF) {
+            break;
+        }
+
+        if (res != PM3_SUCCESS) {
+            continue;
+        }
+
+        uint8_t verify[MFBLOCK_SIZE] = {0};
+        res = gdm_try_read(read_cmd, block_no, w, verify);
+        if (res == PM3_SUCCESS) {
+            if (memcmp(verify, data, MFBLOCK_SIZE) == 0) {
+                return PM3_SUCCESS;
+            }
+            res = PM3_EWRONGANSWER;
+        }
+    }
+    return res;
+}
+
+// Check a dump before anything is written to the card.
+static int gdm_check_dump(const uint8_t *dump, uint16_t block_cnt, bool force) {
+    static const uint8_t empty[4 * MFBLOCK_SIZE] = {0};
+    bool has_sigsec = (block_cnt == MIFARE_1K_EV1_MAXBLOCK);
+    int bad = 0;
+    for (uint16_t i = 0; i < block_cnt; i++) {
+        // sector 16 is not written
+        if (mfIsSectorTrailer(i) == false || (has_sigsec && i == 67)) {
+            continue;
+        }
+
+        if (mfValidateAccessConditions(dump + (i * MFBLOCK_SIZE) + 6) == false) {
+            PrintAndLogEx(WARNING, "Invalid access conditions in sector trailer, block " _YELLOW_("%u"), i);
+            bad++;
+        }
+    }
+
+    if (bad && force == false) {
+        PrintAndLogEx(FAILED, "Refusing to load without " _YELLOW_("--force") ". Nothing was written");
+        if (has_sigsec && memcmp(dump + (GDM_SIGSEC_BLOCK * MFBLOCK_SIZE), empty, sizeof(empty)) == 0) {
+            PrintAndLogEx(HINT, "Hint: Sector 17 is empty. For a 1K dump in emulator memory leave out `" _YELLOW_("--1k+") "`");
+        }
+        return PM3_EINVARG;
+    }
+
+    if (has_sigsec) {
+        if (memcmp(dump + (64 * MFBLOCK_SIZE), empty, 3 * MFBLOCK_SIZE) != 0) {
+            PrintAndLogEx(WARNING, "GDM cards have no sector 16, the data in blocks 64-66 will be " _RED_("lost"));
+        } else {
+            PrintAndLogEx(INFO, "GDM cards have no sector 16, blocks 64-67 are skipped");
+        }
+
+        if (memcmp(dump + (71 * MFBLOCK_SIZE) + 10, g_mifare_ql88_signature_key_b, MIFARE_KEY_SIZE) == 0) {
+            PrintAndLogEx(WARNING, "This is a QL88 dump, a GDM card can't be a full copy of it");
+        }
+        // e.g. from cleared emulator memory
+        if (memcmp(dump + (69 * MFBLOCK_SIZE), empty, 2 * MFBLOCK_SIZE) == 0 ||
+                memcmp(dump + (71 * MFBLOCK_SIZE) + 10, g_mifare_default_key, MIFARE_KEY_SIZE) == 0) {
+            PrintAndLogEx(WARNING, "Sector 17 has " _YELLOW_("no signature or a default key") ", it is loaded as it is");
+            PrintAndLogEx(HINT, "Hint: If the original card has no sector 17, use a 1K dump or `" _YELLOW_("hf mf gdmsetcfg --sigsec off") "` afterwards");
+        }
+    }
+    return PM3_SUCCESS;
+}
+
+static int CmdHF14AGen4_GDM_Load(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf mf gdmload",
+                  "Load a 1K, 1K+ ( MFC EV1 with signature sector ), 2K or 4K dump to a GDM card, from file ( bin/eml/json )\n"
+                  "or from emulator memory. Also sets the 4 or 7 byte UID mode and the signature sector to match.\n"
+                  "With no wakeup flag it auto-detects a backdoor ( gen1a or gdm alt ); a WUPA-only card is rejected.",
+                  "hf mf gdmload -f hf-mf-01020304-dump.bin\n"
+                  "hf mf gdmload -f hf-mf-01020304-dump.bin -u 11223344   -> with another UID\n"
+                  "hf mf gdmload --emu\n"
+                  "hf mf gdmload --emu --1k+\n"
+                  "hf mf gdmload --emu --4k"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str0("f", "file", "<fn>", "Specify a filename for dump file"),
+        arg_lit0(NULL, "emu", "from emulator memory"),
+        arg_lit0(NULL, "1k+", "emulator memory has a 1K+ ( def 1K ). A file is recognised by its size"),
+        arg_lit0(NULL, "2k", "emulator memory has a 2K"),
+        arg_lit0(NULL, "4k", "emulator memory has a 4K"),
+        arg_str0("u", "uid", "<hex>", "use this UID ( 4 or 7 hex bytes ) and a default block 0 instead of block 0 in the dump"),
+        arg_lit0(NULL, "gdm", "access: force gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "force", "load sector trailers with invalid access conditions"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    int fnlen = 0;
+    char filename[FILE_PATH_SIZE] = {0};
+    CLIParamStrToBuf(arg_get_str(ctx, 1), (uint8_t *)filename, FILE_PATH_SIZE, &fnlen);
+    bool from_emu = arg_get_lit(ctx, 2);
+    bool emu_1kplus = arg_get_lit(ctx, 3);
+    bool emu_2k = arg_get_lit(ctx, 4);
+    bool emu_4k = arg_get_lit(ctx, 5);
+
+    int uidlen = 0;
+    uint8_t uid[10] = {0};
+    CLIGetHexWithReturn(ctx, 6, uid, &uidlen);
+
+    bool gdm = arg_get_lit(ctx, 7);
+    bool gen1a = arg_get_lit(ctx, 8);
+    bool force = arg_get_lit(ctx, 9);
+    CLIParserFree(ctx);
+
+    if (from_emu == (fnlen != 0)) {
+        PrintAndLogEx(WARNING, "Please specify file or emulator memory, but not both");
+        return PM3_EINVARG;
+    }
+
+    if ((emu_1kplus + emu_2k + emu_4k) > 1) {
+        PrintAndLogEx(WARNING, "Only specify one MIFARE Type");
+        return PM3_EINVARG;
+    }
+
+    if ((emu_1kplus || emu_2k || emu_4k) && from_emu == false) {
+        PrintAndLogEx(WARNING, "`--1k+`, `--2k` and `--4k` can only be used with `--emu`");
+        return PM3_EINVARG;
+    }
+
+    if (uidlen != 0 && uidlen != 4 && uidlen != 7) {
+        PrintAndLogEx(FAILED, "UID must be 4 or 7 bytes, got %i", uidlen);
+        return PM3_EINVARG;
+    }
+
+    // Get the dump
+    uint8_t dump[MIFARE_4K_MAX_BYTES] = {0};
+    uint16_t block_cnt = MIFARE_1K_MAXBLOCK;
+    if (emu_1kplus) {
+        block_cnt = MIFARE_1K_EV1_MAXBLOCK;
+    } else if (emu_2k) {
+        block_cnt = MIFARE_2K_MAXBLOCK;
+    } else if (emu_4k) {
+        block_cnt = MIFARE_4K_MAXBLOCK;
+    }
+    int res;
+    if (from_emu) {
+        for (uint16_t i = 0; i < block_cnt; i++) {
+            if (mf_eml_get_mem(dump + (i * MFBLOCK_SIZE), i, 1) != PM3_SUCCESS) {
+                PrintAndLogEx(WARNING, "Can't read from emul block: %u", i);
+                return PM3_ESOFT;
+            }
+        }
+    } else {
+        uint8_t *data = NULL;
+        size_t bytes_read = 0;
+        res = pm3_load_dump(filename, (void **)&data, &bytes_read, MIFARE_4K_MAX_BYTES);
+        if (res != PM3_SUCCESS) {
+            return res;
+        }
+
+        if (bytes_read != MIFARE_1K_MAX_BYTES && bytes_read != MIFARE_1K_EV1_MAX_BYTES &&
+                bytes_read != MIFARE_2K_MAX_BYTES && bytes_read != MIFARE_4K_MAX_BYTES) {
+            PrintAndLogEx(FAILED, "Only 1K, 1K+, 2K and 4K dumps can be loaded, got %zu bytes", bytes_read);
+            free(data);
+            return PM3_EFILE;
+        }
+        memcpy(dump, data, bytes_read);
+        block_cnt = bytes_read / MFBLOCK_SIZE;
+        free(data);
+    }
+    bool has_sigsec = (block_cnt == MIFARE_1K_EV1_MAXBLOCK);
+    bool is_4k = (block_cnt == MIFARE_4K_MAXBLOCK);
+    bool own_uid = (uidlen != 0);
+
+    // Get the UID
+    if (uidlen == 4) {
+        gdm_build_uid4_block(uid, dump);
+    } else if (uidlen == 7) {
+        gdm_build_uid7_block0(uid, dump);
+    } else {
+        uidlen = gdm_dump_uidlen(dump);
+        if (uidlen == 0) {
+            PrintAndLogEx(FAILED, "Block 0 has no valid 4 or 7 byte UID: %s", sprint_hex(dump, MFBLOCK_SIZE));
+            PrintAndLogEx(HINT, "Hint: Set the UID with " _YELLOW_("-u <hex>"));
+            return PM3_EINVARG;
+        }
+        memcpy(uid, dump, uidlen);
+    }
+
+    // SAK the card answers with. MIFARE Classic 2K has 19, Plus 2K has 08
+    uint8_t *b0_sak = dump + ((uidlen == 7) ? 7 : 5);
+    uint8_t sak = is_4k ? 0x18 : 0x08;
+    if (block_cnt == MIFARE_2K_MAXBLOCK && (*b0_sak & 0x7F) == 0x19) {
+        sak = 0x19;
+    }
+
+    if (own_uid) {
+        // the default block 0 is a 1K
+        *b0_sak = (uidlen == 7) ? (sak | 0x80) : sak;
+        if (is_4k) {
+            dump[(uidlen == 7) ? 8 : 6] = (uidlen == 7) ? 0x42 : 0x02;
+        }
+    } else if ((*b0_sak & 0x7F) != sak) {
+        PrintAndLogEx(WARNING, "Block 0 has SAK " _YELLOW_("%02X") ", the card will answer %02X", *b0_sak, sak);
+    }
+
+    res = gdm_check_dump(dump, block_cnt, force);
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    // Check the card. Probe a public block, ZUID and UFUID have no hidden blocks.
+    gdm_wakeup_t w;
+    uint8_t key[MIFARE_KEY_SIZE] = {0};
+    res = gdm_resolve_for_write(gdm, gen1a, false, key, 0, ISO14443A_CMD_READBLOCK, 0, true, "hf mf gdmload",
+                                &w, NULL, NULL);
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    if (w.auth_cmd == MIFARE_MAGIC_GDM_AUTH_KEY) {
+        PrintAndLogEx(WARNING, "hf mf gdmload needs a gen1a/gdm backdoor; WUPA magic auth is insufficient");
+        PrintAndLogEx(HINT, "Hint: Use `" _YELLOW_("hf mf gdmsetcfg --wakestyle gen1a --wupa -k <key>") "`");
+        return PM3_EFAILED;
+    }
+
+    uint8_t config[MFBLOCK_SIZE] = {0};
+    if (gdm_read_config(w.wakeup_type, w.auth_cmd, w.key, config) != PM3_SUCCESS) {
+        PrintAndLogEx(FAILED, "Could not read the config. Nothing was written");
+        PrintAndLogEx(HINT, "Hint: Reposition the card and try again. For other gen1a cards use `" _YELLOW_("hf mf cload") "`");
+        return PM3_EFAILED;
+    }
+
+    uint8_t tmp[MFBLOCK_SIZE] = {0};
+    bool has_hidden = (gdm_try_read_retry(MIFARE_MAGIC_GDM_READBLOCK, GDM_SIGSEC_HIDBLOCK, &w, tmp) == PM3_SUCCESS);
+
+    // Also needed to leave a mode that uses them
+    bool uid_hidden = (uidlen == 7) || (gdm_uid_source_from_config(config[9]) != GDM_UID_SOURCE_BLOCK0);
+    if (has_hidden == false && (uid_hidden || has_sigsec || config[13] == 0x5A)) {
+        PrintAndLogEx(FAILED, "Could not read the hidden blocks, they are needed for the %s. Nothing was written",
+                      uid_hidden ? "UID" : "signature sector");
+        PrintAndLogEx(HINT, "Hint: ZUID and UFUID cards can only be loaded with a 4 byte UID and no signature sector");
+        return PM3_EFAILED;
+    }
+
+    if (block_cnt > MIFARE_1K_EV1_MAXBLOCK && gdm_has_blocks(&w, block_cnt) == false) {
+        PrintAndLogEx(FAILED, "The card does not have %u blocks. Nothing was written", block_cnt);
+        PrintAndLogEx(HINT, "Hint: Check the card size with `" _YELLOW_("hf mf gdmview --%s") "`", is_4k ? "4k" : "2k");
+        return PM3_EFAILED;
+    }
+
+    // Without hidden blocks the card always uses block 0
+    gdm_uid_source_t old_source = has_hidden ? gdm_uid_source_from_config(config[9]) : GDM_UID_SOURCE_BLOCK0;
+    gdm_uid_source_t new_source = (uidlen == 7) ? GDM_UID_SOURCE_HIDDEN0 : GDM_UID_SOURCE_BLOCK0;
+
+    // Shadow mode would drop everything written below when the field is turned off
+    if (has_hidden && config[10] == 0x5A) {
+        uint8_t verify[MFBLOCK_SIZE] = {0};
+        config[10] = 0x00;
+        if (gdm_write_config(w.wakeup_type, w.auth_cmd, w.key, config) != PM3_SUCCESS ||
+                gdm_read_config(w.wakeup_type, w.auth_cmd, w.key, verify) != PM3_SUCCESS ||
+                memcmp(config, verify, MFBLOCK_SIZE) != 0) {
+            PrintAndLogEx(FAILED, "Could not disable shadow mode. No blocks were written");
+            return PM3_EFAILED;
+        }
+        PrintAndLogEx(INFO, "Shadow mode disabled");
+    }
+
+    PrintAndLogEx(SUCCESS, "Loading " _GREEN_("%s") " dump with UID " _GREEN_("%s"), gdm_size_name(block_cnt), sprint_hex(uid, uidlen));
+    PrintAndLogEx(INFO, "." NOLF);
+
+    // Block 0 comes last, it is part of the UID change
+    for (uint16_t i = 1; i < block_cnt; i++) {
+        // sector 16 of a 1K+
+        if (has_sigsec && i >= MIFARE_1K_MAXBLOCK && i < GDM_SIGSEC_BLOCK) {
+            continue;
+        }
+
+        bool hidden = has_sigsec && (i >= GDM_SIGSEC_BLOCK);
+        uint8_t blk = hidden ? (i - GDM_SIGSEC_BLOCK + GDM_SIGSEC_HIDBLOCK) : i;
+        res = gdm_load_block(&w, hidden, blk, dump + (i * MFBLOCK_SIZE));
+        if (res != PM3_SUCCESS) {
+            PrintAndLogEx(NORMAL, "");
+            PrintAndLogEx(FAILED, "Failed to write %s " _YELLOW_("%u") ". Status: %d", hidden ? "hidden block" : "block", blk, res);
+            PrintAndLogEx(WARNING, "Card is " _RED_("partially loaded") ", its UID was not changed");
+            PrintAndLogEx(HINT, "Hint: Reposition the card and run the command again");
+            return PM3_EPARTIAL;
+        }
+        PrintAndLogEx(NORMAL, "." NOLF);
+        fflush(stdout);
+    }
+    PrintAndLogEx(NORMAL, "");
+
+    uint8_t new_config[MFBLOCK_SIZE];
+    memcpy(new_config, config, sizeof(new_config));
+    if (new_source != old_source) {
+        new_config[9] = (new_source == GDM_UID_SOURCE_HIDDEN0) ? 0x5A : 0x00;
+    }
+
+    if (has_hidden && (config[13] == 0x5A) != has_sigsec) {
+        new_config[13] = has_sigsec ? 0x5A : 0x00;
+        PrintAndLogEx(INFO, "Signature sector will be %s", has_sigsec ? "enabled" : "disabled");
+    }
+
+    // SAK of a 4 byte UID. Not taken from block 0, genuine cards have 88 there and answer 08
+    if (config[15] != sak) {
+        new_config[15] = sak;
+        PrintAndLogEx(INFO, "SAK will be changed from %02X to %02X", config[15], sak);
+    }
+
+    res = gdm_commit_uid(&w, old_source, new_source, uid, uidlen, sak, dump, config, new_config);
+    if (res != PM3_SUCCESS) {
+        PrintAndLogEx(WARNING, "Blocks are loaded, but the UID or config is " _RED_("not complete"));
+        PrintAndLogEx(HINT, "Hint: Check the card with `" _YELLOW_("hf mf gdmgetcfg") "` first. If the config is valid, run gdmload again");
+        return PM3_EPARTIAL;
+    }
+
+    PrintAndLogEx(SUCCESS, "Card loaded and verified ( " _GREEN_("ok") " )");
+    return PM3_SUCCESS;
+}
+
 static int CmdHF14AGen4_GDM_SetSig(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf gdmsetsig",
                   "Set MFC EV1 signature on a GDM card.\n"
-                  "With no wakeup flag it auto-detects a backdoor (gen1a or gdm alt); a WUPA-only card is rejected.",
+                  "With no wakeup flag it auto-detects a backdoor ( gen1a or gdm alt ); a WUPA-only card is rejected.",
                   "hf mf gdmsetsig -s <64 hex chars>"
                  );
     void *argtable[] = {
         arg_param_begin,
-        arg_str1("s", "sig", "<hex>", "32-byte signature (64 hex characters)"),
-        arg_str0("k", "key", "<hex>", "key 6 bytes (only for --wupa mode)"),
-        arg_lit0(NULL, "gdm", "access: force gdm alt (20/23) magic wakeup"),
-        arg_lit0(NULL, "gen1a", "access: force gen1a (40/43) magic wakeup"),
-        arg_lit0(NULL, "wupa", "access: force regular wakeup (WUPA + magic auth with key)"),
+        arg_str1("s", "sig", "<hex>", "32-byte signature ( 64 hex characters )"),
+        arg_str0("k", "key", "<hex>", "key 6 bytes ( only for --wupa mode )"),
+        arg_lit0(NULL, "gdm", "access: force gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "wupa", "access: force regular wakeup ( WUPA + magic auth with key )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -11767,7 +12873,7 @@ static int CmdHF14AGen4_GDM_SetSig(const char *Cmd) {
     CLIParserFree(ctx);
 
     if (siglen != 32) {
-        PrintAndLogEx(FAILED, "Signature must be exactly 32 bytes (64 hex characters), got %i bytes", siglen);
+        PrintAndLogEx(FAILED, "Signature must be exactly 32 bytes ( 64 hex characters ), got %i bytes", siglen);
         return PM3_EINVARG;
     }
 
@@ -11797,11 +12903,11 @@ static int CmdHF14AGen4_GDM_SetSig(const char *Cmd) {
     SendCommandNG(CMD_HF_MIFARE_WRITEBL_EX, (uint8_t *)&write_payload, sizeof(write_payload));
     PacketResponseNG resp;
     if (WaitForResponseTimeout(CMD_HF_MIFARE_WRITEBL_EX, &resp, 1500) == false) {
-        PrintAndLogEx(FAILED, "Failed to write signature part 1 (block 5): timeout");
+        PrintAndLogEx(FAILED, "Failed to write signature part 1 ( block 5 ): timeout");
         return PM3_ETIMEOUT;
     }
     if (resp.status != PM3_SUCCESS) {
-        PrintAndLogEx(FAILED, "Failed to write signature part 1 (block 5). Status: %d", resp.status);
+        PrintAndLogEx(FAILED, "Failed to write signature part 1 ( block 5 ). Status: %d", resp.status);
         return resp.status;
     }
     PrintAndLogEx(SUCCESS, "Signature part 1 written to block 5");
@@ -11813,11 +12919,11 @@ static int CmdHF14AGen4_GDM_SetSig(const char *Cmd) {
     clearCommandBuffer();
     SendCommandNG(CMD_HF_MIFARE_WRITEBL_EX, (uint8_t *)&write_payload, sizeof(write_payload));
     if (WaitForResponseTimeout(CMD_HF_MIFARE_WRITEBL_EX, &resp, 1500) == false) {
-        PrintAndLogEx(FAILED, "Failed to write signature part 2 (block 6): timeout");
+        PrintAndLogEx(FAILED, "Failed to write signature part 2 ( block 6 ): timeout");
         return PM3_ETIMEOUT;
     }
     if (resp.status != PM3_SUCCESS) {
-        PrintAndLogEx(FAILED, "Failed to write signature part 2 (block 6). Status: %d", resp.status);
+        PrintAndLogEx(FAILED, "Failed to write signature part 2 ( block 6 ). Status: %d", resp.status);
         return resp.status;
     }
     PrintAndLogEx(SUCCESS, "Signature part 2 written to block 6");
@@ -11834,7 +12940,7 @@ static int CmdHF14AGen4_GDM_SetSig(const char *Cmd) {
         if (res != PM3_SUCCESS) {
             return res;
         }
-        PrintAndLogEx(SUCCESS, "Enabled signature sector in config (config[13] = 0x5A)");
+        PrintAndLogEx(SUCCESS, "Enabled signature sector in config ( config[13] = 0x5A )");
     } else {
         PrintAndLogEx(INFO, "Signature sector already enabled in config");
     }
@@ -11852,16 +12958,455 @@ static int CmdHF14AGen4_GDM_SetSig(const char *Cmd) {
     clearCommandBuffer();
     SendCommandNG(CMD_HF_MIFARE_WRITEBL_EX, (uint8_t *)&trailer_payload, sizeof(trailer_payload));
     if (WaitForResponseTimeout(CMD_HF_MIFARE_WRITEBL_EX, &resp, 1500) == false) {
-        PrintAndLogEx(FAILED, "Failed to write signature sector trailer (hidden block 7): timeout");
+        PrintAndLogEx(FAILED, "Failed to write signature sector trailer ( hidden block 7 ): timeout");
         return PM3_ETIMEOUT;
     }
     if (resp.status != PM3_SUCCESS) {
-        PrintAndLogEx(FAILED, "Failed to write signature sector trailer (hidden block 7). Status: %d", resp.status);
+        PrintAndLogEx(FAILED, "Failed to write signature sector trailer ( hidden block 7 ). Status: %d", resp.status);
         return resp.status;
     }
     PrintAndLogEx(SUCCESS, "Signature sector trailer written to hidden block 7");
 
     return PM3_SUCCESS;
+}
+
+// Sector 16 trailer of a genuine MFC EV1 1K, GDM cards have no sector 16
+static const uint8_t MF_SIGNATURE_S16_KEYS[MFBLOCK_SIZE] = {
+    0x5C, 0x8F, 0xF9, 0x99, 0x0D, 0xA2, 0x70, 0xF0,
+    0xF8, 0x69, 0xD0, 0x1A, 0xFE, 0xEB, 0x89, 0x0A
+};
+
+typedef struct {
+    uint8_t dump[MIFARE_4K_MAX_BYTES];
+    uint16_t block_cnt;
+    uint8_t uid[7];
+    uint8_t uidlen;     // 0 = card could not be selected
+    bool uid_is_static; // config was read and the UID is not random
+    bool keys_hidden;   // magic auth returned key A as 0
+    gdm_wakeup_t w;     // wakeup used to read the card
+} gdm_card_mem_t;
+
+// Magic auth can often read the config but not the blocks, tell how to get the backdoor.
+static void gdm_print_read_hint(const gdm_wakeup_t *attempts, int count) {
+    for (int i = 0; i < count; i++) {
+        uint8_t cfg[MFBLOCK_SIZE] = {0};
+        if (attempts[i].auth_cmd != MIFARE_MAGIC_GDM_AUTH_KEY ||
+                gdm_try_read(MIFARE_MAGIC_GDM_READ_CFG, 0, &attempts[i], cfg) != PM3_SUCCESS) {
+            continue;
+        }
+
+        PrintAndLogEx(WARNING, "Magic auth can't read everything on this card, use a gen1a/gdm backdoor");
+        if (cfg[0] == 0x7A && cfg[1] == 0xFF) {
+            PrintAndLogEx(HINT, "Hint: The backdoor is enabled, use " _YELLOW_("%s") " instead of " _YELLOW_("--wupa"), (cfg[2] == 0x85) ? "--gdm" : "--gen1a");
+        } else {
+            PrintAndLogEx(HINT, "Hint: Enable it with `" _YELLOW_("hf mf gdmsetcfg --wakestyle gen1a --wupa -k <key>") "`");
+        }
+        return;
+    }
+    PrintAndLogEx(HINT, "Hint: Verify that it is a GDM card and try again or reposition tag");
+}
+
+// Magic auth reads like a normal reader, key A comes back as 0.
+static bool gdm_key_hidden(const gdm_wakeup_t *w, const uint8_t *trailer) {
+    static const uint8_t no_key[MIFARE_KEY_SIZE] = {0};
+    return (w->auth_cmd == MIFARE_MAGIC_GDM_AUTH_KEY) && (memcmp(trailer, no_key, sizeof(no_key)) == 0);
+}
+
+// Read the whole card, laid out like a `hf mf dump` file.
+// block_cnt 0: 1K+ (72 blocks) if the config enables the signature sector, otherwise 1K.
+static int gdm_read_card(bool gdm, bool gen1a, bool wupa, const uint8_t *key, int keylen, uint16_t block_cnt, gdm_card_mem_t *mem) {
+    memset(mem, 0, sizeof(gdm_card_mem_t));
+
+    gdm_wakeup_t attempts[3];
+    int n_attempts = 0;
+    if (gdm_wakeup_attempts(gdm, gen1a, wupa, key, keylen, false, attempts, &n_attempts) != PM3_SUCCESS) {
+        return PM3_EINVARG;
+    }
+
+    int idx = gdm_pick_wakeup(ISO14443A_CMD_READBLOCK, 0, attempts, n_attempts, mem->dump);
+    if (idx < 0) {
+        PrintAndLogEx(FAILED, "Failed to read block 0, no working wakeup");
+        gdm_print_read_hint(attempts, n_attempts);
+        return PM3_EFAILED;
+    }
+    mem->w = attempts[idx];
+    const gdm_wakeup_t *w = &mem->w;
+    if (n_attempts > 1) {
+        PrintAndLogEx(INFO, "Auto-detected wakeup: " _YELLOW_("%s"), gdm_wakeup_name(w));
+    }
+
+    mem->block_cnt = (block_cnt) ? block_cnt : MIFARE_1K_MAXBLOCK;
+    uint8_t cfg[MFBLOCK_SIZE] = {0};
+    if (gdm_try_read_retry(MIFARE_MAGIC_GDM_READ_CFG, 0, w, cfg) == PM3_SUCCESS) {
+        mem->uid_is_static = (gdm_uid_source_from_config(cfg[9]) != GDM_UID_SOURCE_RANDOM);
+        if (cfg[13] == 0x5A && block_cnt) {
+            PrintAndLogEx(INFO, "Config enables the signature sector, it is not read in a 2K/4K dump");
+        } else if (cfg[13] == 0x5A) {
+            // ZUID and UFUID have no hidden blocks, whatever their config says
+            uint8_t data[MFBLOCK_SIZE] = {0};
+            if (gdm_try_read_retry(MIFARE_MAGIC_GDM_READBLOCK, GDM_SIGSEC_HIDBLOCK, w, data) == PM3_SUCCESS) {
+                mem->block_cnt = MIFARE_1K_EV1_MAXBLOCK;
+            } else if (w->auth_cmd == MIFARE_MAGIC_GDM_AUTH_KEY) {
+                PrintAndLogEx(FAILED, "Failed to read the signature sector from hidden block " _YELLOW_("%d"), GDM_SIGSEC_HIDBLOCK);
+                gdm_print_read_hint(w, 1);
+                return PM3_EFAILED;
+            } else {
+                PrintAndLogEx(WARNING, "Config enables the signature sector, but the card has no hidden blocks. Reading 1K");
+            }
+        }
+    } else if (block_cnt) {
+        PrintAndLogEx(WARNING, "Failed to read config");
+    } else {
+        PrintAndLogEx(WARNING, "Failed to read config, assuming a 1K without signature sector");
+    }
+
+    bool has_sigsec = (mem->block_cnt == MIFARE_1K_EV1_MAXBLOCK);
+    const char *size_s = gdm_size_name(mem->block_cnt);
+    PrintAndLogEx(SUCCESS, "Reading GDM MIFARE Classic " _GREEN_("%s") " card memory", size_s);
+    PrintAndLogEx(INFO, "." NOLF);
+
+    for (uint16_t i = 1; i < mem->block_cnt; i++) {
+        // sector 16 of a 1K+
+        if (has_sigsec && i >= MIFARE_1K_MAXBLOCK && i < GDM_SIGSEC_BLOCK) {
+            continue;
+        }
+
+        bool hidden = has_sigsec && (i >= GDM_SIGSEC_BLOCK);
+        uint8_t read_cmd = hidden ? MIFARE_MAGIC_GDM_READBLOCK : ISO14443A_CMD_READBLOCK;
+        int blk = hidden ? (i - GDM_SIGSEC_BLOCK + GDM_SIGSEC_HIDBLOCK) : i;
+
+        uint8_t *data = mem->dump + (i * MFBLOCK_SIZE);
+        if (gdm_try_read_retry(read_cmd, blk, w, data) != PM3_SUCCESS) {
+            PrintAndLogEx(NORMAL, "");
+            PrintAndLogEx(FAILED, "Failed to read %s " _YELLOW_("%d"), hidden ? "hidden block" : "block", blk);
+            if (block_cnt && i >= MIFARE_1K_MAXBLOCK) {
+                PrintAndLogEx(HINT, "Hint: The card may be smaller than %s", size_s);
+            } else {
+                gdm_print_read_hint(w, 1);
+            }
+            return PM3_EFAILED;
+        }
+
+        if (mfIsSectorTrailer(i) && gdm_key_hidden(w, data)) {
+            mem->keys_hidden = true;
+        }
+        PrintAndLogEx(NORMAL, "." NOLF);
+        fflush(stdout);
+    }
+    PrintAndLogEx(NORMAL, "");
+
+    if (has_sigsec) {
+        memcpy(mem->dump + (67 * MFBLOCK_SIZE), MF_SIGNATURE_S16_KEYS, MFBLOCK_SIZE);
+        PrintAndLogEx(INFO, "GDM cards have no sector 16, blocks 64-67 are filled with EV1 defaults");
+    }
+
+    if (mem->keys_hidden) {
+        PrintAndLogEx(WARNING, "Magic auth does not return key A, it is read as 0");
+    }
+
+    if (gdm_select_uid(mem->uid, &mem->uidlen) != PM3_SUCCESS) {
+        mem->uidlen = 0;
+        PrintAndLogEx(WARNING, "Card could not be selected, its UID was not compared with block 0");
+    } else if (memcmp(mem->dump, mem->uid, mem->uidlen) != 0) {
+        PrintAndLogEx(WARNING, "Card selects with UID " _YELLOW_("%s"), sprint_hex(mem->uid, mem->uidlen));
+        PrintAndLogEx(WARNING, "but block 0 has       " _YELLOW_("%s"), sprint_hex(mem->dump, mem->uidlen));
+    }
+    return PM3_SUCCESS;
+}
+
+// The UID can come from a hidden block, a dump only has block 0 to keep it in.
+// Returns true if block 0 was changed.
+static bool gdm_sync_block0_uid(gdm_card_mem_t *mem) {
+    uint8_t *b0 = mem->dump;
+    if (mem->uidlen == 0 || mem->uid_is_static == false || memcmp(b0, mem->uid, mem->uidlen) == 0) {
+        return false;
+    }
+
+    // keep SAK, ATQA and manufacturer data if block 0 already has the matching layout
+    uint8_t new_b0[MFBLOCK_SIZE] = {0};
+    if (mem->uidlen == 7) {
+        gdm_build_uid7_block0(mem->uid, new_b0);
+        memcpy(b0, new_b0, ((b0[8] & 0xC0) == 0x40) ? 7 : 10);
+    } else {
+        bool is_4b = ((b0[0] ^ b0[1] ^ b0[2] ^ b0[3]) == b0[4]) && ((b0[6] & 0xC0) == 0);
+        gdm_build_uid4_block(mem->uid, new_b0);
+        memcpy(b0, new_b0, is_4b ? 5 : 8);
+    }
+    return true;
+}
+
+static int CmdHF14AGen4_GDM_GetSc(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf mf gdmgetsc",
+                  "Get sector data from a GDM card.\n"
+                  "Without `--2k` / `--4k` sector 17 is the MFC EV1 signature sector, read from hidden blocks 4-7.\n"
+                  "With no wakeup flag it auto-detects the card's access mode ( gen1a, gdm alt, or WUPA magic auth ).",
+                  "hf mf gdmgetsc -s 0\n"
+                  "hf mf gdmgetsc -s 17 -v\n"
+                  "hf mf gdmgetsc -s 39 --4k"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_int1("s", "sec", "<dec>", "sector number ( 0-15, 17; 2K 0-31; 4K 0-39 )"),
+        arg_lit0("v", "verbose", "verbose output"),
+        arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
+        arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
+        arg_str0("k", "key", "<hex>", "key 6 bytes ( only for --wupa mode )"),
+        arg_lit0(NULL, "gdm", "access: force gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "wupa", "access: force regular wakeup ( WUPA + magic auth with key )"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, false);
+
+    int sec = arg_get_int_def(ctx, 1, 0);
+    bool verbose = arg_get_lit(ctx, 2);
+    bool m2 = arg_get_lit(ctx, 3);
+    bool m4 = arg_get_lit(ctx, 4);
+    int keylen = 0;
+    uint8_t key[6] = {0};
+    CLIGetHexWithReturn(ctx, 5, key, &keylen);
+    bool gdm = arg_get_lit(ctx, 6);
+    bool gen1a = arg_get_lit(ctx, 7);
+    bool wupa = arg_get_lit(ctx, 8);
+    CLIParserFree(ctx);
+
+    if (m2 && m4) {
+        PrintAndLogEx(WARNING, "Only specify one MIFARE Type");
+        return PM3_EINVARG;
+    }
+
+    // 0 = 1K or 1K+
+    int max_sec = m4 ? MIFARE_4K_MAXSECTOR : (m2 ? MIFARE_2K_MAXSECTOR : 0);
+
+    if (max_sec == 0 && sec == 16) {
+        PrintAndLogEx(WARNING, "GDM cards have no sector 16");
+        PrintAndLogEx(HINT, "Hint: For a 2K or 4K card use `" _YELLOW_("--2k") "` / `" _YELLOW_("--4k") "`");
+        return PM3_EINVARG;
+    }
+
+    if (max_sec == 0 && (sec < 0 || sec >= MIFARE_1K_EV1_MAXSECTOR)) {
+        PrintAndLogEx(WARNING, "Sector number must be 0-15 or 17");
+        if (sec > 17) {
+            PrintAndLogEx(HINT, "Hint: For a 2K or 4K card use `" _YELLOW_("--2k") "` / `" _YELLOW_("--4k") "`");
+        }
+        return PM3_EINVARG;
+    }
+
+    if (sec < 0 || (max_sec && sec >= max_sec)) {
+        PrintAndLogEx(WARNING, "Sector number must be 0-%d", max_sec - 1);
+        return PM3_EINVARG;
+    }
+
+    gdm_wakeup_t attempts[3];
+    int n_attempts = 0;
+    if (gdm_wakeup_attempts(gdm, gen1a, wupa, key, keylen, false, attempts, &n_attempts) != PM3_SUCCESS) {
+        return PM3_EINVARG;
+    }
+
+    bool hidden = (max_sec == 0 && sec == 17);
+    uint8_t read_cmd = hidden ? MIFARE_MAGIC_GDM_READBLOCK : ISO14443A_CMD_READBLOCK;
+    uint8_t first = mfFirstBlockOfSector(sec);
+    uint8_t blocks = mfNumBlocksPerSector(sec);
+    int src = hidden ? GDM_SIGSEC_HIDBLOCK : first;
+
+    uint8_t data[16][MFBLOCK_SIZE] = {{0}};
+    int idx = gdm_pick_wakeup(read_cmd, src, attempts, n_attempts, data[0]);
+    if (idx < 0) {
+        PrintAndLogEx(FAILED, "Failed to read %s " _YELLOW_("%d"), hidden ? "hidden block" : "block", src);
+        if (max_sec && first >= MIFARE_1K_MAXBLOCK) {
+            PrintAndLogEx(HINT, "Hint: The card may be smaller than %s", m4 ? "4K" : "2K");
+        } else {
+            gdm_print_read_hint(attempts, n_attempts);
+        }
+        return PM3_EFAILED;
+    }
+
+    if (n_attempts > 1) {
+        PrintAndLogEx(INFO, "Auto-detected wakeup: " _YELLOW_("%s"), gdm_wakeup_name(&attempts[idx]));
+    }
+
+    for (int i = 1; i < blocks; i++) {
+        if (gdm_try_read_retry(read_cmd, src + i, &attempts[idx], data[i]) != PM3_SUCCESS) {
+            PrintAndLogEx(FAILED, "Failed to read %s " _YELLOW_("%d"), hidden ? "hidden block" : "block", src + i);
+            return PM3_EFAILED;
+        }
+    }
+
+    if (hidden) {
+        uint8_t cfg[MFBLOCK_SIZE] = {0};
+        if (gdm_try_read(MIFARE_MAGIC_GDM_READ_CFG, 0, &attempts[idx], cfg) == PM3_SUCCESS && cfg[13] != 0x5A) {
+            PrintAndLogEx(WARNING, "Signature sector is disabled in the config, readers can't see sector 17");
+        }
+    }
+
+    if (gdm_key_hidden(&attempts[idx], data[blocks - 1])) {
+        PrintAndLogEx(WARNING, "Magic auth does not return key A, it is read as 0");
+    }
+
+    mf_print_sector_hdr(sec);
+    for (int i = 0; i < blocks; i++) {
+        mf_print_block_one(first + i, data[i], verbose);
+    }
+
+    if (verbose) {
+        decode_print_st(first + blocks - 1, data[blocks - 1]);
+    } else {
+        PrintAndLogEx(NORMAL, "");
+    }
+    return PM3_SUCCESS;
+}
+
+static int CmdHF14AGen4_GDM_View(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf mf gdmview",
+                  "View GDM card memory.\n"
+                  "Shows 1K, or 1K+ if the MFC EV1 signature sector is enabled in the config. 2K and 4K need `--2k` / `--4k`.\n"
+                  "With no wakeup flag it auto-detects the card's access mode ( gen1a, gdm alt, or WUPA magic auth ).",
+                  "hf mf gdmview\n"
+                  "hf mf gdmview -v --gen1a\n"
+                  "hf mf gdmview --4k"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_lit0("v", "verbose", "verbose output"),
+        arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
+        arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
+        arg_str0("k", "key", "<hex>", "key 6 bytes ( only for --wupa mode )"),
+        arg_lit0(NULL, "gdm", "access: force gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "wupa", "access: force regular wakeup ( WUPA + magic auth with key )"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+
+    bool verbose = arg_get_lit(ctx, 1);
+    bool m2 = arg_get_lit(ctx, 2);
+    bool m4 = arg_get_lit(ctx, 3);
+    int keylen = 0;
+    uint8_t key[6] = {0};
+    CLIGetHexWithReturn(ctx, 4, key, &keylen);
+    bool gdm = arg_get_lit(ctx, 5);
+    bool gen1a = arg_get_lit(ctx, 6);
+    bool wupa = arg_get_lit(ctx, 7);
+    CLIParserFree(ctx);
+
+    if (m2 && m4) {
+        PrintAndLogEx(WARNING, "Only specify one MIFARE Type");
+        return PM3_EINVARG;
+    }
+
+    uint16_t block_cnt = m4 ? MIFARE_4K_MAXBLOCK : (m2 ? MIFARE_2K_MAXBLOCK : 0);
+
+    gdm_card_mem_t mem;
+    int res = gdm_read_card(gdm, gen1a, wupa, key, keylen, block_cnt, &mem);
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+    return mf_view_dump(mem.dump, mem.block_cnt * MFBLOCK_SIZE, mem.block_cnt, verbose, false);
+}
+
+static int CmdHF14AGen4_GDM_Save(const char *Cmd) {
+    CLIParserContext *ctx;
+    CLIParserInit(&ctx, "hf mf gdmsave",
+                  "Save GDM card memory to file ( bin/json ) or into emulator memory.\n"
+                  "Saves 1K, or 1K+ if the MFC EV1 signature sector is enabled in the config. 2K and 4K need `--2k` / `--4k`.\n"
+                  "Block 0 is saved with the UID the card selects with. The config is not saved.\n"
+                  "With no wakeup flag it auto-detects the card's access mode ( gen1a, gdm alt, or WUPA magic auth ).",
+                  "hf mf gdmsave\n"
+                  "hf mf gdmsave -f mydump --gen1a\n"
+                  "hf mf gdmsave --emu\n"
+                  "hf mf gdmsave --4k"
+                 );
+    void *argtable[] = {
+        arg_param_begin,
+        arg_str0("f", "file", "<fn>", "Specify a filename for dump file"),
+        arg_lit0(NULL, "emu", "to emulator memory"),
+        arg_lit0(NULL, "2k", "MIFARE Classic/Plus 2k"),
+        arg_lit0(NULL, "4k", "MIFARE Classic 4k / S70"),
+        arg_str0("k", "key", "<hex>", "key 6 bytes ( only for --wupa mode )"),
+        arg_lit0(NULL, "gdm", "access: force gdm alt ( 20/23 ) magic wakeup"),
+        arg_lit0(NULL, "gen1a", "access: force gen1a ( 40/43 ) magic wakeup"),
+        arg_lit0(NULL, "wupa", "access: force regular wakeup ( WUPA + magic auth with key )"),
+        arg_param_end
+    };
+    CLIExecWithReturn(ctx, Cmd, argtable, true);
+
+    int fnlen = 0;
+    char filename[FILE_PATH_SIZE] = {0};
+    CLIParamStrToBuf(arg_get_str(ctx, 1), (uint8_t *)filename, FILE_PATH_SIZE, &fnlen);
+    bool fill_emulator = arg_get_lit(ctx, 2);
+    bool m2 = arg_get_lit(ctx, 3);
+    bool m4 = arg_get_lit(ctx, 4);
+    int keylen = 0;
+    uint8_t key[6] = {0};
+    CLIGetHexWithReturn(ctx, 5, key, &keylen);
+    bool gdm = arg_get_lit(ctx, 6);
+    bool gen1a = arg_get_lit(ctx, 7);
+    bool wupa = arg_get_lit(ctx, 8);
+    CLIParserFree(ctx);
+
+    if (m2 && m4) {
+        PrintAndLogEx(WARNING, "Only specify one MIFARE Type");
+        return PM3_EINVARG;
+    }
+
+    uint16_t block_cnt = m4 ? MIFARE_4K_MAXBLOCK : (m2 ? MIFARE_2K_MAXBLOCK : 0);
+
+    gdm_card_mem_t mem;
+    int res = gdm_read_card(gdm, gen1a, wupa, key, keylen, block_cnt, &mem);
+    if (res != PM3_SUCCESS) {
+        return res;
+    }
+
+    if (mem.keys_hidden) {
+        PrintAndLogEx(FAILED, "Nothing saved, the dump would have wrong keys");
+        gdm_print_read_hint(&mem.w, 1);
+        return PM3_EFAILED;
+    }
+
+    if (gdm_sync_block0_uid(&mem)) {
+        PrintAndLogEx(INFO, "Saving block 0 with the selected UID");
+    }
+
+    uint16_t bytes = mem.block_cnt * MFBLOCK_SIZE;
+
+    if (fill_emulator) {
+        PrintAndLogEx(INFO, "uploading to emulator memory");
+        // fast push mode
+        g_conn.block_after_ACK = true;
+        for (int i = 0; i < mem.block_cnt; i += 5) {
+            int cnt = MIN(5, mem.block_cnt - i);
+            if (i + cnt == mem.block_cnt) {
+                // Disable fast mode on last packet
+                g_conn.block_after_ACK = false;
+            }
+
+            // the first packet zeroes the emulator memory, as in hf mf eload
+            uint8_t flags = (i == 0) ? MFEMUL_MEMSET_CLEAR : 0;
+            res = mf_eml_set_mem_xt(mem.dump + (i * MFBLOCK_SIZE), i, cnt, MFBLOCK_SIZE, flags);
+            if (res != PM3_SUCCESS) {
+                g_conn.block_after_ACK = false;
+                PrintAndLogEx(FAILED, "Can't set emulator mem at block: %3d", i);
+                break;
+            }
+        }
+
+        if (res == PM3_SUCCESS) {
+            PrintAndLogEx(SUCCESS, "uploaded " _YELLOW_("%u") " bytes to emulator memory", bytes);
+        }
+    }
+
+    // user supplied filename?
+    if (fnlen < 1) {
+        bool use_uid = (mem.uidlen != 0 && mem.uid_is_static);
+        char *fptr = filename;
+        fptr += snprintf(fptr, sizeof(filename), "hf-mf-");
+        FillFileNameByUID(fptr, use_uid ? mem.uid : mem.dump, "-dump", use_uid ? mem.uidlen : 4);
+    }
+
+    int save_res = pm3_save_mf_dump(filename, mem.dump, bytes, jsfCardMemory);
+    return (save_res != PM3_SUCCESS) ? save_res : res;
 }
 
 
@@ -11875,25 +13420,25 @@ static int CmdHF14AMfValue(const char *Cmd) {
                   "hf mf value --blk 16 -k FFFFFFFFFFFF --inc 10\n"
                   "hf mf value --blk 16 -k FFFFFFFFFFFF -b --dec 10\n"
                   "hf mf value --blk 16 -k FFFFFFFFFFFF -b --get\n"
-                  "hf mf value --blk 16 -k FFFFFFFFFFFF --res --transfer 30 --tk FFFFFFFFFFFF --> transfer block 16 value to block 30 (even if block can't be incremented by ACL)\n"
+                  "hf mf value --blk 16 -k FFFFFFFFFFFF --res --transfer 30 --tk FFFFFFFFFFFF --> transfer block 16 value to block 30 ( even if block can't be incremented by ACL )\n"
                   "hf mf value --get -d 87D612007829EDFF87D6120011EE11EE\n"
                  );
     void *argtable[] = {
         arg_param_begin,
         arg_str0("k", "key", "<hex>", "key, 6 hex bytes"),
-        arg_lit0("a", NULL, "input key type is key A (def)"),
+        arg_lit0("a", NULL, "input key type is key A ( def )"),
         arg_lit0("b", NULL, "input key type is key B"),
-        arg_u64_0(NULL, "inc", "<dec>", "Increment value by X (0 - 2147483647)"),
-        arg_u64_0(NULL, "dec", "<dec>", "Decrement value by X (0 - 2147483647)"),
-        arg_u64_0(NULL, "set", "<dec>", "Set value to X (-2147483647 - 2147483647)"),
-        arg_u64_0(NULL, "transfer", "<dec>", "Transfer value to other block (after inc/dec/restore)"),
-        arg_str0(NULL, "tkey", "<hex>", "transfer key, 6 hex bytes (if transfer is preformed to other sector)"),
-        arg_lit0(NULL, "ta", "transfer key type is key A (def)"),
+        arg_u64_0(NULL, "inc", "<dec>", "Increment value by X ( 0 - 2147483647 )"),
+        arg_u64_0(NULL, "dec", "<dec>", "Decrement value by X ( 0 - 2147483647 )"),
+        arg_u64_0(NULL, "set", "<dec>", "Set value to X ( -2147483647 - 2147483647 )"),
+        arg_u64_0(NULL, "transfer", "<dec>", "Transfer value to other block ( after inc/dec/restore )"),
+        arg_str0(NULL, "tkey", "<hex>", "transfer key, 6 hex bytes ( if transfer is preformed to other sector )"),
+        arg_lit0(NULL, "ta", "transfer key type is key A ( def )"),
         arg_lit0(NULL, "tb", "transfer key type is key B"),
         arg_lit0(NULL, "get", "Get value from block"),
-        arg_lit0(NULL, "res", "Restore (copy value to card buffer, should be used with --transfer)"),
+        arg_lit0(NULL, "res", "Restore ( copy value to card buffer, should be used with --transfer )"),
         arg_int0(NULL, "blk", "<dec>", "block number"),
-        arg_str0("d", "data", "<hex>", "block data to extract values from (16 hex bytes)"),
+        arg_str0("d", "data", "<hex>", "block data to extract values from ( 16 hex bytes )"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, false);
@@ -11901,6 +13446,7 @@ static int CmdHF14AMfValue(const char *Cmd) {
     int keylen = 0;
     uint8_t key[6] = {0};
     CLIGetHexWithReturn(ctx, 1, key, &keylen);
+    mfc_check_cli_key("Key", key, &keylen);
 
     uint8_t keytype = MF_KEY_A;
     if (arg_get_lit(ctx, 2) && arg_get_lit(ctx, 3)) {
@@ -11921,14 +13467,18 @@ static int CmdHF14AMfValue(const char *Cmd) {
 
         We are getting signed and/or bigger values to allow a default to be set meaning users did not supply that option.
     */
-    int64_t incval = (int64_t)arg_get_u64_def(ctx, 4, -1); // Inc by -1 is invalid, so not set.
-    int64_t decval = (int64_t)arg_get_u64_def(ctx, 5, -1); // Dec by -1 is invalid, so not set.
+    bool has_inc = (arg_get_u64_count(ctx, 4) > 0);
+    bool has_dec = (arg_get_u64_count(ctx, 5) > 0);
+    bool has_trn = (arg_get_u64_count(ctx, 7) > 0);
+    int64_t incval = (int64_t)arg_get_u64_def(ctx, 4, -1);
+    int64_t decval = (int64_t)arg_get_u64_def(ctx, 5, -1);
     int64_t setval = (int64_t)arg_get_u64_def(ctx, 6, 0x7FFFFFFFFFFFFFFF);  // out of bounds (for int32) so not set
     int64_t trnval = (int64_t)arg_get_u64_def(ctx, 7, -1);  // block to transfer to
 
     int transferkeylen = 0;
     uint8_t transferkey[6] = {0};
     CLIGetHexWithReturn(ctx, 8, transferkey, &transferkeylen);
+    mfc_check_cli_key("Transfer key", transferkey, &transferkeylen);
 
     uint8_t transferkeytype = MF_KEY_A;
     if (arg_get_lit(ctx, 9) && arg_get_lit(ctx, 10)) {
@@ -11942,16 +13492,24 @@ static int CmdHF14AMfValue(const char *Cmd) {
     bool getval = arg_get_lit(ctx, 11);
     bool resval = arg_get_lit(ctx, 12);
 
-    uint8_t blockno = (uint8_t)arg_get_int_def(ctx, 13, 1);
+    int blk = arg_get_int_def(ctx, 13, 1);
 
     int dlen = 0;
     uint8_t data[16] = {0};
     CLIGetHexWithReturn(ctx, 14, data, &dlen);
+    bool has_readback = false;
 
     CLIParserFree(ctx);
 
     // sanity checks
+    if (mfc_valid_blockno(blk) == false) {
+        return PM3_EINVARG;
+    }
+    uint8_t blockno = blk;
 
+    if (has_trn && (mfc_valid_blockno(trnval) == false)) {
+        return PM3_EINVARG;
+    }
 
     // Action:  0 Increment, 1 - Decrement, 2 - Restore, 3 - Set, 4 - Get, 5 - Decode from data
     // iceman:  TODO - should be enum
@@ -11961,7 +13519,7 @@ static int CmdHF14AMfValue(const char *Cmd) {
     // Need to check we only have 1 of inc/dec/set and get the value from the selected option
     int optionsprovided = 0;
 
-    if (incval != -1) {
+    if (has_inc) {
         optionsprovided++;
         action = 0;
         if ((incval <= 0) || (incval > 2147483647)) {
@@ -11971,7 +13529,7 @@ static int CmdHF14AMfValue(const char *Cmd) {
             value = (uint32_t)incval;
     }
 
-    if (decval != -1) {
+    if (has_dec) {
         optionsprovided++;
         action = 1;
         if ((decval <= 0) || (decval > 2147483647)) {
@@ -11992,7 +13550,7 @@ static int CmdHF14AMfValue(const char *Cmd) {
     }
 
     if (resval) {
-        if (trnval == -1) {
+        if (has_trn == false) {
             PrintAndLogEx(WARNING, "You can't use restore without using transfer");
             return PM3_EINVARG;
         }
@@ -12005,7 +13563,7 @@ static int CmdHF14AMfValue(const char *Cmd) {
         optionsprovided++;
         action = 5;
         if (dlen != 16) {
-            PrintAndLogEx(WARNING, "date length must be 16 hex bytes long, got %d", dlen);
+            PrintAndLogEx(WARNING, "data length must be 16 hex bytes long, got %d", dlen);
             return PM3_EINVARG;
         }
     }
@@ -12015,12 +13573,12 @@ static int CmdHF14AMfValue(const char *Cmd) {
         return PM3_EINVARG;
     }
 
-    if (trnval != -1 && action > 2) {
+    if (has_trn && action > 2) {
         PrintAndLogEx(WARNING, "You can't use transfer without using --inc, --dec or --res");
         return PM3_EINVARG;
     }
 
-    if (trnval != -1 && transferkeylen == 0 && mfSectorNum(trnval) != mfSectorNum(blockno)) {
+    if (has_trn && transferkeylen == 0 && mfSectorNum(trnval) != mfSectorNum(blockno)) {
         PrintAndLogEx(WARNING, "Transfer is preformed to other sector, but no key for new sector provided");
         return PM3_EINVARG;
     }
@@ -12029,7 +13587,7 @@ static int CmdHF14AMfValue(const char *Cmd) {
     if ((blockno == 0) ||
             (mfIsSectorTrailer(blockno)) ||
             (trnval == 0) ||
-            (trnval != -1 && mfIsSectorTrailer(trnval))) {
+            (has_trn && mfIsSectorTrailer(trnval))) {
         PrintAndLogEx(WARNING, "invalid block number, should be a data block");
         return PM3_EINVARG;
     }
@@ -12042,93 +13600,74 @@ static int CmdHF14AMfValue(const char *Cmd) {
         }
 
         // 0 Increment, 1 - Decrement, 2 - Restore, 3 - Set, 4 - Get, 5 - Decode from data
+        uint8_t block[MFBLOCK_SIZE] = {0x00};
         if (action <= 2) {
-
-            uint8_t block[MFBLOCK_SIZE] = {0x00};
             memcpy(block, (uint8_t *)&value, 4);
-
-            mf_value_t payload = {
-                .blockno = blockno,
-                .keytype = keytype,
-                .transfer_keytype = transferkeytype,
-                // 00 if increment, 01 if decrement, 02 if restore
-                .action = action,
-            };
-            memcpy(payload.key, key, sizeof(key));
-
-            if (action == 0) {
-                PrintAndLogEx(INFO, "Value incremented by : %d", (int32_t)value);
-            }
-            if (action == 1) {
-                PrintAndLogEx(INFO, "Value decremented by : %d", (int32_t)value);
-            }
-
-            if (trnval != -1) {
-
-                // transfer to block
-                payload.transfer_blockno = trnval;
-
-                memcpy(payload.transfer_key, transferkey, sizeof(transferkey));
-                if (mfSectorNum(trnval) != mfSectorNum(blockno)) {
-                    payload.need_auth = 1; // should send nested auth
-                }
-                PrintAndLogEx(INFO, "Transfer block no %u to block %" PRId64, blockno, trnval);
-
-            } else {
-                payload.transfer_blockno = 0;
-                if (keytype < 2) {
-                    PrintAndLogEx(INFO, "Writing block no %u, key type:%c - %s", blockno, (keytype == MF_KEY_B) ? 'B' : 'A', sprint_hex_inrow(key, sizeof(key)));
-                } else {
-                    PrintAndLogEx(INFO, "Writing block no %u, key type:%02x - %s", blockno, MIFARE_AUTH_KEYA + keytype, sprint_hex_inrow(key, sizeof(key)));
-                }
-            }
-
-            memcpy(payload.blockdata, block, sizeof(block));
-
-            clearCommandBuffer();
-            SendCommandNG(CMD_HF_MIFARE_VALUE, (uint8_t *)&payload, sizeof(payload));
-
-            PacketResponseNG resp;
-            if (WaitForResponseTimeout(CMD_HF_MIFARE_VALUE, &resp, 1500) == false) {
-                PrintAndLogEx(FAILED, "command execution time out");
-                return PM3_ETIMEOUT;
-            }
-            isok = (resp.status == PM3_SUCCESS);
-        } else { // set value
-            // To set a value block (or setup) we can use the normal mifare classic write block
-            // So build the command options can call CMD_HF_MIFARE_WRITEBL
+        } else {
+            // set value block
             PrintAndLogEx(INFO, "set value to : %d", (int32_t)value);
+            uint32_t invertvalue = value ^ 0xFFFFFFFF;
+            memcpy(block, (uint8_t *)&value, 4);
+            memcpy(block + 4, (uint8_t *)&invertvalue, 4);
+            memcpy(block + 8, (uint8_t *)&value, 4);
+            block[12] = blockno;
+            block[13] = (blockno ^ 0xFF);
+            block[14] = blockno;
+            block[15] = (blockno ^ 0xFF);
+        }
 
-            uint8_t writedata[26] = {0x00};
-            int32_t invertvalue = value ^ 0xFFFFFFFF;
-            memcpy(writedata, key, sizeof(key));
-            memcpy(writedata + 10, (uint8_t *)&value, 4);
-            memcpy(writedata + 14, (uint8_t *)&invertvalue, 4);
-            memcpy(writedata + 18, (uint8_t *)&value, 4);
-            writedata[22] = blockno;
-            writedata[23] = (blockno ^ 0xFF);
-            writedata[24] = blockno;
-            writedata[25] = (blockno ^ 0xFF);
+        mf_value_t payload = {
+            .blockno = blockno,
+            .keytype = keytype,
+            .transfer_keytype = transferkeytype,
+            // 00 if increment, 01 if decrement, 02 if restore, 03 if set
+            .action = action,
+        };
+        memcpy(payload.key, key, sizeof(key));
 
-            clearCommandBuffer();
-            mf_writeblock_ex_t payload = {
-                .wakeup = MF_WAKE_WUPA,
-                .auth_cmd = MIFARE_AUTH_KEYA + (keytype & 0xF),
-                .write_cmd = ISO14443A_CMD_WRITEBLOCK,
-                .block_no = blockno,
-            };
-            memcpy(payload.key, writedata, MIFARE_KEY_SIZE);
-            memcpy(payload.block_data, writedata + 10, MFBLOCK_SIZE);
+        if (action == 0) {
+            PrintAndLogEx(INFO, "Value incremented by : %d", (int32_t)value);
+        }
+        if (action == 1) {
+            PrintAndLogEx(INFO, "Value decremented by : %d", (int32_t)value);
+        }
 
-            SendCommandNG(CMD_HF_MIFARE_WRITEBL_EX, (uint8_t *)&payload, sizeof(payload));
+        if (trnval != -1) {
 
-            PacketResponseNG resp;
-            if (WaitForResponseTimeout(CMD_HF_MIFARE_WRITEBL_EX, &resp, 1500) == false) {
-                PrintAndLogEx(FAILED, "command execution time out");
-                return PM3_ETIMEOUT;
+            // transfer to block
+            payload.transfer_blockno = trnval;
+
+            memcpy(payload.transfer_key, transferkey, sizeof(transferkey));
+            if (mfSectorNum(trnval) != mfSectorNum(blockno)) {
+                payload.need_auth = 1; // should send nested auth
             }
+            PrintAndLogEx(INFO, "Transfer block no %u to block %" PRId64, blockno, trnval);
 
-            isok = (resp.status == PM3_SUCCESS);
+        } else {
+            payload.transfer_blockno = 0;
+            if (keytype < 2) {
+                PrintAndLogEx(INFO, "Writing block no %u, key type:%c - %s", blockno, (keytype == MF_KEY_B) ? 'B' : 'A', sprint_hex_inrow(key, sizeof(key)));
+            } else {
+                PrintAndLogEx(INFO, "Writing block no %u, key type:%02x - %s", blockno, MIFARE_AUTH_KEYA + keytype, sprint_hex_inrow(key, sizeof(key)));
+            }
+        }
+
+        memcpy(payload.blockdata, block, sizeof(block));
+
+        clearCommandBuffer();
+        SendCommandNG(CMD_HF_MIFARE_VALUE, (uint8_t *)&payload, sizeof(payload));
+
+        PacketResponseNG resp;
+        if (WaitForResponseTimeout(CMD_HF_MIFARE_VALUE, &resp, 1500) == false) {
+            PrintAndLogEx(FAILED, "command execution time out");
+            return PM3_ETIMEOUT;
+        }
+        isok = (resp.status == PM3_SUCCESS);
+
+        // device reads the block back in the same session
+        if (isok && resp.length == MFBLOCK_SIZE) {
+            memcpy(data, resp.data.asBytes, MFBLOCK_SIZE);
+            has_readback = true;
         }
 
         if (isok) {
@@ -12148,6 +13687,8 @@ static int CmdHF14AMfValue(const char *Cmd) {
         if (action == 5) {
             res = PM3_SUCCESS;
             // already have data from command line
+        } else if (action < 4) {
+            res = (has_readback) ? PM3_SUCCESS : PM3_ESOFT;
         } else {
             if (trnval == -1) {
                 res = mf_read_block(blockno, keytype, key, data);
@@ -12192,7 +13733,7 @@ static int CmdHFMFHidEncode(const char *Cmd) {
     CLIParserInit(&ctx, "hf mf encodehid",
                   "Encode HID/Wiegand data to a MIFARE Classic card\n"
                   "Use one of --bin, --raw, --new, or --wiegand/--fc/--cn",
-                  "hf mf encodehid --bin 10001111100000001010100011            -> FC 31 CN 337 (H10301)\n"
+                  "hf mf encodehid --bin 10001111100000001010100011            -> FC 31 CN 337 ( H10301 )\n"
                   "hf mf encodehid --raw 063E02A3\n"
                   "hf mf encodehid --new 068F80A8C0\n"
                   "hf mf encodehid -w H10301 --fc 31 --cn 337\n"
@@ -12341,10 +13882,13 @@ static bool mf_info_transit_check(void *ctx, uint8_t sector, uint8_t keytype, co
 }
 
 // Transit fingerprint, reuses the keys info found, then the two stage signature probe
-static void mf_info_transit(const sector_t *e_sector, uint8_t sectors, uint8_t keytype, const uint8_t *key, transit_idents_t *ids) {
+static void mf_info_transit(const sector_t *e_sector, uint8_t sectors, uint8_t keytype, const uint8_t *key,
+                            const uint8_t *uid, uint8_t uidlen, transit_idents_t *ids) {
 
     transit_mfc_info_t info;
     memset(&info, 0, sizeof(info));
+    info.uid = uid;
+    info.uidlen = uidlen;
     for (uint8_t s = 0; e_sector != NULL && s < sectors && s < TRANSIT_MFC_MAX_SECTORS; s++) {
         for (uint8_t t = 0; t < 2; t++) {
             info.found[s][t] = e_sector[s].foundKey[t];
@@ -12362,6 +13906,120 @@ static void mf_info_transit(const sector_t *e_sector, uint8_t sectors, uint8_t k
     transit_mfc_identify(&info, ids);
 }
 
+// Fab by revision byte. Not from a public spec, seen in a vendor app.
+static const char *mfc_nxp_fab_str(uint8_t rev) {
+    switch (rev) {
+        case 0x46:
+        case 0xC0:
+        case 0xE0:
+            return "ICN8";
+        case 0x47:
+            return "Fishkill";
+        case 0x48:
+        case 0xC1:
+            return "ASMC";
+        case 0xC2:
+        case 0xC4:
+        case 0xC7:
+        case 0xE1:
+        case 0xE2:
+            return "SSMC";
+        case 0xC8:
+        case 0xE3:
+        case 0xE4:
+            return "TSMC";
+        default:
+            return NULL;
+    }
+}
+
+static bool mfc_nxp_revision_known(uint8_t rev) {
+    return (rev >= 0x44 && rev <= 0x48) || rev == 0x50 || rev == 0x64 ||
+           (rev >= 0xC0 && rev <= 0xC9) || (rev >= 0xE0 && rev <= 0xE5);
+}
+
+// Year from two BCD digits, -1 when not valid
+static int mfc_nxp_bcd_year(uint8_t b) {
+    int y = transit_bcd(b);
+    return (y < 0) ? -1 : 2000 + y;
+}
+
+// Production week and year from block 0, layouts also from the vendor app
+static bool mfc_nxp_date(const uint8_t *b, bool uid7, uint8_t rev, int *week, int *year) {
+    int w = -1;
+    int y = -1;
+
+    if (uid7) {
+        if (rev == 0xC2 || rev == 0xC5) {
+            return false;
+        }
+        w = transit_bcd(b[14]);
+        y = mfc_nxp_bcd_year(b[15]);
+    } else if (isdigit(b[12]) && isdigit(b[13]) && b[14] >= '0' && b[14] <= 'C' && isdigit(b[15])) {
+        // ASCII, the tens of the year count on after 9, so ':' is 200x
+        w = ((b[12] - '0') * 10) + (b[13] - '0');
+        y = ((b[14] - '0') * 10) + (b[15] - '0');
+        if (y >= 80) {
+            y += 1900;
+        } else if (y <= 1) {
+            y += 2000;
+        } else {
+            return false;
+        }
+    } else if (b[9] == 0 || b[15] == 0) {
+        return false;
+    } else if (rev == 0xC5 || rev == 0xC6) {
+        w = b[9];
+        y = 2000 + b[15];
+    } else if (rev == 0xC2 || rev == 0xC4 || (rev >= 0xC7 && rev <= 0xC9) || (rev >= 0xE1 && rev <= 0xE5)) {
+        w = transit_bcd(b[9]);
+        y = mfc_nxp_bcd_year(b[15]);
+    } else {
+        w = transit_bcd(b[14]);
+        y = mfc_nxp_bcd_year(b[15]);
+    }
+
+    if (w < 1 || w > 53 || y < 1980 || y > 2049) {
+        return false;
+    }
+    *week = w;
+    *year = y;
+    return true;
+}
+
+// Block 0 is easy to copy, so this is what the card reports, not a proof
+static void mfc_print_nxp_production(const uint8_t *b, const uint8_t *uid, uint8_t uidlen, bool backdoor) {
+    bool uid4 = (uidlen == 4) && (memcmp(uid, b, 4) == 0);
+    // a random 4 byte UID has the 7 byte one in block 0
+    bool uid7 = (uid4 == false) && (b[0] == 0x04) && (uidlen == 4 || (uidlen == 7 && memcmp(uid, b, 7) == 0));
+    if (uid4 && (b[0] ^ b[1] ^ b[2] ^ b[3]) != b[4]) {
+        return;
+    }
+
+    if (uid4 == false && uid7 == false) {
+        return;
+    }
+
+    uint8_t rev = uid7 ? b[10] : b[8];
+    if (mfc_nxp_revision_known(rev) == false) {
+        return;
+    }
+
+    // a clone chip, only the old MF1ICS5003 and 5004 have a backdoor key
+    if (backdoor && rev != 0x44 && rev != 0x45) {
+        return;
+    }
+
+    const char *fab = mfc_nxp_fab_str(rev);
+    int week = 0;
+    int year = 0;
+    char date[24] = {0};
+    if (mfc_nxp_date(b, uid7, rev, &week, &year)) {
+        snprintf(date, sizeof(date), ", week %d / %d", week, year);
+    }
+    PrintAndLogEx(SUCCESS, " NXP: rev %02X%s%s%s", rev, (fab != NULL) ? ", " : "", (fab != NULL) ? fab : "", date);
+}
+
 static int CmdHF14AMfInfo(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "hf mf info",
@@ -12375,7 +14033,7 @@ static int CmdHF14AMfInfo(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_int0(NULL, "blk", "<dec>", "block number"),
-        arg_lit0("a", NULL, "input key type is key A (def)"),
+        arg_lit0("a", NULL, "input key type is key A ( def )"),
         arg_lit0("b", NULL, "input key type is key B"),
         arg_str0("k", "key", "<hex>", "key, 6 hex bytes"),
         arg_lit0("n", "nack", "do nack test"),
@@ -12385,6 +14043,10 @@ static int CmdHF14AMfInfo(const char *Cmd) {
     CLIExecWithReturn(ctx, Cmd, argtable, true);
 
     int blockn = arg_get_int_def(ctx, 1, 0);
+    if (mfc_valid_blockno(blockn) == false) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
 
     uint8_t keytype = MF_KEY_A;
     if (arg_get_lit(ctx, 2) && arg_get_lit(ctx, 3)) {
@@ -12494,6 +14156,8 @@ static int CmdHF14AMfInfo(const char *Cmd) {
                                     , select_status
                                     , card.ats_len - ats_hist_pos
                                     , card.ats + ats_hist_pos
+                                    , card.ats_len
+                                    , card.ats
                                     , version_hw_available
                                     , &version_hw
                                    );
@@ -12524,6 +14188,14 @@ static int CmdHF14AMfInfo(const char *Cmd) {
         PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("emv info") "`");
     }
 
+    // SAK 20, no MIFARE Classic emulation
+    if ((card_type & HID_SEOS) == HID_SEOS) {
+        PrintAndLogEx(NORMAL, "");
+        PrintAndLogEx(INFO, "HID SEOS detected");
+        PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf seos info") "`");
+        goto out;
+    }
+
     if ((card_type & MTFUDAN) == MTFUDAN) {
         PrintAndLogEx(NORMAL, "");
         PrintAndLogEx(INFO, "FUDAN FM11RF005 detected");
@@ -12535,26 +14207,19 @@ static int CmdHF14AMfInfo(const char *Cmd) {
         return PM3_EFAILED;
     }
 
-    uint8_t signature[32] = {0};
-    res = read_mfc_ev1_signature(signature);
-    if (res == PM3_SUCCESS) {
-        mfc_ev1_print_signature(card.uid, card.uidlen, signature, sizeof(signature));
-    }
-
-    PrintAndLogEx(NORMAL, "");
-    PrintAndLogEx(INFO, "--- " _CYAN_("Keys Information"));
-
     uint8_t fkey[MIFARE_KEY_SIZE] = {0};
     uint8_t fKeyType = 0xFF;
 
     uint64_t tmpkey = 0;
     mfc_algo_saflok_one(card.uid, 0, MF_KEY_A, &tmpkey);
     num_to_bytes(tmpkey, MIFARE_KEY_SIZE, key + MIFARE_KEY_SIZE);
+    mfc_algo_microel_one(card.uid, 0, MF_KEY_A, &tmpkey);
+    num_to_bytes(tmpkey, MIFARE_KEY_SIZE, key + (2 * MIFARE_KEY_SIZE));
 
     int sectorsCnt = 2;
     uint8_t *keyBlock = NULL;
     uint32_t keycnt = 0;
-    res = mf_load_keys(&keyBlock, &keycnt, key, MIFARE_KEY_SIZE * 2, NULL, 0, true);
+    res = mf_load_keys(&keyBlock, &keycnt, key, MIFARE_KEY_SIZE * 3, NULL, 0, true, false);
     if (res != PM3_SUCCESS) {
         return res;
     }
@@ -12566,14 +14231,14 @@ static int CmdHF14AMfInfo(const char *Cmd) {
         return PM3_EMALLOC;
     }
 
+    // probe first, the NXP line goes under SAK
     uint8_t blockdata[MFBLOCK_SIZE] = {0};
     res = mf_check_keys_fast(sectorsCnt, true, true, 1, keycnt, keyBlock, e_sector, false, verbose);
+    bool keys_found = (res == PM3_SUCCESS || res == PM3_EPARTIAL);
     // Identify Backdoor keyed cards
-    if (res == PM3_SUCCESS || res == PM3_EPARTIAL) {
+    if (keys_found) {
 
         if (e_sector[0].foundKey[MF_KEY_A]) {
-            PrintAndLogEx(SUCCESS, "Sector 0 key A... " _GREEN_("%012" PRIX64), e_sector[0].Key[MF_KEY_A]);
-
             num_to_bytes(e_sector[0].Key[MF_KEY_A], MIFARE_KEY_SIZE, fkey);
             if (mf_read_block(0, MF_KEY_A, fkey, blockdata) == PM3_SUCCESS) {
                 fKeyType = MF_KEY_A;
@@ -12581,14 +14246,77 @@ static int CmdHF14AMfInfo(const char *Cmd) {
         }
 
         if (e_sector[0].foundKey[MF_KEY_B]) {
-            PrintAndLogEx(SUCCESS, "Sector 0 key B... " _GREEN_("%012" PRIX64), e_sector[0].Key[MF_KEY_B]);
-
             if (fKeyType == 0xFF) {
                 num_to_bytes(e_sector[0].Key[MF_KEY_B], MIFARE_KEY_SIZE, fkey);
                 if (mf_read_block(0, MF_KEY_B, fkey, blockdata) == PM3_SUCCESS) {
                     fKeyType = MF_KEY_B;
                 }
             }
+        }
+    }
+
+    uint8_t k08s[MIFARE_KEY_SIZE] = {0xA3, 0x96, 0xEF, 0xA4, 0xE2, 0x4F};
+    uint8_t k08[MIFARE_KEY_SIZE] = {0xA3, 0x16, 0x67, 0xA8, 0xCE, 0xC1};
+    uint8_t k32n[MIFARE_KEY_SIZE] = {0x51, 0x8B, 0x33, 0x54, 0xE7, 0x60};
+    uint8_t k32n2[MIFARE_KEY_SIZE] = {0x73, 0xB9, 0x83, 0x6C, 0xF1, 0x68};
+    const uint8_t *bd_key = NULL;
+    if (mf_read_block(0, 4, k08s, blockdata) == PM3_SUCCESS) {
+        bd_key = k08s;
+    } else if (mf_read_block(0, 4, k08, blockdata) == PM3_SUCCESS) {
+        bd_key = k08;
+    } else if (mf_read_block(0, 4, k32n, blockdata) == PM3_SUCCESS) {
+        bd_key = k32n;
+    } else if (mf_read_block(0, 4, k32n2, blockdata) == PM3_SUCCESS) {
+        bd_key = k32n2;
+    }
+
+    if (bd_key != NULL) {
+        fKeyType = MF_KEY_BD;
+        memcpy(fkey, bd_key, sizeof(fkey));
+    }
+
+    bool bd_same = false;
+    uint8_t bd_hint_type = 0xFF;
+    if ((fKeyType == MF_KEY_A) || (fKeyType == MF_KEY_B)) {
+        // we've a key but not a backdoor key
+        uint8_t blockdata2[MFBLOCK_SIZE] = {0};
+        if (mf_read_block(0, fKeyType + 4, fkey, blockdata2) == PM3_SUCCESS) {
+            bd_same = true;
+        } else if (detect_classic_auth(MF_KEY_BD)) {
+            bd_hint_type = fKeyType;
+            fKeyType = MF_KEY_BD;
+        }
+    }
+
+    bool have_block0 = (fKeyType != 0xFF);
+
+    uint16_t magic = mf_magic_ident(true, MF_KEY_B, e_sector[0].Key[MF_KEY_B]);
+    if (magic == MAGIC_FLAG_NONE) {
+        magic = mf_magic_ident(true, MF_KEY_A, e_sector[0].Key[MF_KEY_A]);
+    }
+
+    // MIFARE Plus and emulated cards answer RATS
+    if (have_block0 && (card.ats_len == 0) && (magic == MAGIC_FLAG_NONE)) {
+        mfc_print_nxp_production(blockdata, card.uid, card.uidlen, (fKeyType == MF_KEY_BD));
+    }
+
+    uint8_t signature[32] = {0};
+    res = read_mfc_ev1_signature(signature);
+    if (res == PM3_SUCCESS) {
+        mfc_ev1_print_signature(card.uid, card.uidlen, signature, sizeof(signature));
+    }
+
+    PrintAndLogEx(NORMAL, "");
+    PrintAndLogEx(INFO, "--- " _CYAN_("Keys Information"));
+
+    if (keys_found) {
+
+        if (e_sector[0].foundKey[MF_KEY_A]) {
+            PrintAndLogEx(SUCCESS, "Sector 0 key A... " _GREEN_("%012" PRIX64), e_sector[0].Key[MF_KEY_A]);
+        }
+
+        if (e_sector[0].foundKey[MF_KEY_B]) {
+            PrintAndLogEx(SUCCESS, "Sector 0 key B... " _GREEN_("%012" PRIX64), e_sector[0].Key[MF_KEY_B]);
         }
 
         if (e_sector[1].foundKey[MF_KEY_A]) {
@@ -12600,52 +14328,28 @@ static int CmdHF14AMfInfo(const char *Cmd) {
         }
     }
 
-    uint8_t k08s[MIFARE_KEY_SIZE] = {0xA3, 0x96, 0xEF, 0xA4, 0xE2, 0x4F};
-    uint8_t k08[MIFARE_KEY_SIZE] = {0xA3, 0x16, 0x67, 0xA8, 0xCE, 0xC1};
-    uint8_t k32n[MIFARE_KEY_SIZE] = {0x51, 0x8B, 0x33, 0x54, 0xE7, 0x60};
-    uint8_t k32n2[MIFARE_KEY_SIZE] = {0x73, 0xB9, 0x83, 0x6C, 0xF1, 0x68};
-    if (mf_read_block(0, 4, k08s, blockdata) == PM3_SUCCESS) {
-        PrintAndLogEx(SUCCESS, "Backdoor key..... " _YELLOW_("%s"), sprint_hex_inrow(k08s, sizeof(k08s)));
-        fKeyType = MF_KEY_BD;
-        memcpy(fkey, k08s, sizeof(fkey));
-    } else if (mf_read_block(0, 4, k08, blockdata) == PM3_SUCCESS) {
-        PrintAndLogEx(SUCCESS, "Backdoor key..... " _YELLOW_("%s"), sprint_hex_inrow(k08, sizeof(k08)));
-        fKeyType = MF_KEY_BD;
-        memcpy(fkey, k08, sizeof(fkey));
-    } else if (mf_read_block(0, 4, k32n, blockdata) == PM3_SUCCESS) {
-        PrintAndLogEx(SUCCESS, "Backdoor key..... " _YELLOW_("%s"), sprint_hex_inrow(k32n, sizeof(k32n)));
-        fKeyType = MF_KEY_BD;
-        memcpy(fkey, k32n, sizeof(fkey));
-    } else if (mf_read_block(0, 4, k32n2, blockdata) == PM3_SUCCESS) {
-        PrintAndLogEx(SUCCESS, "Backdoor key..... " _YELLOW_("%s"), sprint_hex_inrow(k32n2, sizeof(k32n2)));
-        fKeyType = MF_KEY_BD;
-        memcpy(fkey, k32n2, sizeof(fkey));
+    if (bd_key != NULL) {
+        PrintAndLogEx(SUCCESS, "Backdoor key..... " _YELLOW_("%s"), sprint_hex_inrow(bd_key, MIFARE_KEY_SIZE));
     }
 
-    if ((fKeyType == MF_KEY_A) || (fKeyType == MF_KEY_B)) {
-        // we've a key but not a backdoor key
-        uint8_t blockdata2[MFBLOCK_SIZE] = {0};
-        if (mf_read_block(0, fKeyType + 4, fkey, blockdata2) == PM3_SUCCESS) {
-            PrintAndLogEx(SUCCESS, "Backdoor key..... " _GREEN_("same as key A/B"));
-        } else if (detect_classic_auth(MF_KEY_BD)) {
-            PrintAndLogEx(SUCCESS, "Backdoor key..... " _RED_("detected but unknown!"));
-            PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf mf nested --blk 0 -%s -k %s --tblk 0 --tc %i") "`"
-                          , (fKeyType == MF_KEY_A) ? "a" : "b"
-                          , sprint_hex_inrow(fkey, MIFARE_KEY_SIZE)
-                          , fKeyType + 4
-                         );
-            fKeyType = MF_KEY_BD;
-        }
+    if (bd_same) {
+        PrintAndLogEx(SUCCESS, "Backdoor key..... " _GREEN_("same as key A/B"));
+    } else if (bd_hint_type != 0xFF) {
+        PrintAndLogEx(SUCCESS, "Backdoor key..... " _RED_("detected but unknown!"));
+        PrintAndLogEx(HINT, "Hint: Try `" _YELLOW_("hf mf nested --blk 0 -%s -k %s --tblk 0 --tc %i") "`"
+                      , (bd_hint_type == MF_KEY_A) ? "a" : "b"
+                      , sprint_hex_inrow(fkey, MIFARE_KEY_SIZE)
+                      , bd_hint_type + 4
+                     );
     }
 
-
-    if (fKeyType != 0xFF) {
+    if (have_block0) {
         PrintAndLogEx(SUCCESS, "Block 0.......... %s | " NOLF, sprint_hex_inrow(blockdata, MFBLOCK_SIZE));
         PrintAndLogEx(NORMAL, "%s", sprint_ascii(blockdata + 8, 8));
     }
 
     transit_idents_t transit_ids;
-    mf_info_transit(e_sector, sectorsCnt, fKeyType, fkey, &transit_ids);
+    mf_info_transit(e_sector, sectorsCnt, fKeyType, fkey, card.uid, card.uidlen, &transit_ids);
 
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "--- " _CYAN_("Fingerprint"));
@@ -12695,13 +14399,13 @@ static int CmdHF14AMfInfo(const char *Cmd) {
             PrintAndLogEx(SUCCESS, "Fudan FM11RF32N");
         } else if (fKeyType == MF_KEY_BD && memcmp(fkey, k32n2, sizeof(fkey)) == 0
                    && card.sak == 0x18 && memcmp(blockdata + 5, "\x18\x02\x00\x46\x44\x53\x37\x30\x56\x30\x31", 11) == 0) {
-            PrintAndLogEx(SUCCESS, "Fudan FM11RF32N (variant)");
+            PrintAndLogEx(SUCCESS, "Fudan FM11RF32N ( variant )");
         } else if (fKeyType == MF_KEY_BD && memcmp(fkey, k08, sizeof(fkey)) == 0
                    && card.sak == 0x19 && memcmp(blockdata + 8, "\x69\x44\x4C\x4B\x56\x32\x01\x92", 8) == 0) {
-            PrintAndLogEx(SUCCESS, "Fudan-based iDTRONICS IDT M1K ? (SAK=19)");
+            PrintAndLogEx(SUCCESS, "Fudan-based iDTRONICS IDT M1K ? ( SAK=19 )");
         } else if (fKeyType == MF_KEY_BD && memcmp(fkey, k08, sizeof(fkey)) == 0
                    && card.sak == 0x20 && memcmp(blockdata + 8, "\x62\x63\x64\x65\x66\x67\x68\x69", 8) == 0) {
-            PrintAndLogEx(SUCCESS, "Fudan FM11RF32 (SAK=20)");
+            PrintAndLogEx(SUCCESS, "Fudan FM11RF32 ( SAK=20 )");
         } else if (fKeyType == MF_KEY_BD && memcmp(fkey, k08, sizeof(fkey)) == 0
                    && card.sak == 0x28 && (
                        (memcmp(blockdata + 5, "\x28\x04\x00\x90\x10\x15\x01\x00\x00\x00\x00", 11) == 0) ||
@@ -12748,8 +14452,8 @@ static int CmdHF14AMfInfo(const char *Cmd) {
                 PrintAndLogEx(SUCCESS, "NXP MF1ICS5007");
             } else if (card.sak == 0x08 && memcmp(blockdata + 5, "\x88\x04\x00\xc0", 4) == 0) {
                 PrintAndLogEx(SUCCESS, "NXP MF1ICS5035");
-            } else {
-                PrintAndLogEx(SUCCESS, "n/a");
+            } else if (transit_ids.count == 0) {
+                PrintAndLogEx(INFO, "n/a");
             }
 
         if (keycnt > 1 && e_sector != NULL && e_sector[1].foundKey[MF_KEY_A] && (e_sector[1].Key[MF_KEY_A] == 0x2A2C13CC242A)) {
@@ -12758,7 +14462,7 @@ static int CmdHF14AMfInfo(const char *Cmd) {
         }
 
     } else if (transit_ids.count == 0) {
-        PrintAndLogEx(INFO, "<n/a>");
+        PrintAndLogEx(INFO, "n/a");
     }
 
     transit_print_idents(&transit_ids);
@@ -12766,10 +14470,10 @@ static int CmdHF14AMfInfo(const char *Cmd) {
 
     PrintAndLogEx(NORMAL, "");
     PrintAndLogEx(INFO, "--- " _CYAN_("Magic Tag Information"));
-    if (detect_mf_magic(true, MF_KEY_B, e_sector[0].Key[MF_KEY_B]) == MAGIC_FLAG_NONE) {
-        if (detect_mf_magic(true, MF_KEY_A, e_sector[0].Key[MF_KEY_A]) == MAGIC_FLAG_NONE) {
-            PrintAndLogEx(INFO, "<n/a>");
-        }
+    if (magic == MAGIC_FLAG_NONE) {
+        PrintAndLogEx(INFO, "n/a");
+    } else {
+        mf_magic_print(magic);
     }
 
     free(keyBlock);
@@ -12780,18 +14484,18 @@ static int CmdHF14AMfInfo(const char *Cmd) {
 
     res = detect_classic_static_nonce();
     if (res == NONCE_STATIC) {
-        PrintAndLogEx(SUCCESS, "Static nonce... " _YELLOW_("yes"));
+        PrintAndLogEx(SUCCESS, "Static nonce....... " _YELLOW_("yes"));
     }
 
     if (res == NONCE_NORMAL) {
         // not static
         res = detect_classic_prng();
         if (res == 1) {
-            PrintAndLogEx(SUCCESS, "Prng....... " _GREEN_("weak"));
+            PrintAndLogEx(SUCCESS, "Prng............... " _GREEN_("weak"));
         } else if (res == 0) {
-            PrintAndLogEx(SUCCESS, "Prng....... " _YELLOW_("hard"));
+            PrintAndLogEx(SUCCESS, "Prng............... " _YELLOW_("hard"));
         } else {
-            PrintAndLogEx(FAILED, "Prng........ " _RED_("fail"));
+            PrintAndLogEx(FAILED, "Prng............... " _RED_("fail"));
         }
 
         bool tested_static_nonce = false;
@@ -12801,10 +14505,10 @@ static int CmdHF14AMfInfo(const char *Cmd) {
         if (keylen == MIFARE_KEY_SIZE) {
             res = detect_classic_static_encrypted_nonce(blockn, keytype, key);
             if (res == NONCE_STATIC) {
-                PrintAndLogEx(SUCCESS, "Static nonce... " _YELLOW_("yes"));
+                PrintAndLogEx(SUCCESS, "Static nonce....... " _YELLOW_("yes"));
                 fKeyType = 0xFF; // dont detect twice
             } else if (res == NONCE_SUPERSTATIC) {
-                PrintAndLogEx(SUCCESS, "Static nonce... " _YELLOW_("yes, even when nested"));
+                PrintAndLogEx(SUCCESS, "Static nonce....... " _YELLOW_("yes, even when nested"));
                 fKeyType = 0xFF; // dont detect twice
             } else if (res == NONCE_STATIC_ENC) {
                 PrintAndLogEx(SUCCESS, "Static enc nonce... " _RED_("yes"));
@@ -12817,9 +14521,9 @@ static int CmdHF14AMfInfo(const char *Cmd) {
         if (fKeyType != 0xFF) {
             res = detect_classic_static_encrypted_nonce(0, fKeyType, fkey);
             if (res == NONCE_STATIC) {
-                PrintAndLogEx(SUCCESS, "Static nonce... " _YELLOW_("yes"));
+                PrintAndLogEx(SUCCESS, "Static nonce....... " _YELLOW_("yes"));
             } else if (res == NONCE_SUPERSTATIC) {
-                PrintAndLogEx(SUCCESS, "Static nonce... " _YELLOW_("yes, even when nested"));
+                PrintAndLogEx(SUCCESS, "Static nonce....... " _YELLOW_("yes, even when nested"));
             } else if (res == NONCE_STATIC_ENC) {
                 PrintAndLogEx(SUCCESS, "Static enc nonce... " _RED_("yes"));
             }
@@ -12867,18 +14571,18 @@ static int CmdHF14AMfISEN(const char *Cmd) {
     void *argtable[] = {
         arg_param_begin,
         arg_int0(NULL, "blk", "<dec>", "block number"),
-        arg_lit0("a", NULL, "input key type is key A (def)"),
+        arg_lit0("a", NULL, "input key type is key A ( def )"),
         arg_lit0("b", NULL, "input key type is key B"),
         arg_int0("c", NULL, "<dec>", "input key type is key A + offset"),
         arg_str0("k", "key", "<hex>", "key, 6 hex bytes"),
-        arg_int0(NULL, "blk2", "<dec>", "nested block number (default=same)"),
-        arg_lit0(NULL, "a2", "nested input key type is key A (default=same)"),
-        arg_lit0(NULL, "b2", "nested input key type is key B (default=same)"),
+        arg_int0(NULL, "blk2", "<dec>", "nested block number ( default=same )"),
+        arg_lit0(NULL, "a2", "nested input key type is key A ( default=same )"),
+        arg_lit0(NULL, "b2", "nested input key type is key B ( default=same )"),
         arg_int0(NULL, "c2", "<dec>", "nested input key type is key A + offset"),
-        arg_str0(NULL, "key2", "<hex>", "nested key, 6 hex bytes (default=same)"),
-        arg_int0("n", NULL, "<dec>", "number of nonces (default=2)"),
+        arg_str0(NULL, "key2", "<hex>", "nested key, 6 hex bytes ( default=same )"),
+        arg_int0("n", NULL, "<dec>", "number of nonces ( default=2 )"),
         arg_lit0(NULL, "reset", "reset between attempts, even if auth was successful"),
-        arg_lit0(NULL, "hardreset", "hard reset (RF off/on) between attempts, even if auth was successful"),
+        arg_lit0(NULL, "hardreset", "hard reset ( RF off/on ) between attempts, even if auth was successful"),
         arg_lit0(NULL, "addread", "auth(blk)-read(blk)-auth(blk2)"),
         arg_lit0(NULL, "addauth", "auth(blk)-auth(blk)-auth(blk2)"),
         arg_lit0(NULL, "incblk2", "auth(blk)-auth(blk2)-auth(blk2+4)-..."),
@@ -12895,6 +14599,10 @@ static int CmdHF14AMfISEN(const char *Cmd) {
     CLIExecWithReturn(ctx, Cmd, argtable, true);
 
     int blockn = arg_get_int_def(ctx, 1, 0);
+    if (mfc_valid_blockno(blockn) == false) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
 
     uint8_t keytype = MF_KEY_A;
     if (arg_get_lit(ctx, 2) && arg_get_lit(ctx, 3)) {
@@ -12918,6 +14626,10 @@ static int CmdHF14AMfISEN(const char *Cmd) {
     CLIGetHexWithReturn(ctx, 5, key, &keylen);
 
     int blockn_nested = arg_get_int_def(ctx, 6, blockn);
+    if (mfc_valid_blockno(blockn_nested) == false) {
+        CLIParserFree(ctx);
+        return PM3_EINVARG;
+    }
 
     uint8_t keytype_nested = keytype;
     if (arg_get_lit(ctx, 7) && arg_get_lit(ctx, 8)) {
@@ -13027,7 +14739,8 @@ static int CmdHF14AMfISEN(const char *Cmd) {
 
     if (collect_fm11rf08s) {
         uint64_t t1 = msclock();
-        uint32_t flags = collect_fm11rf08s_with_data | (collect_fm11rf08s_without_backdoor << 1);
+        uint32_t flags = (collect_fm11rf08s_with_data ? MF_ACQ_STATIC_WITH_DATA : 0) |
+                         (collect_fm11rf08s_without_backdoor ? MF_ACQ_STATIC_NO_BACKDOOR : 0);
         mf_acquire_nonces_t snpayload = {
             .blockno = blockn,
             .keytype = keytype,
@@ -13130,7 +14843,7 @@ static int CmdHF14AMfISEN(const char *Cmd) {
 static int CmdHF14AMfKeyGen(const char *Cmd) {
     CLIParserContext *ctx;
 
-    char kdf_list[256] = {0};
+    char kdf_list[512] = {0};
     snprintf(kdf_list, sizeof(kdf_list), "Available KDFs:");
 
     const kdf_t *kdf_table = get_kdf_table();
@@ -13142,7 +14855,7 @@ static int CmdHF14AMfKeyGen(const char *Cmd) {
         strncat(kdf_list, tmp, sizeof(kdf_list) - strlen(kdf_list) - 1);
     }
 
-    char help_text[512] = {0};
+    char help_text[768] = {0};
     snprintf(help_text, sizeof(help_text),
              "Generate key table for some known KDFs\n%s", kdf_list);
 
@@ -13263,7 +14976,7 @@ static command_t CommandTable[] = {
     {"madread",     CmdMADMFRead,           IfPm3Iso14443a,  "Read data from MAD AID sectors"},
     {"madwrite",    CmdMADMFWrite,          IfPm3Iso14443a,  "Write data to MAD AID sectors"},
     {"madverify",   CmdMADMFVerify,         IfPm3Iso14443a,  "Verify data in MAD AID sectors"},
-    {"personalize", CmdHFMFPersonalize,     IfPm3Iso14443a,  "Personalize UID (MIFARE Classic EV1 only)"},
+    {"personalize", CmdHFMFPersonalize,     IfPm3Iso14443a,  "Personalize UID ( MIFARE Classic EV1 only )"},
     {"rdbl",        CmdHF14AMfRdBl,         IfPm3Iso14443a,  "Read MIFARE Classic block"},
     {"rdsc",        CmdHF14AMfRdSc,         IfPm3Iso14443a,  "Read MIFARE Classic sector"},
     {"restore",     CmdHF14AMfRestore,      IfPm3Iso14443a,  "Restore MIFARE Classic binary file to tag"},
@@ -13313,9 +15026,13 @@ static command_t CommandTable[] = {
     {"gdmsetblk",   CmdHF14AGen4_GDM_SetBlk,    IfPm3Iso14443a,  "Write public block to GDM card"},
     {"gdmgethidblk", CmdHF14AGen4_GDM_GetHidBlk, IfPm3Iso14443a, "Read hidden block from GDM card"},
     {"gdmsethidblk", CmdHF14AGen4_GDM_SetHidBlk, IfPm3Iso14443a, "Write hidden block to GDM card"},
+    {"gdmload", CmdHF14AGen4_GDM_Load, IfPm3Iso14443a, "Load dump to GDM card"},
     {"gdmsetuid", CmdHF14AGen4_GDM_SetUid, IfPm3Iso14443a, "Set UID on GDM card"},
     {"gdmwipe", CmdHF14AGen4_GDM_Wipe, IfPm3Iso14443a, "Wipe GDM card to a clean template"},
     {"gdmsetsig", CmdHF14AGen4_GDM_SetSig, IfPm3Iso14443a, "Set MFC EV1 signature on GDM card"},
+    {"gdmgetsc",    CmdHF14AGen4_GDM_GetSc,     IfPm3Iso14443a,  "Read sector from GDM card"},
+    {"gdmsave",     CmdHF14AGen4_GDM_Save,      IfPm3Iso14443a,  "Save dump from GDM card into file or emulator"},
+    {"gdmview",     CmdHF14AGen4_GDM_View,      IfPm3Iso14443a,  "View GDM card"},
     {"-----------", CmdHelp,                IfPm3Iso14443a,  "----------------------- " _CYAN_("ndef") " -----------------------"},
     {"ndefformat",  CmdHFMFNDEFFormat,      IfPm3Iso14443a,  "Format MIFARE Classic Tag as NFC Tag"},
     {"ndefread",    CmdHFMFNDEFRead,        IfPm3Iso14443a,  "Read and print NDEF records from card"},

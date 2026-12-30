@@ -99,9 +99,12 @@ void SpinUp(uint32_t speed);
 
 int BUTTON_CLICKED(int ms);
 int BUTTON_HELD(int ms);
+// PM5 on battery: a 3 s hold powers off while active
+void standalone_set_active(bool active);
 
 void switch_clock_to_ticks(void);
 void switch_clock_to_countsspclk(void);
+bool restore_countsspclk(uint8_t bits);
 
 bool data_available(void);
 bool data_available_fast(void);
