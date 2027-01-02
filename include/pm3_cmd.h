@@ -1849,6 +1849,9 @@ typedef struct {
     uint8_t active;   // slot the next button start simulates
     uint8_t stored;   // bit n: slot n holds a dump
 } PACKED bwm_dump_info_t;
+// Read back the on-device Lua result buffer (LF_LUA standalone). No payload in;
+// resp is the raw buffer bytes (text), 0-length when empty. See lua_pm3log.h.
+#define CMD_LUA_LOG_GET 0x0191
 
 #define BWM_OTA_ACTION_BEGIN 0x00
 #define BWM_OTA_ACTION_WRITE 0x01
@@ -2282,6 +2285,8 @@ typedef struct {
 #define FLAG_SIM_APDU 0x2000
 // hf 14a simaid: print the AIDs the reader selects
 #define FLAG_ENUMERATE_AID 0x4000
+// standalone sim: ignore host commands (such as the client exit) as an abort reason, only the button stops it
+#define FLAG_SIM_NO_HOST_ABORT 0x8000
 
 #define MODE_SIM_CSN 0
 #define MODE_EXIT_AFTER_MAC 1
